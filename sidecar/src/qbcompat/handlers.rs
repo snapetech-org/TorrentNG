@@ -5266,6 +5266,7 @@ mod tests {
             "downloading",
             "seeding",
             "completed",
+            "incomplete",
             "running",
             "queued",
             "paused",
@@ -6207,6 +6208,7 @@ fn is_status_filter(f: &str) -> bool {
         "downloading"
             | "seeding"
             | "completed"
+            | "incomplete"
             | "paused"
             | "stopped"
             | "running"

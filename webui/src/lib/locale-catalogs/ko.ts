@@ -398,6 +398,7 @@ export const UI_LABELS: Record<string, string> = {
   "Included": "포함됨",
   "Incoming": "들어오는",
   "Incoming port listener state inferred from live TCP sockets": "활성 TCP 소켓을 바탕으로 추정한 수신 포트 리스너 상태",
+  "Incomplete": "미완료",
   "Inferred": "추론됨",
   "Info": "정보",
   "Info hashes, one per line": "정보 해시, 한 줄에 하나씩",

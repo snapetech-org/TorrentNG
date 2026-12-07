@@ -194,7 +194,7 @@ other fields around a full 64 MiB torrent payload.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `filter` | string | Name or info-hash substring match (case-insensitive) |
-| `status` | string | `seeding` \| `downloading` \| `stopped` \| `checking` \| `error` \| `tracker_error` plus derived `active`, `inactive`, `running`, `completed`, `queued`, and `paused` buckets |
+| `status` | string | `seeding` \| `downloading` \| `stopped` \| `checking` \| `error` \| `tracker_error` plus derived `active`, `inactive`, `running`, `completed`, `incomplete`, `queued`, and `paused` buckets |
 | `category` | string | Exact category name |
 | `tag` | string | Exact tag name |
 | `tracker` | string | Case-insensitive substring match against persisted tracker URLs; requires a backend that exposes tracker rows |

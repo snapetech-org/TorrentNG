@@ -1154,6 +1154,7 @@ fn torrentng_status_for_view(view: &str) -> Result<Option<String>> {
         normalized,
         "active"
             | "completed"
+            | "incomplete"
             | "stopped"
             | "checking"
             | "downloading"

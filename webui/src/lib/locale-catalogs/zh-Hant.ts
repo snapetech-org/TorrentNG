@@ -398,6 +398,7 @@ export const UI_LABELS: Record<string, string> = {
   "Included": "已包含",
   "Incoming": "連入",
   "Incoming port listener state inferred from live TCP sockets": "根據即時 TCP 通訊端推斷的連入連接埠監聽狀態",
+  "Incomplete": "未完成",
   "Inferred": "推定",
   "Info": "資訊",
   "Info hashes, one per line": "資訊雜湊值（每行一個）",
