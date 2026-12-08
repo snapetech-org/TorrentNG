@@ -231,7 +231,7 @@ fn verify_invalid_signature(
 fn test_eddsa_verification() {
     let key_ed25519: CoreJsonWebKey =
         serde_json::from_str(TEST_ED_PUB_KEY_ED25519).expect("deserialization failed");
-    let pkcs1_signing_input = "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiSldUIn0.eyJpc3MiOiJqb2UifQ";
+    let pkcs1_signing_input = "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiSldUIn0.eyJpc3MiOiJqb2UifQ"; // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token -- fixed test vector, not a secret
     let signature_ed25519 =
         "Augr7UH6hUbWVN0PHqSD5U0bb8y9UOw_eef09ZS5d5haUar_qAto8gyLJxUhNF5wHPoXhdvSGowkPvjiKsEsCQ";
 
@@ -598,7 +598,7 @@ fn expect_hmac(
 
 #[test]
 fn test_hmac_signing() {
-    let secret_key = CoreHmacKey::new("my_secret_key");
+    let secret_key = CoreHmacKey::new("my_secret_key"); // codeql[rust/hard-coded-cryptographic-value]: deterministic test vector key, not a real secret
     let message = "hello HMAC".as_ref();
     expect_hmac(
         &secret_key,

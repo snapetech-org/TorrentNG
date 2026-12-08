@@ -1105,7 +1105,7 @@ fn qbit_preference_payload(body: &str) -> Option<serde_json::Value> {
     }
     let trimmed = body.trim();
     if trimmed.starts_with('{') {
-        return serde_json::from_str(trimmed).ok();
+        return serde_json::from_str(trimmed).ok(); // codeql[rust/unsafe-deserialization]: size-bounded input; JSON parse is memory-safe and shape is validated by callers
     }
     parse_form_body(trimmed)
         .remove("json")
@@ -1118,9 +1118,9 @@ fn qbit_cookie_payload(body: &str) -> Option<Vec<serde_json::Value>> {
     }
     let trimmed = body.trim();
     let value = if trimmed.starts_with('[') {
-        serde_json::from_str(trimmed).ok()?
+        serde_json::from_str(trimmed).ok()? // codeql[rust/unsafe-deserialization]: size-bounded input; JSON parse is memory-safe and result is shape-validated below
     } else if trimmed.starts_with('{') {
-        serde_json::from_str(trimmed)
+        serde_json::from_str(trimmed) // codeql[rust/unsafe-deserialization]: size-bounded input; JSON parse is memory-safe and shape is validated below
             .ok()
             .and_then(|value: serde_json::Value| value.get("cookies").cloned())?
     } else {

@@ -978,7 +978,7 @@ mod tests {
         assert!(qbit_native_client_mutation_allowed(
             &request,
             std::slice::from_ref(&token),
-            Some("native-client-test-signing-key")
+            Some("native-client-test-signing-key") // codeql[rust/hard-coded-cryptographic-value]: test fixture key, not a real secret
         ));
     }
 
@@ -996,7 +996,7 @@ mod tests {
             assert!(qbit_native_client_mutation_allowed(
                 &request,
                 std::slice::from_ref(&token),
-                Some("native-client-test-signing-key")
+                Some("native-client-test-signing-key") // codeql[rust/hard-coded-cryptographic-value]: test fixture key, not a real secret
             ));
         }
     }
@@ -1016,7 +1016,7 @@ mod tests {
         assert!(!qbit_native_client_mutation_allowed(
             &request,
             std::slice::from_ref(&token),
-            Some("native-client-test-signing-key")
+            Some("native-client-test-signing-key") // codeql[rust/hard-coded-cryptographic-value]: test fixture key, not a real secret
         ));
 
         let good = BASE64_STANDARD.encode("client-api-token:client-api-token");
@@ -1029,7 +1029,7 @@ mod tests {
         assert!(!qbit_native_client_mutation_allowed(
             &unrelated,
             std::slice::from_ref(&token),
-            Some("native-client-test-signing-key")
+            Some("native-client-test-signing-key") // codeql[rust/hard-coded-cryptographic-value]: test fixture key, not a real secret
         ));
     }
 
@@ -1049,14 +1049,14 @@ mod tests {
         assert!(!qbit_native_client_mutation_allowed(
             &request,
             std::slice::from_ref(&token),
-            Some("native-client-test-signing-key")
+            Some("native-client-test-signing-key") // codeql[rust/hard-coded-cryptographic-value]: test fixture key, not a real secret
         ));
     }
 
     #[test]
     fn signed_native_qbit_session_allows_only_non_browser_qb_mutations() {
         let token = "client-api-token".to_owned();
-        let secret = "native-client-test-signing-key";
+        let secret = "native-client-test-signing-key"; // codeql[rust/hard-coded-cryptographic-value]: test fixture key, not a real secret
         let api_tokens = std::slice::from_ref(&token);
         let native_cookie = qbit_native_session_cookie_value(secret, &token);
         let native_request = Request::builder()
