@@ -1488,7 +1488,6 @@ enum TransferCompletion {
         piece: u32,
         generation: u64,
         offset: u32,
-        length: u64,
         downloaded_bytes: u64,
         result: Result<(), String>,
     },
@@ -12520,7 +12519,6 @@ mod tests {
             piece: 0,
             generation: old_generation,
             offset: 0,
-            length: 4,
             downloaded_bytes: 4,
             result: Err("late old write failure".into()),
         })

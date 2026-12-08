@@ -1372,7 +1372,6 @@ impl TorrentTask {
                 piece,
                 generation,
                 offset,
-                length,
                 downloaded_bytes,
                 result,
             }
@@ -1483,7 +1482,6 @@ impl TorrentTask {
                 piece,
                 generation,
                 offset,
-                length: _,
                 downloaded_bytes,
                 result,
             } => {
