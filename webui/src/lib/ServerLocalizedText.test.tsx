@@ -59,7 +59,7 @@ describe('server-originated localized text', () => {
 
     const value = screen.getByText(dynamicValue)
     expect(value.tagName).toBe('BDI')
-    expect(value.getAttribute('dir')).toBe('ltr')
+    expect(value.getAttribute('dir')).toBe('auto')
   })
 
   it('keeps translated dynamic values reactive and isolates them inside Arabic text', async () => {

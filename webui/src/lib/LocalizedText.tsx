@@ -59,7 +59,7 @@ export function LocalizedRichText({ source, parameters }: { source: string; para
         const match = /^\{([a-zA-Z][a-zA-Z0-9_]*)\}$/.exec(part)
         if (!match) return <Fragment key={index}>{part}</Fragment>
         const value = parameters[match[1]]
-        return value === undefined ? <Fragment key={index}>{part}</Fragment> : <bdi key={index} dir="ltr" lang="und">{value}</bdi>
+        return value === undefined ? <Fragment key={index}>{part}</Fragment> : <bdi key={index} dir="auto" lang="und">{value}</bdi>
       })}
     </span>
   )

@@ -368,7 +368,7 @@ describe('CrashSafetyPanel', () => {
     expect((within(policies[0]).getByLabelText('Allocation audit') as HTMLSelectElement).value).toBe('')
     expect((within(policies[1]).getByLabelText('Hold completion until synced') as HTMLSelectElement).value).toBe('off')
 
-    await user.click(screen.getByRole('button', { name: 'Remove folder policy 1 for /mnt/nas' }))
+    await user.click(screen.getByRole('button', { name: 'Remove folder policy 1 for \u2068/mnt/nas\u2069' }))
     expect(screen.getAllByTestId('path-policy')).toHaveLength(1)
     await user.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(putBodies).toHaveLength(1))
