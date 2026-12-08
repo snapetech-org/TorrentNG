@@ -88,6 +88,7 @@ ARG TNG_UID=1000
 ARG TNG_GID=1000
 ARG TORRENTNG_SOURCE_REVISION=unknown
 RUN apk add --no-cache ca-certificates curl libcurl ncurses openssl socat tinyxml2 tini tzdata util-linux zlib=1.4-r0 \
+    && apk upgrade --no-cache busybox busybox-binsh ssl_client libcrypto3 libssl3 \
     && case "$TNG_UID" in ''|*[!0-9]*) echo "TNG_UID must be a nonzero numeric ID" >&2; exit 1;; *[1-9]*) :;; *) echo "TNG_UID must be a nonzero numeric ID" >&2; exit 1;; esac \
     && case "$TNG_GID" in ''|*[!0-9]*) echo "TNG_GID must be a nonzero numeric ID" >&2; exit 1;; *[1-9]*) :;; *) echo "TNG_GID must be a nonzero numeric ID" >&2; exit 1;; esac
 
