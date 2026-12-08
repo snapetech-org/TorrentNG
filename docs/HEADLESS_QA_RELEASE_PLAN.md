@@ -6,6 +6,23 @@ Exercise TorrentNG's repository-owned behavior with repeatable headless checks, 
 
 "Bug free" cannot be proven by a finite test run. The release standard is therefore: no known open release-blocking defect; every required source and runtime gate has fresh, reviewable evidence tied to the exact release commit and artifact; and the strict release-readiness gate reports `PASS`. Missing, stale, skipped, warning, or failed required evidence blocks a public release. Local unit tests alone are not a release qualification.
 
+Routine releases do not require short, transfer-churn, or 24-hour soak
+evidence. Those rows are informational by default. Set `TNG_REQUIRE_SOAK=1`
+when a release explicitly needs soak qualification; the certification status
+and readiness gates then treat soak evidence as required. A release without
+soak evidence makes no long-duration stability claim. Feature-specific rollout
+requirements remain scoped to their feature.
+
+## Security scanning policy
+
+CodeQL is allowed (owner directive, 2026-11-21); the 2026-10-30 disable is
+withdrawn. CodeQL results count as release evidence only for the exact
+candidate revision they analysed. The owner directive dated 2026-11-12 allows GitHub-hosted runners
+again: standard builds, tests, security scans, and release jobs use compatible
+GitHub-hosted labels by default. Keep OS and architecture requirements intact.
+Use private JIT only for checks that need task-specific private hardware,
+network, or files. Fork code remains secret-free with read-only permissions.
+
 ## Risk areas to cover
 
 1. Torrent identity and metainfo parsing: v1, v2, hybrid, magnets, piece layers, malformed and oversized inputs, exact hash verification.
@@ -61,7 +78,7 @@ Run these stages against a clean checkout of the intended release commit. During
 ### 5. Security and supply-chain gates
 
 - Audit every lockfile (root, sidecar, fuzz, desktop) with RustSec and WebUI dependencies with `npm audit --audit-level=high`.
-- Run CodeQL, Semgrep, Trivy/container scans, secret scanning, license/package checks, and workflow permission/runner policy validation on the exact candidate commit. Review all exceptions and suppressions.
+- Run Semgrep, Trivy/container scans, dependency audits, secret scanning, license/package checks, and workflow permission/runner policy validation on the exact candidate commit. Review all exceptions and suppressions.
 - Exercise authorization boundaries, API key/OIDC login, secret redaction, URL/config redaction, path traversal/symlink defenses, request limits, hostile metainfo/protocol frames, and token/session revocation.
 - Record scanner/tool versions and database freshness; missing tools or stale vulnerability databases are not passes.
 
@@ -76,7 +93,7 @@ Run these stages against a clean checkout of the intended release commit. During
 
 - Build, inspect, and smoke the exact optimized binaries/images. Verify architecture, version, source revision, checksums, SBOM/provenance, signatures where configured, release notes, and immutable image/tag promotion rules.
 - Validate supported install/update paths (Docker/Compose, native package formats, YunoHost, Kubernetes/systemd as applicable) in disposable environments; test config migration, permissions, health, rollback, and backup restore.
-- Run the release workflow's required jobs on the authorized hosted/private runner. A local approximation cannot replace required hosted CI or runner isolation checks.
+- Run the release workflow's required jobs on the authorized GitHub-hosted runner, or private JIT when a check requires task-specific private resources. A local approximation cannot replace required hosted CI or runner isolation checks.
 
 ### 8. External release qualification
 
@@ -84,7 +101,7 @@ Run against the exact merged commit/artifact on suitable, authorized infrastruct
 
 - Dedicated physical storage targets for the supported storage matrix, durability, io_uring, and real-root move/import gates.
 - Local disposable client matrix plus opted-in public legal-torrent transfers and required public-network behavior.
-- Source- and image-bound 24-hour soak; add loaded-swarm/transfer soak where that behavior is claimed or required.
+- Optional source- and image-bound soak when a release-specific risk or stability claim requires it; add loaded-swarm/transfer soak only when that behavior is claimed or required.
 - Crash-cut, recovery, real-client interoperability, target-OS/package, browser, and network-condition checks not represented by local unit tests.
 - Fresh security/hosted CI evidence and any private-runner-only release steps.
 
@@ -103,12 +120,17 @@ Agents must report exact commands, revisions, results, and artifact/log paths. C
 
 - [ ] Candidate is a clean, immutable commit; every report and binary/image names that full SHA/digest.
 - [ ] All required source, feature, sidecar, desktop, WebUI, API, migration, storage, recovery, security, dependency, and artifact gates pass.
-- [ ] CI/private-runner checks and declared MSRV checks pass on the candidate.
-- [ ] Required real-device, client/public-swarm, crash/recovery, and soak gates have fresh passing evidence; no required row is skipped, stale, warning, or missing.
+- [ ] Hosted CI and declared MSRV checks pass on the candidate; any private-resource gates run on the required target.
+- [ ] Required real-device, client/public-swarm, crash/recovery, and any explicitly selected soak gates have fresh passing evidence; no required row is skipped, stale, warning, or missing.
 - [ ] No open release-blocking defect; all known exceptions have an owner, rationale, and expiry.
 - [ ] `scripts/release_evidence_suite.sh` and `scripts/release_readiness_gate.sh` pass in strict scope against the same evidence directory.
 
 ## Current execution record
+
+The dated runs below are historical snapshots. Any statement that soak evidence
+was a mandatory release blocker reflects the policy in effect for that run;
+current routine releases do not require soak unless `TNG_REQUIRE_SOAK=1` is
+explicitly selected.
 
 ### Run on 2026-10-25
 

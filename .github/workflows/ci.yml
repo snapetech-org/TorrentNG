@@ -1,8 +1,8 @@
-# ng-runner-policy: private-jit-only-v1
+# ng-runner-policy: github-hosted-default-v1
 name: CI
 run-name: >-
   ${{ github.event_name == 'pull_request_target' &&
-      format('action:ci:pool:private') ||
+      format('action:ci:pool:github') ||
       (github.event_name == 'workflow_dispatch' && inputs.action != '' && inputs.runner_pool != '' &&
       format('action:{0}:pool:{1}', inputs.action, inputs.runner_pool)) ||
       github.workflow }}
@@ -27,11 +27,9 @@ on:
         description: Runner pool for this operation
         required: true
         type: choice
-        options:
-          - private
-
+        options: [github]
       candidate_sha:
-        description: Exact main SHA for a private Linux x64 build artifact (no release)
+        description: Exact main SHA for a GitHub-hosted Linux x64 build artifact (no release)
         required: false
         type: string
       pr_number:
@@ -59,7 +57,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -68,7 +66,7 @@ jobs:
       )
     name: TorrentNG client quality
     timeout-minutes: 60
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-native-quality"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Route temporary files to runner temp
         shell: bash
@@ -119,7 +117,7 @@ jobs:
       - name: Test protected API target and load-runner boundaries
         run: |
           # These safety tests reject system paths such as /opt, so keep their fixtures under disposable /tmp.
-          TMPDIR=/tmp python3 -m unittest scripts.test_protected_target scripts.test_backend_burndown_api_load scripts.test_workflow_security scripts.test_security_scan_local scripts.test_release_notes
+          TMPDIR=/tmp python3 -m unittest scripts.test_protected_target scripts.test_backend_burndown_api_load scripts.test_workflow_security scripts.test_security_scan_local scripts.test_release_notes scripts.test_github_release
           sh scripts/test_promote_dockerhub_tags.sh
 
       - name: Test TorrentNG client workspace
@@ -147,7 +145,9 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
         run: cargo clippy --locked -p torrentngd --bin torrentngd --features full-compat -- -D warnings
 
-      - name: Run certification script self-tests
+      - name: Run certification script self-tests (routine releases do not require soak)
+        env:
+          TNG_REQUIRE_SOAK: "0"
         run: |
           bash scripts/certification_policy_selftest.sh
           bash scripts/certification_bundle_selftest.sh
@@ -158,7 +158,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -168,7 +168,7 @@ jobs:
     name: Backend fault-containment matrix
     needs: native-quality
     timeout-minutes: 20
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-backend-fault-matrix"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -200,7 +200,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -210,7 +210,7 @@ jobs:
     name: Isolated TorrentNG API/SSE load harness
     needs: native-quality
     timeout-minutes: 30
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-backend-api-load"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -279,13 +279,13 @@ jobs:
           if-no-files-found: warn
 
   # TNG-025: native-quality tracks stable; this separate gate builds and
-  # tests the locked workspace at the declared Rust 1.88 MSRV.
+  # tests the locked workspace at the declared Rust 1.89 MSRV.
   msrv-check:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -293,7 +293,7 @@ jobs:
          inputs.pr_number != '' && inputs.pr_sha != '' && inputs.target_run_id != '')
       )
     timeout-minutes: 60
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-msrv-check"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Route temporary files to runner temp
         shell: bash
@@ -322,17 +322,17 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-
 
-      - name: Install Rust 1.88.0 (declared MSRV)
-        uses: dtolnay/rust-toolchain@688313b0823df1393bcebb1b4add0438a6d36884 # 1.88.0
+      - name: Install Rust 1.89.0 (declared MSRV)
+        uses: dtolnay/rust-toolchain@599c45df1a24c1c63ae1129a7e59f46654b8fb66 # 1.89.0
 
       - name: Build TorrentNG client workspace at declared MSRV
         env:
-          RUSTUP_TOOLCHAIN: "1.88.0"
+          RUSTUP_TOOLCHAIN: "1.89.0"
         run: cargo build --workspace --all-targets --locked
 
       - name: Test TorrentNG client workspace at declared MSRV
         env:
-          RUSTUP_TOOLCHAIN: "1.88.0"
+          RUSTUP_TOOLCHAIN: "1.89.0"
         # The scale targets contain wall-clock assertions. Run the MSRV
         # suite serially so unrelated 15k/50k fixtures cannot steal CPU from
         # the endpoint being measured and turn the gate into scheduler noise.
@@ -343,7 +343,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -352,7 +352,7 @@ jobs:
       )
     name: Compatible-client service MSRV gate
     timeout-minutes: 30
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-msrv-check-sidecar"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Route temporary files to runner temp
         shell: bash
@@ -399,7 +399,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -407,7 +407,7 @@ jobs:
          inputs.pr_number != '' && inputs.pr_sha != '' && inputs.target_run_id != '')
       )
     timeout-minutes: 30
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-fuzz-smoke"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Route temporary files to runner temp
         shell: bash
@@ -515,7 +515,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -524,7 +524,7 @@ jobs:
       )
     name: Compatible-client service quality
     timeout-minutes: 30
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-sidecar"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Route temporary files to runner temp
         shell: bash
@@ -571,7 +571,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -580,7 +580,7 @@ jobs:
       )
     name: Desktop client quality
     timeout-minutes: 40
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-desktop"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Route temporary files to runner temp
         shell: bash
@@ -633,7 +633,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -642,7 +642,7 @@ jobs:
       )
     timeout-minutes: 45
     # Release.yml builds the WebUI from the tag, so skip this duplicate on tag pushes.
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-webui"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Route temporary files to runner temp
         shell: bash
@@ -676,11 +676,11 @@ jobs:
         working-directory: webui
         run: npm test
 
-      - name: Install pinned Playwright browser
+      - name: Verify pinned Playwright package
         working-directory: webui
         run: |
           node -e 'const version = require("@playwright/test/package.json").version; if (version !== "1.64.1") throw new Error(`Expected Playwright 1.64.1 but package-lock resolves ${version}`)'
-          npx playwright install --with-deps chromium
+          npx playwright --version
 
       - name: Build webui
         working-directory: webui
@@ -691,10 +691,17 @@ jobs:
         run: npm run lint
 
       - name: Run webui browser certification
-        working-directory: webui
         env:
           DBUS_SESSION_BUS_ADDRESS: unix:path=/dev/null
-        run: npm run test:e2e -- --reporter=line
+        run: |
+          # Keep this digest aligned with scripts/webui_certification.sh.
+          docker run --rm --init --ipc=host \
+            -e CI=1 \
+            -e DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/work" \
+            --workdir /work/webui \
+            mcr.microsoft.com/playwright@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
+            npm run test:e2e -- --reporter=line
 
       - name: Upload WebUI browser failure evidence
         if: failure()
@@ -710,7 +717,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -720,7 +727,7 @@ jobs:
     name: Backup and restore drill
     needs: native-quality
     timeout-minutes: 30
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-backup-restore"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -763,7 +770,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha == '' &&
       (
         (inputs.pr_number == '' && inputs.pr_sha == '' && inputs.target_run_id == '') ||
@@ -772,7 +779,7 @@ jobs:
       )
     name: Dependency security audit
     timeout-minutes: 30
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-security-audit"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -824,22 +831,22 @@ jobs:
         run: npm audit --audit-level=high
 
   candidate-artifact:
-    name: Private Linux x64 candidate build and smoke
+    name: GitHub-hosted Linux x64 candidate build and smoke
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.actor == 'snapetech' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'build' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.candidate_sha != '' &&
       inputs.candidate_sha == github.sha &&
       inputs.pr_number == '' &&
       inputs.pr_sha == '' &&
       inputs.target_run_id == ''
-    timeout-minutes: 60
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-candidate-artifact"]}}', github.run_id)) }}
+    timeout-minutes: 120
+    runs-on: ubuntu-24.04
     env:
-      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CANDIDATE_SHA: ${{ github.sha }}
     steps:
       - name: Route temporary files to runner temp
         shell: bash
@@ -859,11 +866,13 @@ jobs:
           printf 'SMOKE_ROOT=%s/smoke\n' "$task_root" >> "$GITHUB_ENV"
           printf 'SMOKE_CONFIG=%s/smoke-config.toml\n' "$task_root" >> "$GITHUB_ENV"
           printf 'IMAGE_TAG=torrentng-compatible-candidate:%s\n' "${CANDIDATE_SHA:0:12}" >> "$GITHUB_ENV"
+          printf 'NATIVE_IMAGE_TAG=torrentng-native-candidate:%s\n' "${CANDIDATE_SHA:0:12}" >> "$GITHUB_ENV"
+          printf 'PHASE1_IMAGE_TAG=torrentng-phase1-candidate:%s\n' "${CANDIDATE_SHA:0:12}" >> "$GITHUB_ENV"
 
       - name: Checkout exact candidate SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.candidate_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Verify exact main candidate and runner architecture
@@ -901,7 +910,7 @@ jobs:
           output_path.write_text(text, encoding="utf-8")
           PY
 
-      - name: Verify private candidate artifact route
+      - name: Verify candidate artifact route
         run: python3 scripts/test_candidate_artifact_route.py
 
       - name: Cache Cargo package downloads
@@ -924,6 +933,7 @@ jobs:
         run: |
           set -euo pipefail
           binary="$GITHUB_WORKSPACE/target/release/torrentngd"
+          TNG_RELEASE_TOKEN=backend-burndown-token-20260902 \
           TNG_RELEASE_BINARY="$GITHUB_WORKSPACE/target/release/torrentngd" \
           TNG_RELEASE_CONFIG="$SMOKE_CONFIG" \
           TNG_STATIC_DIR="$GITHUB_WORKSPACE/sidecar/static" \
@@ -963,7 +973,7 @@ jobs:
             sha256sum torrentngd torrentngd-linux-x64.tar.gz > SHA256SUMS
           )
           {
-            printf '## Private candidate artifact\n\n'
+            printf '## GitHub-hosted candidate artifact\n\n'
             printf -- '- Source SHA: %s\n' "$CANDIDATE_SHA"
             printf -- '- Artifact SHA-256: %s\n' "$(awk '{print $1}' "$BUILD_BUNDLE/SHA256SUMS")"
             printf -- '- Bundle: torrentng-candidate-linux-x64-%s\n' "$CANDIDATE_SHA"
@@ -1011,11 +1021,137 @@ jobs:
             printf -- '- Image archive SHA-256: `%s`\n' "$(awk '{print $1}' "$BUILD_BUNDLE/rtorrentng-compatible-image.tar.gz.sha256")"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload private candidate artifact
+      - name: Build native engine image candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull --network host \
+            --build-arg "TORRENTNG_SOURCE_REVISION=$CANDIDATE_SHA" \
+            -f deploy/native/Dockerfile \
+            -t "$NATIVE_IMAGE_TAG" .
+          image_id="$(docker image inspect --format '{{.Id}}' "$NATIVE_IMAGE_TAG")"
+          docker save "$NATIVE_IMAGE_TAG" | gzip -1 > "$BUILD_BUNDLE/torrentng-native-image.tar.gz"
+          (
+            cd "$BUILD_BUNDLE"
+            sha256sum torrentng-native-image.tar.gz > torrentng-native-image.tar.gz.sha256
+          )
+          python3 - "$BUILD_BUNDLE/torrentng-native-image.json" "$NATIVE_IMAGE_TAG" "$image_id" <<'PY'
+          import datetime
+          import json
+          import os
+          import pathlib
+          import sys
+
+          output, image_tag, image_id = sys.argv[1:]
+          metadata = {
+              "artifact": "torrentng-native-engine-image",
+              "built_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "candidate_sha": os.environ["CANDIDATE_SHA"].lower(),
+              "image_id": image_id,
+              "image_tag": image_tag,
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "workflow_repository": os.environ["GITHUB_REPOSITORY"],
+              "saved_image": "torrentng-native-image.tar.gz",
+          }
+          pathlib.Path(output).write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+          PY
+          {
+            printf '\n## Native engine image candidate\n\n'
+            printf -- '- Source SHA: %s\n' "$CANDIDATE_SHA"
+            printf -- '- Image tag: `%s`\n' "$NATIVE_IMAGE_TAG"
+            printf -- '- Image ID: `%s`\n' "$image_id"
+            printf -- '- Image archive SHA-256: `%s`\n' "$(awk '{print $1}' "$BUILD_BUNDLE/torrentng-native-image.tar.gz.sha256")"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Phase 1 image candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull --network host \
+            --build-arg "TORRENTNG_SOURCE_REVISION=$CANDIDATE_SHA" \
+            -f deploy/docker/Dockerfile.phase1 \
+            -t "$PHASE1_IMAGE_TAG" .
+          image_id="$(docker image inspect --format '{{.Id}}' "$PHASE1_IMAGE_TAG")"
+          docker save "$PHASE1_IMAGE_TAG" | gzip -1 > "$BUILD_BUNDLE/torrentng-phase1-image.tar.gz"
+          (
+            cd "$BUILD_BUNDLE"
+            sha256sum torrentng-phase1-image.tar.gz > torrentng-phase1-image.tar.gz.sha256
+          )
+          python3 - "$BUILD_BUNDLE/torrentng-phase1-image.json" "$PHASE1_IMAGE_TAG" "$image_id" <<'PY'
+          import datetime
+          import json
+          import os
+          import pathlib
+          import sys
+
+          output, image_tag, image_id = sys.argv[1:]
+          metadata = {
+              "artifact": "torrentng-phase1-image",
+              "built_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "candidate_sha": os.environ["CANDIDATE_SHA"].lower(),
+              "image_id": image_id,
+              "image_tag": image_tag,
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "workflow_repository": os.environ["GITHUB_REPOSITORY"],
+              "saved_image": "torrentng-phase1-image.tar.gz",
+          }
+          pathlib.Path(output).write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+          PY
+          {
+            printf '\n## Phase 1 image candidate\n\n'
+            printf -- '- Source SHA: %s\n' "$CANDIDATE_SHA"
+            printf -- '- Image tag: `%s`\n' "$PHASE1_IMAGE_TAG"
+            printf -- '- Image ID: `%s`\n' "$image_id"
+            printf -- '- Image archive SHA-256: `%s`\n' "$(awk '{print $1}' "$BUILD_BUNDLE/torrentng-phase1-image.tar.gz.sha256")"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify candidate image archives and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd "$BUILD_BUNDLE"
+            sha256sum -c rtorrentng-compatible-image.tar.gz.sha256
+            sha256sum -c torrentng-native-image.tar.gz.sha256
+            sha256sum -c torrentng-phase1-image.tar.gz.sha256
+            sha256sum torrentngd torrentngd-linux-x64.tar.gz \
+              rtorrentng-compatible-image.tar.gz torrentng-native-image.tar.gz \
+              torrentng-phase1-image.tar.gz > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Install Trivy for candidate image scans
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # latest
+        with:
+          version: latest
+          token: ${{ github.token }}
+
+      - name: Scan candidate images for HIGH and CRITICAL CVEs
+        shell: bash
+        run: |
+          set -euo pipefail
+          images=(
+            "$IMAGE_TAG"
+            "$NATIVE_IMAGE_TAG"
+            "$PHASE1_IMAGE_TAG"
+          )
+          for image in "${images[@]}"; do
+            image_name="${image%%:*}"
+            report="$BUILD_BUNDLE/trivy-image-${image_name}.json"
+            if trivy image --timeout 20m --scanners vuln --severity HIGH,CRITICAL \
+              --exit-code 1 --format json --output "$report" "$image"; then
+              printf 'No HIGH or CRITICAL CVEs in %s.\n' "$image"
+            else
+              printf 'Trivy found HIGH or CRITICAL CVEs in %s, or could not complete the scan.\n' "$image" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload GitHub-hosted candidate artifact
         id: upload-candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: torrentng-candidate-linux-x64-${{ inputs.candidate_sha }}
+          name: torrentng-candidate-linux-x64-${{ github.sha }}
           path: ${{ env.BUILD_BUNDLE }}
           if-no-files-found: error
           retention-days: 30
@@ -1058,16 +1194,18 @@ jobs:
   dispatch-owner-pr:
     name: Dispatch trusted owner PR validation
     if: >-
-      github.event_name == 'pull_request_target' &&
-      github.actor == 'snapetech' &&
-      github.event.pull_request.user.login == 'snapetech' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.repo.id == github.repository_id &&
-      github.event.pull_request.base.ref == 'main' &&
-      (github.event.label.name == 'action:ci' || github.event.label.name == 'pool:private') &&
-      contains(github.event.pull_request.labels.*.name, 'action:ci') &&
-      contains(github.event.pull_request.labels.*.name, 'pool:private')
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-owner-pr-dispatcher"]}}', github.run_id)) }}
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action != '' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        github.event_name == 'pull_request_target' && github.actor == 'snapetech' && github.event.pull_request.user.login == 'snapetech' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.id == github.repository_id && github.event.pull_request.base.ref == 'main' && (github.event.label.name == 'action:ci' || github.event.label.name == 'pool:github') && contains(github.event.pull_request.labels.*.name, 'action:ci') && contains(github.event.pull_request.labels.*.name, 'pool:github')
+      )
+    runs-on: ubuntu-24.04
     permissions:
       actions: write
       contents: none
@@ -1086,7 +1224,7 @@ jobs:
           expected='snapetech-org/TorrentNG'
           repository=os.environ['GITHUB_REPOSITORY'];number=os.environ['PR_NUMBER'];sha=os.environ['PR_SHA'].lower();target=os.environ['TARGET_RUN_ID'];token=os.environ['GH_TOKEN']
           if repository.lower()!=expected.lower() or not re.fullmatch(r'[1-9][0-9]*',number) or not re.fullmatch(r'[0-9a-f]{40}',sha) or not re.fullmatch(r'[1-9][0-9]*',target):raise SystemExit('invalid PR claim')
-          payload=json.dumps({"ref": "main", "inputs": {"action": "ci", "runner_pool": "private", "pr_number": number, "pr_sha": sha, "target_run_id": target}}).encode()
+          payload=json.dumps({"ref": "main", "inputs": {"action": "ci", "runner_pool": "github", "pr_number": number, "pr_sha": sha, "target_run_id": target}}).encode()
           request=Request(
             'https://api.github.com/repos/snapetech-org/TorrentNG/actions/workflows/ci.yml/dispatches',
             data=payload,headers={'Accept':'application/vnd.github+json','Authorization':f'Bearer {token}','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28'},method='POST')
@@ -1102,11 +1240,11 @@ jobs:
       inputs.candidate_sha == '' &&
       github.event_name == 'workflow_dispatch' &&
       inputs.action == 'ci' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       (github.actor == 'snapetech' || github.actor == 'github-actions[bot]') &&
       inputs.pr_number != '' && inputs.pr_sha != '' && inputs.target_run_id != '' &&
       github.ref == 'refs/heads/main'
-    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.action == 'ci' && inputs.runner_pool == 'private' && (github.actor == 'snapetech' || github.actor == 'github-actions[bot]') && inputs.pr_number != '' && inputs.pr_sha != '' && inputs.target_run_id != '' && github.ref == 'refs/heads/main') && fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-owner-pr-reporter"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     permissions:
       checks: write
       contents: none

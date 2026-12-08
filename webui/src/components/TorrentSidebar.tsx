@@ -23,6 +23,7 @@ const STATUS_OPTIONS = [
   { value: 'downloading', label: 'Downloading', icon: '⇣' },
   { value: 'seeding', label: 'Seeding', icon: '⇡' },
   { value: 'completed', label: 'Completed', icon: '✓' },
+  { value: 'incomplete', label: 'Incomplete', icon: '◔' },
   { value: 'running', label: 'Running', icon: '▶' },
   { value: 'queued', label: 'Queued', icon: '…' },
   { value: 'stopped', label: 'Stopped', icon: '■' },

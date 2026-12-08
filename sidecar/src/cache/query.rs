@@ -342,6 +342,7 @@ impl Db {
             ("downloading", "t.complete=0 AND t.is_active=1"),
             ("seeding", "t.complete=1 AND t.is_active=1"),
             ("completed", "t.complete=1"),
+            ("incomplete", "t.complete=0"),
             ("running", "t.is_open=1"),
             // State 5 is the current queued projection. Keep accepting the
             // older state=1/is_open=0 shape from pre-migration cache rows.
@@ -583,6 +584,7 @@ fn build_where(p: &ListParams) -> (String, Vec<String>) {
             "seeding" => clauses.push("t.complete=1 AND t.is_active=1".into()),
             "downloading" => clauses.push("t.complete=0 AND t.is_active=1".into()),
             "completed" => clauses.push("t.complete=1".into()),
+            "incomplete" => clauses.push("t.complete=0".into()),
             "active" | "resumed" => clauses.push("t.is_active=1".into()),
             "inactive" => clauses.push("t.is_active=0".into()),
             "queued" => clauses.push("(t.state=5 OR (t.state=1 AND t.is_open=0))".into()),
@@ -1201,6 +1203,15 @@ mod status_bucket_tests {
         let w = where_for("downloading");
         assert!(w.contains("t.complete=0"), "{w}");
         assert!(w.contains("t.is_active=1"), "{w}");
+    }
+
+    #[test]
+    fn incomplete_includes_stopped_and_queued_downloads() {
+        let w = where_for("incomplete");
+        assert!(w.contains("t.complete=0"), "{w}");
+        // Unlike "downloading", incomplete is every unfinished torrent,
+        // whether it is running, stopped, queued, or stalled.
+        assert!(!w.contains("is_active"), "{w}");
     }
 
     #[test]

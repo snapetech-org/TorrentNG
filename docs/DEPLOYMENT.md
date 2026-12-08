@@ -24,7 +24,7 @@ Choose the application that owns transfers before configuring it:
 
 ## Phase 1 bundle
 
-The Phase 1 bundle packages rTorrent 0.16.11, libtorrent 0.16.11, ruTorrent 5.3.1, nginx, PHP-FPM, and the TorrentNG engine profile.
+The Phase 1 bundle packages rTorrent 0.16.28, libtorrent 0.16.28, ruTorrent 5.3.1, nginx, PHP-FPM, and the TorrentNG engine profile.
 
 Build and start:
 
@@ -121,8 +121,15 @@ front door (`80`) bind to `127.0.0.1` by default. Optional adapter ports
 authenticated TLS reverse proxy for remote access, and do not override the
 loopback binds without equivalent transport and access protection. Incoming
 BitTorrent peer ports remain published separately. Compatibility session
-cookies carry `Secure` by default; disable `auth.secure_cookies` only for an
-explicitly trusted loopback HTTP setup.
+cookies are marked Secure by default; disable the secure-cookie setting only
+for an explicitly trusted loopback HTTP setup. Remote clients must use HTTPS.
+Prefer a configured bearer API token for clients that expose an API-key field.
+qBittorrent-compatible clients that log in with an API token receive a signed,
+qB-scoped session when the login has no browser Origin, Referer, or
+Sec-Fetch-Site metadata. That session permits qB API mutations only on qB API
+paths and only while browser metadata remains absent. Clients that repeat the
+API token in Basic authentication may also use that explicit proof for qB API
+mutations. Browser requests still require strict same-origin CSRF evidence.
 
 The native, compatible-client, and Phase 1 images accept runtime `PUID` and
 `PGID` values. Generic Compose deployments default to `1000:1000`; the
@@ -276,7 +283,7 @@ cp deploy/certification/.env.example deploy/certification/.env
 CERT_START_STACK=1 ./scripts/live_certification.sh
 ```
 
-The runner writes a markdown report under `certification/reports/`. Use it as the release gate for local qBittorrent API compatibility and container-level integration readiness, then complete the first-run app configuration in each service UI for full end-to-end add-torrent jobs.
+The runner writes a markdown report under `certification/reports/`. For the full app-driven release-grab checks, run `scripts/release_grab_certification.sh`; it creates an isolated Compose project, generates a short-lived local CA, routes client compatibility traffic through a loopback-only TLS proxy, and removes the stack and test certificates on exit. The clients verify that CA before testing secure qBittorrent session cookies. Use `CERT_GRAB_KEEP_STACK=1` only when you need to retain the isolated stack and its generated TLS material for diagnosis.
 
 The running TorrentNG client can be audited through the TorrentNG API:
 
@@ -286,16 +293,15 @@ curl -H "Authorization: Bearer $TNG_API_TOKEN" http://localhost:28080/api/v1/eng
 ```
 
 `/api/v1/engine` reports packaged/live rTorrent versions, bundled patch provenance, rTorrent HTTP tracker-stack settings, available XMLRPC capabilities, and drift from `engine-profile/rtorrent.rc`.
-The drift gate intentionally checks only settings with stable readback commands in rTorrent `0.16.11`; set-only commands such as `protocol.encryption.set` and `dht.mode.set` remain covered by the packaged profile and source-controlled config.
+The drift gate intentionally checks only settings with stable readback commands in rTorrent `0.16.28`; set-only commands such as `protocol.encryption.set` and `dht.mode.set` remain covered by the packaged profile and source-controlled config.
 
 The Docker image declares the packaged rTorrent patches in
 `TNG_RTORRENT_PATCHES`. Production-like deployments should verify
 `d.multicall.range` and `tng.live_summary` through `/api/v1/engine/commands`
 or startup logs before relying on large-list compatible-client synchronization.
-The compatible-client image also carries
-`rtorrent-0.16.11-scgi-accept-eagain`, which returns from rTorrent's full-task
-SCGI accept loop when a nonblocking `accept()` has no queued connection and
-checks the current task slot when wrapping the 100-slot task ring.
+rTorrent 0.16.28's SCGI accept loop handles nonblocking accept errors and
+full task slots upstream. `engine-profile/build/check-scgi-accept-regression.py`
+compiles that exact upstream handler with deterministic socket fixtures.
 The service must keep rTorrent's leading XMLRPC target argument on patched
 calls; for global calls that argument is the empty string, followed by the
 view/range parameters.
@@ -322,7 +328,7 @@ and runs DHT certification. If no forward is present, it writes degraded state
 and keeps polling. Set `TNG_VPN_ON_MISSING=stop-cert` plus
 `TNG_VPN_MISS_LIMIT=N` to stop the certification service after repeated misses.
 
-The Docker entrypoints pin `network.port_range`, `dht.port`, and
+The Docker entrypoints pin `network.listen.port.range` and
 `dht.override_port` to `RTORRENT_INCOMING_PORT`, so the TCP peer listener and UDP
 DHT listener use the same forwarded public port.
 

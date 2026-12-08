@@ -127,7 +127,7 @@ impl Client {
     /// connection + request/response per call. rTorrent processes them in
     /// array order within a single request; each entry reports its own
     /// success/fault independently of the others. Confirmed supported by
-    /// this project's patched rTorrent 0.16.11 build (see docs/TRACKER-IDENTITY.md
+    /// this project's patched rTorrent 0.16.28 build (see docs/TRACKER-IDENTITY.md
     /// for the other rTorrent patches this codebase carries).
     ///
     /// `calls` is `(method, single_arg)` pairs, e.g. `("d.stop", hash)`.
@@ -404,6 +404,13 @@ impl From<bool> for XmlValue {
     fn from(b: bool) -> Self {
         XmlValue::Bool(b)
     }
+}
+
+/// rTorrent's XMLRPC/JSON-RPC bridge expects an explicit target argument for
+/// global (`ANY`) commands. An empty string selects the global target; the
+/// command's value is the second argument.
+pub(crate) fn global_target_args(value: XmlValue) -> [XmlValue; 2] {
+    [XmlValue::String(String::new()), value]
 }
 
 fn xml_to_json(value: &XmlValue) -> Value {
@@ -941,7 +948,7 @@ fn describe_xml_value(value: &XmlValue) -> String {
 /// input call. Per the XMLRPC multicall convention: a successful entry is
 /// a one-element array wrapping the real return value; a failed entry is a
 /// `{faultCode, faultString}` struct. Confirmed against this project's
-/// patched rTorrent 0.16.11 build via a raw SCGI probe (both shapes).
+/// patched rTorrent 0.16.28 build via a raw SCGI probe (both shapes).
 fn parse_multicall_response(
     response: XmlValue,
     expected_count: usize,
@@ -1202,8 +1209,19 @@ fn read_text_string(reader: &mut Reader<&[u8]>, end: QName<'_>) -> Result<String
 mod multicall_tests {
     use super::*;
 
+    #[test]
+    fn global_setting_calls_include_an_empty_target_argument() {
+        let args = global_target_args(64_i64.into());
+        assert!(matches!(&args[0], XmlValue::String(target) if target.is_empty()));
+        assert_eq!(args[1].as_i64(), Some(64));
+
+        let args = global_target_args(true.into());
+        assert!(matches!(&args[0], XmlValue::String(target) if target.is_empty()));
+        assert_eq!(args[1].as_bool(), Some(true));
+    }
+
     // Exact shapes observed from a real raw SCGI probe against this
-    // project's patched rTorrent 0.16.11 build:
+    // project's patched rTorrent 0.16.28 build:
     //   success: <value><array><data><value><i8>0</i8></value></data></array></value>
     //   fault:   <value><struct><member><name>faultCode</name>...
     //                    <member><name>faultString</name>

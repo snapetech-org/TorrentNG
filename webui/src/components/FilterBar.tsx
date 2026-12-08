@@ -11,7 +11,7 @@ const SORT_COLUMNS: Record<string, string> = {
   ratio: 'Ratio', added: 'Added', completed: 'Completed',
 }
 const STATUS_LABELS: Record<string, string> = {
-  downloading: 'Downloading', seeding: 'Seeding', completed: 'Completed', running: 'Running',
+  downloading: 'Downloading', seeding: 'Seeding', completed: 'Completed', incomplete: 'Incomplete', running: 'Running',
   queued: 'Queued', stopped: 'Stopped', active: 'Active', inactive: 'Inactive', stalled: 'Stalled',
   stalled_uploading: 'Stalled Uploading', stalled_downloading: 'Stalled Downloading', checking: 'Checking',
   moving: 'Moving', error: 'Errored', tracker_error: 'Tracker Errors',

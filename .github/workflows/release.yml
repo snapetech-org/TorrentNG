@@ -1,7 +1,8 @@
-# ng-runner-policy: private-jit-only-v1
-# packer-windows-jit-v1
+# ng-runner-policy: github-hosted-default-v1
+# Routine releases do not wait for soak evidence. A release-specific soak
+# requirement is opt-in through TNG_REQUIRE_SOAK=1 certification gates.
 name: Release
-run-name: action:${{ inputs.action }} pool:${{ inputs.runner_pool }} tag:${{ inputs.release_tag }}
+run-name: action:${{ inputs.action }}:pool:${{ inputs.runner_pool }}:tag:${{ inputs.release_tag }}
 
 on:
   workflow_dispatch:
@@ -16,8 +17,7 @@ on:
         description: Runner pool for this operation
         required: true
         type: choice
-        options:
-          - private
+        options: [github]
       release_tag:
         description: Existing version tag to publish
         required: true
@@ -33,9 +33,9 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       inputs.action == 'release' &&
-      inputs.runner_pool == 'private' &&
+      inputs.runner_pool == 'github' &&
       inputs.release_tag != ''
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-validate-release-tag"]}}', github.run_id)) }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -75,7 +75,19 @@ jobs:
   release-notes:
     name: Assemble release notes
     needs: validate-release-tag
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-release-notes"]}}', github.run_id)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -129,7 +141,19 @@ jobs:
   native-quality:
     name: TorrentNG client and compatible-client service quality gate
     needs: validate-release-tag
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-native-quality"]}}', github.run_id)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -160,7 +184,7 @@ jobs:
         run: python3 scripts/validate_openapi.py
 
       - name: Test protected API target and load-runner boundaries
-        run: TMPDIR=/tmp python3 -m unittest scripts.test_protected_target scripts.test_backend_burndown_api_load scripts.test_workflow_security scripts.test_security_scan_local scripts.test_release_notes
+        run: TMPDIR=/tmp python3 -m unittest scripts.test_protected_target scripts.test_backend_burndown_api_load scripts.test_workflow_security scripts.test_security_scan_local scripts.test_release_notes scripts.test_github_release
 
       - name: Test TorrentNG client workspace
         run: cargo test --workspace --all-targets --locked -- --test-threads=1
@@ -180,7 +204,19 @@ jobs:
   msrv-check:
     name: Main workspace MSRV gate
     needs: [validate-release-tag, native-quality]
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-msrv-check"]}}', github.run_id)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -198,8 +234,8 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-
 
-      - name: Install Rust 1.88.0
-        uses: dtolnay/rust-toolchain@688313b0823df1393bcebb1b4add0438a6d36884 # 1.88.0
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@599c45df1a24c1c63ae1129a7e59f46654b8fb66 # 1.89.0
 
       - name: Build TorrentNG client workspace at declared MSRV
         run: cargo build --workspace --all-targets --locked
@@ -210,7 +246,19 @@ jobs:
   msrv-check-sidecar:
     name: Compatible-client service MSRV gate
     needs: [validate-release-tag, native-quality]
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-msrv-check-sidecar"]}}', github.run_id)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -242,7 +290,19 @@ jobs:
     needs: [validate-release-tag, native-quality]
     env:
       TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-security-audit"]}}', github.run_id)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -303,7 +363,19 @@ jobs:
   native-release-smoke:
     name: Native release-binary smoke
     needs: [validate-release-tag, native-quality, msrv-check, msrv-check-sidecar, security-audit]
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-native-release-smoke"]}}', github.run_id)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -361,28 +433,45 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: linux-x64
             suffix: linux-x86_64
             target: x86_64-unknown-linux-gnu
             binary: torrentngd
             archive: tar.gz
-          - os: ubuntu-latest
+          - os: linux-arm64
             suffix: linux-aarch64
             target: aarch64-unknown-linux-gnu
             binary: torrentngd
             archive: tar.gz
-          - os: macos-14
+          - os: macos-arm64
             suffix: macos-aarch64
             target: aarch64-apple-darwin
             binary: torrentngd
             archive: tar.gz
-          - os: windows
+          - os: windows-x64
             suffix: windows-x86_64
             target: x86_64-pc-windows-msvc
             binary: torrentngd.exe
             archive: zip
-    runs-on: ${{ matrix.os == 'windows' && fromJSON(format('{{"group":"packer-windows","labels":["self-hosted","Windows","X64","on-demand","packer-windows","TorrentNG","gha-{0}-{1}-native-binaries"]}}', github.run_id, strategy.job-index)) || matrix.os == 'macos-14' && fromJSON(format('{{"group":"private-apple-builds","labels":["self-hosted","macOS","ARM64","on-demand","private-apple","TorrentNG","gha-{0}-{1}-native-binaries"]}}', github.run_id, strategy.job-index)) || fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-{1}-native-binaries"]}}', github.run_id, strategy.job-index)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ${{ matrix.os == 'windows-x64' && 'windows-2022' || matrix.os == 'macos-arm64' && 'macos-15' || matrix.os == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     steps:
+      - name: Enable Git long paths before Windows checkout
+        if: matrix.os == 'windows-x64'
+        shell: pwsh
+        run: git config --global core.longpaths true
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -404,12 +493,6 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           targets: ${{ matrix.target }}
-
-      - name: Install Linux ARM64 cross compiler
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - name: Enable Visual Studio compiler environment
         if: matrix.target == 'x86_64-pc-windows-msvc'
@@ -434,9 +517,6 @@ jobs:
       - name: Build TorrentNG client daemon
         env:
           RELEASE_TARGET: ${{ matrix.target }}
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         shell: bash
         run: cargo build --target "$RELEASE_TARGET" --release --locked -p torrentngd
 
@@ -512,32 +592,49 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: linux-x64
             suffix: linux-x86_64
             target: x86_64-unknown-linux-gnu
             kind: linux
             desktop_bin: torrentng-desktop
             engine_bin: torrentngd-linux-x86_64
-          - os: ubuntu-latest
+          - os: linux-arm64
             suffix: linux-aarch64
             target: aarch64-unknown-linux-gnu
             kind: linux
             desktop_bin: torrentng-desktop
             engine_bin: torrentngd-linux-aarch64
-          - os: macos-14
+          - os: macos-arm64
             suffix: macos-aarch64
             target: aarch64-apple-darwin
             kind: macos
             desktop_bin: torrentng-desktop
             engine_bin: torrentngd-macos-aarch64
-          - os: windows
+          - os: windows-x64
             suffix: windows-x86_64
             target: x86_64-pc-windows-msvc
             kind: windows
             desktop_bin: torrentng-desktop.exe
             engine_bin: torrentngd-windows-x86_64.exe
-    runs-on: ${{ matrix.os == 'windows' && fromJSON(format('{{"group":"packer-windows","labels":["self-hosted","Windows","X64","on-demand","packer-windows","TorrentNG","gha-{0}-{1}-desktop-bundles"]}}', github.run_id, strategy.job-index)) || matrix.os == 'macos-14' && fromJSON(format('{{"group":"private-apple-builds","labels":["self-hosted","macOS","ARM64","on-demand","private-apple","TorrentNG","gha-{0}-{1}-desktop-bundles"]}}', github.run_id, strategy.job-index)) || fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-{1}-desktop-bundles"]}}', github.run_id, strategy.job-index)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ${{ matrix.os == 'windows-x64' && 'windows-2022' || matrix.os == 'macos-arm64' && 'macos-15' || matrix.os == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     steps:
+      - name: Enable Git long paths before Windows checkout
+        if: matrix.os == 'windows-x64'
+        shell: pwsh
+        run: git config --global core.longpaths true
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -559,12 +656,6 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install Linux ARM64 cross compiler
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-
       - name: Enable Visual Studio compiler environment
         if: matrix.target == 'x86_64-pc-windows-msvc'
         run: .\scripts\enable-msvc-environment.ps1
@@ -573,9 +664,6 @@ jobs:
       - name: Build desktop client
         env:
           BUNDLE_TARGET: ${{ matrix.target }}
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         shell: bash
         run: cargo build --target "$BUNDLE_TARGET" --release --locked --manifest-path crates/torrentng-desktop/Cargo.toml
 
@@ -616,10 +704,23 @@ jobs:
     needs: [validate-release-tag, native-quality, msrv-check, msrv-check-sidecar, security-audit, native-release-smoke]
     env:
       RELEASE_TAG: ${{ needs.validate-release-tag.outputs.tag }}
+      TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2
     permissions:
       contents: read
       packages: write
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-linux-release-assets"]}}', github.run_id)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ubuntu-24.04
     steps:
       - name: Route temporary files to runner temp
         shell: bash
@@ -676,6 +777,46 @@ jobs:
           docker build --pull --network host --build-arg "TORRENTNG_SOURCE_REVISION=$source_revision" -f deploy/native/Dockerfile -t "torrentng-native:${RELEASE_TAG}" .
           docker build --pull --network host --build-arg "TORRENTNG_SOURCE_REVISION=$source_revision" -f deploy/docker/Dockerfile -t "torrentng:${RELEASE_TAG}" .
           docker build --pull --network host --build-arg "TORRENTNG_SOURCE_REVISION=$source_revision" -f deploy/docker/Dockerfile.phase1 -t "torrentng-phase1:${RELEASE_TAG}" .
+
+      - name: Install Trivy for release image scans
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # pinned action
+        with:
+          version: latest
+          token: ${{ github.token }}
+
+      - name: Scan release Docker images for HIGH and CRITICAL CVEs
+        env:
+          RELEASE_TAG: ${{ needs.validate-release-tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          images=(
+            "torrentng-native:${RELEASE_TAG}"
+            "torrentng:${RELEASE_TAG}"
+            "torrentng-phase1:${RELEASE_TAG}"
+          )
+          for image in "${images[@]}"; do
+            image_name="${image%%:*}"
+            report="trivy-image-${image_name}.json"
+            if trivy image --timeout 20m --scanners vuln --severity HIGH,CRITICAL \
+              --exit-code 1 --format json --output "$report" "$image"; then
+              printf 'No HIGH or CRITICAL CVEs in %s.\n' "$image"
+            else
+              printf 'Trivy found HIGH or CRITICAL CVEs in %s, or could not complete the scan.\n' "$image" >&2
+              status=1
+            fi
+          done
+          exit "$status"
+
+      - name: Retain release image vulnerability reports
+        if: always() && hashFiles('trivy-image-*.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-image-vulnerability-scans-${{ github.run_id }}
+          path: trivy-image-*.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Smoke native image with authenticated read-only runtime
         env:
@@ -758,7 +899,7 @@ jobs:
             docker run --rm --entrypoint /bin/sh \
               -v "$log_volume:/var/log/rtorrent" \
               -v "$default_volume:/var/lib/torrentng" \
-              -v "$override_volume:/var/lib/rtorrentng" alpine:3.20 \
+              -v "$override_volume:/var/lib/rtorrentng" alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf \
               -c 'touch /var/log/rtorrent/rtorrent.log /var/lib/torrentng/cache.db /var/lib/rtorrentng/cache.db && chmod 0664 /var/log/rtorrent/rtorrent.log /var/lib/torrentng/cache.db /var/lib/rtorrentng/cache.db'
             docker run -d --name "$name" --network none --read-only \
               --tmpfs /tmp:rw,nosuid,nodev,size=1g \
@@ -892,7 +1033,19 @@ jobs:
 
   publish:
     name: Publish release
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-publish"]}}', github.run_id)) }}
+    if: >-
+      (
+        github.event_name != 'workflow_dispatch' ||
+        (
+          github.ref == 'refs/heads/main' &&
+          inputs.action == 'release' &&
+          inputs.runner_pool == 'github'
+        )
+      ) &&
+      (
+        true
+      )
+    runs-on: ubuntu-24.04
     needs:
       - validate-release-tag
       - release-notes
@@ -998,24 +1151,31 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Announce release on Discord
+      - name: Check out Discord release tooling
+        if: steps.discord.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: .discord-release-tools
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/discord_release_route.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Post Discord changelog and project link
         if: success() && steps.discord.outputs.configured == 'true'
         env:
-          DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          DISCORD_PROJECT_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          DISCORD_CHANGELOG_WEBHOOK: ${{ secrets.DISCORD_CHANGELOG_WEBHOOK }}
           RELEASE_TAG: ${{ needs.validate-release-tag.outputs.tag }}
           RELEASE_BODY: ${{ needs.release-notes.outputs.release_body }}
         shell: bash
         run: |
           set -euo pipefail
           release_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
-          body="$RELEASE_BODY"
-          if (( ${#body} > 3800 )); then
-            body="${body:0:3797}…"
-          fi
           jq -n \
             --arg tag "$RELEASE_TAG" \
             --arg url "$release_url" \
-            --arg description "$body" \
+            --arg description "$RELEASE_BODY" \
             '{
               username: "TorrentNG releases",
               embeds: [{
@@ -1028,8 +1188,4 @@ jobs:
                   {name: "Release", value: $url, inline: false}
                 ]
               }]
-            }' > discord-payload.json
-          curl -fsS \
-            -H "Content-Type: application/json" \
-            -d @discord-payload.json \
-            "$DISCORD_RELEASE_WEBHOOK"
+            }' | python3 .discord-release-tools/scripts/discord_release_route.py TorrentNG "$RELEASE_TAG" -

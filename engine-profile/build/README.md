@@ -1,13 +1,12 @@
 # rTorrent tinyxml2 Build Profile
 
-This directory contains the Phase 1 build helper for a pinned rTorrent engine.
-
-Defaults:
+This directory contains the Phase 1 build helper for a pinned current stable
+rTorrent engine.
 
 | Variable | Default |
 |---|---|
-| `RTORRENT_REF` | `v0.16.11` |
-| `LIBTORRENT_REF` | `v0.16.11` |
+| `RTORRENT_REF` | `v0.16.28` |
+| `LIBTORRENT_REF` | `v0.16.28` |
 | `PREFIX` | `/usr/local` |
 | `WORKDIR` | `/tmp/torrentng-build` |
 
@@ -17,16 +16,29 @@ Run on a host with build dependencies installed:
 ./engine-profile/build/build-rtorrent-tinyxml2.sh
 ```
 
-The Phase 1 Dockerfile uses the same flags:
+The Phase 1 image uses the same `--with-xmlrpc-tinyxml2` option. Build inputs
+are fetched by immutable commit in the Dockerfiles. TorrentNG carries small
+source patches for tracker identity control, bounded multicall RPCs, startup
+identity ordering, and unlimited queue refill.
+
+The rTorrent 0.16.28 source handles nonblocking SCGI accepts and a full task
+ring upstream. The deterministic regression compiles the actual upstream
+handler from the pinned checkout with socket fixtures for every cursor and
+free-slot position:
 
 ```sh
-./engine-profile/build/build-rtorrent-tinyxml2.sh
+python3 engine-profile/build/check-scgi-accept-regression.py --source /path/to/v0.16.28/src/rpc/scgi.cc
 ```
 
-Important configure flag:
+The started-view range handler shares the result of a sole
+`scheduler.simple.update=` command within each batch. That command scans the
+complete started list, so repeating the global pass for every row causes
+excessive startup work when some downloads cannot open. Other views, mixed
+commands, and per-download mutations retain their per-row behavior. The native
+regression compiles the actual patched range handler: 1,037 rows require two
+global passes across two pages, with identical response shapes and scheduling
+results.
 
 ```sh
---with-xmlrpc-tinyxml2
+python3 engine-profile/build/check-scheduler-range-regression.py --source /path/to/v0.16.28/src/command_events.cc
 ```
-
-That selects tinyxml2 XMLRPC handling for the known-good bundle. The host helper mirrors the Docker build flow: run `autoreconf -fi`, build matching rTorrent/libtorrent tags, and apply the TorrentNG user-agent XMLRPC patch when available.

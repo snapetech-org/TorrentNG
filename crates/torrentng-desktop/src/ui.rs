@@ -150,11 +150,12 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
 
 // ---- sidebar ------------------------------------------------------------
 
-const STATUS_FILTERS: [(&str, &str); 8] = [
+const STATUS_FILTERS: [(&str, &str); 9] = [
     ("All", ""),
     ("Downloading", "downloading"),
     ("Seeding", "seeding"),
     ("Completed", "completed"),
+    ("Incomplete", "incomplete"),
     ("Active", "active"),
     ("Inactive", "inactive"),
     ("Stopped", "stopped"),

@@ -3,7 +3,7 @@
 # locked dependency graph -- see docs/BACKEND_AUDIT_BURN_DOWN.md TNG-028).
 # libsqlite3-sys's build script uses cfg_select!, requiring 1.97+.
 FROM rust:1.97-alpine@sha256:3c38f3f82c2f3d73da3b38e18d279393a04cb43ddded0e35088a8c3324d40900 AS torrentng-service-build
-RUN apk add --no-cache musl-dev pkgconf openssl-dev openssl-libs-static
+RUN apk add --no-cache musl-dev pkgconf openssl-dev openssl-libs-static zlib=1.4-r0
 WORKDIR /src
 RUN printf '%s\n' \
     '[workspace]' \
@@ -23,6 +23,7 @@ RUN printf '%s\n' \
     'tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }' \
     > Cargo.toml
 COPY sidecar/Cargo.toml sidecar/Cargo.lock ./sidecar/
+COPY vendor/openidconnect ./vendor/openidconnect
 COPY crates/rt-logging/Cargo.toml ./crates/rt-logging/
 COPY crates/rt-logging/src ./crates/rt-logging/src
 WORKDIR /src/sidecar
@@ -43,14 +44,13 @@ RUN npm run build
 
 # Stage 3: Build modern rTorrent/libtorrent.
 # The patches expose tracker identity controls used by the compatible-client service.
-# These commits are the v0.16.11 source revisions. Fetch by object ID rather
-# than by a mutable tag so a retagged upstream release cannot change the image.
-FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc AS rtorrent-build
-ARG RTORRENT_COMMIT=2700b3141f966d8533a6153491e1c76b3cf5c2b9
-ARG LIBTORRENT_COMMIT=dafcba711114af2274a45ca55a7bcd4abdf5ca9a
+# Pin the current stable rTorrent/libtorrent pair to immutable release commits.
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS rtorrent-build
+ARG RTORRENT_COMMIT=0c23d278a7838402d4cec9689bf71e051332be67
+ARG LIBTORRENT_COMMIT=392030e0fddbe4e423d059d9322382cf44aaaaf6
 RUN apk add --no-cache \
     autoconf automake build-base cmake curl-dev git libtool linux-headers \
-    ncurses-dev ninja openssl-dev pkgconf tinyxml2-dev zlib-dev
+    ncurses-dev ninja openssl-dev pkgconf tinyxml2-dev zlib-dev=1.4-r0
 WORKDIR /src
 RUN git init libtorrent && \
     git -C libtorrent remote add origin https://github.com/rakshasa/libtorrent.git && \
@@ -62,19 +62,19 @@ RUN git init libtorrent && \
     git -C rtorrent fetch --depth=1 origin "$RTORRENT_COMMIT" && \
     git -C rtorrent checkout --detach FETCH_HEAD && \
     test "$(git -C rtorrent rev-parse HEAD)" = "$RTORRENT_COMMIT"
-COPY deploy/docker/patches/rtorrent-0.16.11-user-agent-command.patch /tmp/rtorrent-user-agent-command.patch
-COPY deploy/docker/patches/rtorrent-0.16.11-local-id-command.patch /tmp/rtorrent-local-id-command.patch
-COPY deploy/docker/patches/rtorrent-0.16.11-multicall-range.patch /tmp/rtorrent-multicall-range.patch
-COPY deploy/docker/patches/rtorrent-0.16.11-tracker-identity-gate.patch /tmp/rtorrent-tracker-identity-gate.patch
-COPY deploy/docker/patches/rtorrent-0.16.11-unlimited-queue-refill.patch /tmp/rtorrent-unlimited-queue-refill.patch
-COPY deploy/docker/patches/rtorrent-0.16.11-scgi-accept-eagain.patch /tmp/rtorrent-scgi-accept-eagain.patch
+COPY deploy/docker/patches/rtorrent-0.16.28-user-agent-command.patch /tmp/rtorrent-user-agent-command.patch
+COPY deploy/docker/patches/rtorrent-0.16.28-local-id-command.patch /tmp/rtorrent-local-id-command.patch
+COPY deploy/docker/patches/rtorrent-0.16.28-multicall-range.patch /tmp/rtorrent-multicall-range.patch
+COPY deploy/docker/patches/rtorrent-0.16.28-tracker-identity-gate.patch /tmp/rtorrent-tracker-identity-gate.patch
+COPY deploy/docker/patches/rtorrent-0.16.28-unlimited-queue-refill.patch /tmp/rtorrent-unlimited-queue-refill.patch
+COPY deploy/docker/patches/rtorrent-0.16.28-scgi-task-ring.patch /tmp/rtorrent-scgi-task-ring.patch
 RUN cd rtorrent && \
     git apply /tmp/rtorrent-user-agent-command.patch && \
     git apply /tmp/rtorrent-local-id-command.patch && \
     git apply /tmp/rtorrent-multicall-range.patch && \
     git apply /tmp/rtorrent-tracker-identity-gate.patch && \
     git apply /tmp/rtorrent-unlimited-queue-refill.patch && \
-    git apply /tmp/rtorrent-scgi-accept-eagain.patch
+    git apply /tmp/rtorrent-scgi-task-ring.patch
 RUN cd libtorrent && autoreconf -fi && \
     ./configure --prefix=/usr/local && \
     make -j"$(nproc)" && make install
@@ -83,11 +83,11 @@ RUN cd rtorrent && autoreconf -fi && \
     make -j"$(nproc)" && make install
 
 # Stage 4: Runtime
-FROM alpine:3.20
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 ARG TNG_UID=1000
 ARG TNG_GID=1000
 ARG TORRENTNG_SOURCE_REVISION=unknown
-RUN apk add --no-cache ca-certificates curl libcurl ncurses openssl socat tinyxml2 tini tzdata util-linux zlib \
+RUN apk add --no-cache ca-certificates curl libcurl ncurses openssl socat tinyxml2 tini tzdata util-linux zlib=1.4-r0 \
     && case "$TNG_UID" in ''|*[!0-9]*) echo "TNG_UID must be a nonzero numeric ID" >&2; exit 1;; *[1-9]*) :;; *) echo "TNG_UID must be a nonzero numeric ID" >&2; exit 1;; esac \
     && case "$TNG_GID" in ''|*[!0-9]*) echo "TNG_GID must be a nonzero numeric ID" >&2; exit 1;; *[1-9]*) :;; *) echo "TNG_GID must be a nonzero numeric ID" >&2; exit 1;; esac
 
@@ -110,9 +110,9 @@ ENV TNG_STATIC_DIR=/usr/share/torrentng/webui
 ENV LD_LIBRARY_PATH=/usr/local/lib
 ENV TNG_DEFAULT_UID="${TNG_UID}"
 ENV TNG_DEFAULT_GID="${TNG_GID}"
-ENV TNG_PACKAGED_RTORRENT_VERSION=0.16.11
-ENV TNG_PACKAGED_LIBTORRENT_VERSION=0.16.11
-ENV TNG_RTORRENT_PATCHES=rtorrent-0.16.11-user-agent-command,rtorrent-0.16.11-local-id-command,rtorrent-0.16.11-multicall-range,rtorrent-0.16.11-tracker-identity-gate,rtorrent-0.16.11-unlimited-queue-refill,rtorrent-0.16.11-scgi-accept-eagain
+ENV TNG_PACKAGED_RTORRENT_VERSION=0.16.28
+ENV TNG_PACKAGED_LIBTORRENT_VERSION=0.16.28
+ENV TNG_RTORRENT_PATCHES=rtorrent-0.16.28-user-agent-command,rtorrent-0.16.28-local-id-command,rtorrent-0.16.28-multicall-range,rtorrent-0.16.28-tracker-identity-gate,rtorrent-0.16.28-unlimited-queue-refill,rtorrent-0.16.28-scgi-task-ring
 
 LABEL org.opencontainers.image.title="TorrentNG Compatible-Client Service" \
       org.opencontainers.image.description="TorrentNG compatible-client WebUI/API service for existing qBittorrent, rTorrent, Transmission, and Deluge deployments." \

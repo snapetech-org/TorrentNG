@@ -398,6 +398,7 @@ export const UI_LABELS: Record<string, string> = {
   "Included": "含まれる",
   "Incoming": "着信",
   "Incoming port listener state inferred from live TCP sockets": "アクティブなTCPソケットから推定した受信ポートのリスナー状態",
+  "Incomplete": "未完了",
   "Inferred": "推定",
   "Info": "情報",
   "Info hashes, one per line": "Infoハッシュを1行に1つ入力",

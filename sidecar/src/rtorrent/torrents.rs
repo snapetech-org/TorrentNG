@@ -34,10 +34,16 @@ const TORRENT_FIELDS: &[&str] = &[
 pub const MULTICALL_RANGE_PAGE_SIZE: i64 = 100;
 const MAX_LEGACY_FULL_LIST_ENTRIES: usize = 10_000;
 
-const RTORRENT_MULTICALL_RANGE_PATCH: &str = "rtorrent-0.16.11-multicall-range";
+const RTORRENT_MULTICALL_RANGE_PATCH: &str = "rtorrent-0.16.28-multicall-range";
 const LEGACY_RTORRENT_NONZERO_RATE_PATCH: &str = "rtorrent-0.16.11-multicall-nonzero-rate";
 const LEGACY_RTORRENT_LIVE_SUMMARY_PATCH: &str = "rtorrent-0.16.11-tng-live-summary";
-const RTORRENT_DEFAULT_SAVE_PATH: &str = "/downloads/temp";
+const RTORRENT_DEFAULT_SAVE_PATH: &str = "/data/downloads";
+fn append_started_load_commands(args: &mut Vec<XmlValue>, start: bool) {
+    if start {
+        args.extend(["d.open=", "d.resume=", "d.try_start=", "d.start="].map(XmlValue::from));
+    }
+}
+
 const RTORRENT_INFO_HASH_NOT_FOUND: &str = "invalid parameters: info-hash not found";
 
 fn is_missing_rtorrent_torrent(error: &anyhow::Error) -> bool {
@@ -360,6 +366,7 @@ impl Client {
         if let Some(identity_cmd) = identity_cmd.as_deref() {
             args.push(identity_cmd.into());
         }
+        append_started_load_commands(&mut args, start);
         self.call_xmlrpc(method, &args).await?;
         Ok(())
     }
@@ -879,12 +886,38 @@ fn base64_encode(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bounded_range_args, decode_legacy_category, ensure_paged_torrent_capacity,
-        live_summary_args, nonzero_rate_args, normalize_rtorrent_save_path, parse_torrent_rows,
+        append_started_load_commands, bounded_range_args, decode_legacy_category,
+        ensure_paged_torrent_capacity, live_summary_args, nonzero_rate_args,
+        normalize_rtorrent_save_path, parse_torrent_rows,
         rtorrent_patch_manifest_enables_bounded_live, validate_torrent_metrics, TorrentMetrics,
         MAX_LEGACY_FULL_LIST_ENTRIES,
     };
     use crate::rtorrent::XmlValue;
+
+    #[test]
+    fn started_raw_loads_open_and_resume_after_identity_assignment() {
+        let mut args = vec![XmlValue::from("d.local_id.set=peer-id")];
+        append_started_load_commands(&mut args, true);
+
+        let commands = args
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            commands,
+            [
+                "d.local_id.set=peer-id",
+                "d.open=",
+                "d.resume=",
+                "d.try_start=",
+                "d.start=",
+            ]
+        );
+
+        let mut paused_args = Vec::new();
+        append_started_load_commands(&mut paused_args, false);
+        assert!(paused_args.is_empty());
+    }
 
     #[test]
     fn paged_torrent_list_stops_at_the_legacy_response_limit() {
@@ -907,7 +940,7 @@ mod tests {
     #[test]
     fn multicall_range_patch_enables_bounded_live_features() {
         assert!(rtorrent_patch_manifest_enables_bounded_live(
-            "rtorrent-0.16.11-user-agent-command,rtorrent-0.16.11-multicall-range"
+            "rtorrent-0.16.28-user-agent-command,rtorrent-0.16.28-multicall-range"
         ));
     }
 
@@ -924,7 +957,7 @@ mod tests {
     #[test]
     fn unrelated_patch_manifest_does_not_enable_bounded_live_features() {
         assert!(!rtorrent_patch_manifest_enables_bounded_live(
-            "rtorrent-0.16.11-user-agent-command"
+            "rtorrent-0.16.28-user-agent-command"
         ));
     }
 
@@ -1004,26 +1037,26 @@ mod tests {
     fn rtorrent_peer_id_default_is_valid() {
         assert_eq!(crate::config::DEFAULT_PEER_ID.len(), 20);
         assert!(crate::config::DEFAULT_PEER_ID.is_ascii());
-        assert!(crate::config::DEFAULT_PEER_ID.starts_with("-lt100B-"));
+        assert!(crate::config::DEFAULT_PEER_ID.starts_with("-lt101C-"));
     }
 
     #[test]
     fn normalizes_relative_rtorrent_save_paths_under_writable_download_root() {
-        assert_eq!(normalize_rtorrent_save_path(""), "/downloads/temp");
-        assert_eq!(normalize_rtorrent_save_path("."), "/downloads/temp");
+        assert_eq!(normalize_rtorrent_save_path(""), "/data/downloads");
+        assert_eq!(normalize_rtorrent_save_path("."), "/data/downloads");
         assert_eq!(normalize_rtorrent_save_path("/"), "/");
         assert_eq!(normalize_rtorrent_save_path("////"), "/");
         assert_eq!(
             normalize_rtorrent_save_path("./Movie.Name.2026"),
-            "/downloads/temp/Movie.Name.2026"
+            "/data/downloads/Movie.Name.2026"
         );
         assert_eq!(
             normalize_rtorrent_save_path("Movie.Name.2026"),
-            "/downloads/temp/Movie.Name.2026"
+            "/data/downloads/Movie.Name.2026"
         );
         assert_eq!(
             normalize_rtorrent_save_path("../Movie.Name.2026"),
-            "/downloads/temp/Movie.Name.2026"
+            "/data/downloads/Movie.Name.2026"
         );
         assert_eq!(
             normalize_rtorrent_save_path("/downloads/download/movies"),

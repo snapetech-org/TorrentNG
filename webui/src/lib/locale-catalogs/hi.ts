@@ -398,6 +398,7 @@ export const UI_LABELS: Record<string, string> = {
   "Included": "शामिल",
   "Incoming": "आने वाली",
   "Incoming port listener state inferred from live TCP sockets": "सक्रिय TCP सॉकेट के आधार पर अनुमानित आने वाले पोर्ट लिसनर की स्थिति",
+  "Incomplete": "अपूर्ण",
   "Inferred": "अनुमानित",
   "Info": "जानकारी",
   "Info hashes, one per line": "हर पंक्ति में एक info hash",

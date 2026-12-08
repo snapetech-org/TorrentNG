@@ -1,4 +1,4 @@
-# ng-runner-policy: private-jit-only-v1
+# ng-runner-policy: github-hosted-default-v1
 name: Transfer Rebuild Qualification
 run-name: action:${{ inputs.action }} pool:${{ inputs.runner_pool }}
 
@@ -15,8 +15,7 @@ on:
         description: Runner pool for this operation
         required: true
         type: choice
-        options:
-          - private
+        options: [github]
       run_dedicated_hardware:
         description: "Use the protected TorrentNG transfer performance runner"
         required: true
@@ -36,10 +35,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  private-jit-correctness:
-    name: Private JIT transfer-core correctness
-    if: github.ref == 'refs/heads/main' && inputs.action == 'transfer-rebuild' && inputs.runner_pool == 'private'
-    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","ng-main-run-{0}","gha-{0}-transfer-rebuild-correctness"]}}', github.run_id)) }}
+  hosted-correctness:
+    name: GitHub-hosted transfer-core correctness
+    if: github.ref == 'refs/heads/main' && inputs.action == 'transfer-rebuild' && inputs.runner_pool == 'github'
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
       - name: Route temporary files to runner temp
@@ -59,8 +58,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Install Rust 1.88.0
-        uses: dtolnay/rust-toolchain@688313b0823df1393bcebb1b4add0438a6d36884 # 1.88.0
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@599c45df1a24c1c63ae1129a7e59f46654b8fb66 # 1.89.0
 
       - name: Build and test the pinned urtorrent comparator
         shell: bash
@@ -77,7 +76,7 @@ jobs:
 
       - name: Build and test the transfer core
         env:
-          RUSTUP_TOOLCHAIN: "1.88.0"
+          RUSTUP_TOOLCHAIN: "1.89.0"
         run: |
           cargo test --locked -p rt-db
           cargo test --locked -p rt-peer-wire
@@ -111,9 +110,9 @@ jobs:
 
   dedicated-hardware:
     name: Dedicated storage and performance qualification
-    if: github.ref == 'refs/heads/main' && inputs.action == 'transfer-rebuild' && inputs.runner_pool == 'private' && inputs.run_dedicated_hardware == true
-    needs: private-jit-correctness
-    runs-on: [self-hosted, linux, x64, torrentng-transfer-perf]
+    if: github.ref == 'refs/heads/main' && inputs.action == 'transfer-rebuild' && inputs.runner_pool == 'github' && inputs.run_dedicated_hardware == true
+    needs: hosted-correctness
+    runs-on: ${{ fromJSON(format('{{"group":"ng-shared-main-jit","labels":["self-hosted","linux","x64","ng-shared-main-torrentng","torrentng-transfer-perf","ng-main-run-{0}","gha-{0}-transfer-rebuild-dedicated-hardware"]}}', github.run_id)) }}
     environment: transfer-rebuild-hardware
     timeout-minutes: 180
     steps:

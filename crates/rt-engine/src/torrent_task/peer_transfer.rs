@@ -815,21 +815,6 @@ impl TorrentTask {
             ledger: &self.transfer_ledger,
             conn: transfer_conn,
         };
-        let useful_fresh = self
-            .picker
-            .useful_missing_for_peer(&available, PEER_REQUEST_PIPELINE_ADAPTIVE_MAX);
-        let useful_missing = if useful_fresh >= PEER_REQUEST_PIPELINE_ADAPTIVE_MAX
-            || !self.picker.endgame_active()
-            || other_sources_outstanding == 0
-        {
-            useful_fresh
-        } else {
-            useful_fresh.saturating_add(self.picker.useful_endgame_duplicate_work_for_peer(
-                &available,
-                &handle.requested,
-                PEER_REQUEST_PIPELINE_ADAPTIVE_MAX.saturating_sub(useful_fresh),
-            ))
-        };
         let peer_buffer = self.resources.snapshot().classes[MemoryClass::PeerBuffer as usize];
         let peer_buffer_available_bytes =
             peer_buffer.cap_bytes.saturating_sub(peer_buffer.used_bytes);
@@ -861,24 +846,54 @@ impl TorrentTask {
             device_queue_capacity.saturating_sub(device_queue_available) as f64
                 / device_queue_capacity as f64
         };
-        let controlled_window = handle.request_window.window(&WindowInputs {
-            useful_missing,
-            outstanding: handle.outstanding,
-            credit_blocks: rate_credit_blocks,
-            buffer_blocks,
-            device_backlog,
-        });
-
         let memory_pipeline = memory_aware_request_pipeline(
             self.piece_assembly_bytes,
             self.piece_assembly_soft_cap_bytes,
         );
-        let request_pipeline = adaptive_request_pipeline(
+        let adaptive_pipeline = adaptive_request_pipeline(
             memory_pipeline,
             peer_rate(download_rate, download_rate_started) as f64,
             other_peers_outstanding,
-        )
-        .min(controlled_window);
+        );
+        let window_inputs = WindowInputs {
+            // Compute the current window ceiling before counting picker work.
+            // Work beyond the number of slots this ceiling can open cannot
+            // change admission, so the picker need only count up to that many
+            // blocks. Actual requests still pass through picker selection and
+            // the transfer ledger below.
+            useful_missing: usize::MAX,
+            outstanding: handle.outstanding,
+            credit_blocks: rate_credit_blocks,
+            buffer_blocks,
+            device_backlog,
+        };
+        let request_target = adaptive_pipeline.min(handle.request_window.window(&window_inputs));
+        let additional_request_slots = request_target.saturating_sub(handle.outstanding);
+        // When memory is exhausted the window cannot open a request yet, but
+        // keep probing for one useful block so the existing capacity retry is
+        // armed only when work can resume.
+        let useful_limit = additional_request_slots.max(usize::from(buffer_blocks == 0));
+        let useful_fresh = self
+            .picker
+            .useful_missing_for_peer(&available, useful_limit);
+        let useful_missing = if useful_fresh >= useful_limit
+            || !self.picker.endgame_active()
+            || other_sources_outstanding == 0
+        {
+            useful_fresh
+        } else {
+            useful_fresh.saturating_add(self.picker.useful_endgame_duplicate_work_for_peer(
+                &available,
+                &handle.requested,
+                useful_limit.saturating_sub(useful_fresh),
+            ))
+        };
+        let controlled_window = handle.request_window.window(&WindowInputs {
+            useful_missing,
+            ..window_inputs
+        });
+
+        let request_pipeline = adaptive_pipeline.min(controlled_window);
         // The request window can avoid a doomed allocation entirely when
         // less than one full block of payload headroom remains. Keep the
         // capacity retry armed for that path too, or a peer can stay idle
@@ -1278,6 +1293,10 @@ impl TorrentTask {
             };
             match outcome {
                 ReceiveOutcome::Accepted { actions, .. } => {
+                    // The ledger returns one exact cancel action for every
+                    // other owner of this block. Keep duplicate cancellation
+                    // here instead of rescanning every peer's request vector
+                    // on the per-block hot path.
                     self.apply_transfer_actions(actions);
                     if let Some(peer) = peer {
                         if let Some(handle) = self.active_peers.get_mut(&peer) {
@@ -1321,11 +1340,6 @@ impl TorrentTask {
             self.record_download(event.network_bytes.unwrap_or(event.block.data.len() as u64))
                 .await;
             let complete = self.picker.block_received_pending(piece as usize, offset);
-            self.cancel_endgame_duplicates(BlockRequest {
-                piece,
-                begin: offset,
-                length: event.block.data.len() as u32,
-            });
             if complete {
                 let work = self.ensure_pending_transfer_piece(piece);
                 work.aggregate_write = true;
@@ -1358,7 +1372,6 @@ impl TorrentTask {
                 piece,
                 generation,
                 offset,
-                length,
                 downloaded_bytes,
                 result,
             }
@@ -1469,7 +1482,6 @@ impl TorrentTask {
                 piece,
                 generation,
                 offset,
-                length,
                 downloaded_bytes,
                 result,
             } => {
@@ -1531,11 +1543,6 @@ impl TorrentTask {
                 let mut complete_piece = false;
                 if accept_written_block {
                     complete_piece = self.picker.block_received_pending(piece as usize, offset);
-                    self.cancel_endgame_duplicates(BlockRequest {
-                        piece,
-                        begin: offset,
-                        length: u32::try_from(length).unwrap_or(u32::MAX),
-                    });
                     if complete_piece {
                         if let Some(work) = self.pending_transfer_pieces.get_mut(&piece) {
                             work.verify_ready = true;
@@ -1945,30 +1952,6 @@ impl TorrentTask {
             }
         }
         (on_wire, cancel)
-    }
-
-    /// Ask every other peer that has this accepted block outstanding to stop
-    /// sending a duplicate. The peer loop retains an on-wire response lease
-    /// until Piece, Reject, timeout, or disconnect because Cancel can race a
-    /// response already in flight.
-    pub(super) fn cancel_endgame_duplicates(&mut self, accepted: BlockRequest) {
-        let mut queue_full = 0u64;
-        for handle in self.active_peers.values() {
-            let owns_request = handle.requested.iter().any(|request| {
-                request.piece == accepted.piece
-                    && request.begin == accepted.begin
-                    && request.length == accepted.length
-            });
-            if owns_request
-                && handle
-                    .cmd_tx
-                    .try_send(PeerCommand::Cancel { request: accepted })
-                    .is_err()
-            {
-                queue_full = queue_full.saturating_add(1);
-            }
-        }
-        self.peer_command_queue_full = self.peer_command_queue_full.saturating_add(queue_full);
     }
 
     pub(super) async fn drain_transfer_jobs(&mut self) {

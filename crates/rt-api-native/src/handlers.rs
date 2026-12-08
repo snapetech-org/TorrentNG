@@ -946,6 +946,7 @@ fn indexed_status_states(status: Option<&str>) -> Vec<&'static str> {
             "active"
             | "complete"
             | "completed"
+            | "incomplete"
             | "running"
             | "inactive"
             | "resumed"
@@ -998,6 +999,7 @@ fn torrent_matches_summary(item: &TorrentSnapshotItem, query: &TorrentListQuery)
             "seeding" => complete && active,
             "downloading" => !complete && active,
             "completed" | "complete" => complete,
+            "incomplete" => !complete,
             "stopped" => matches!(state, "stopped" | "paused"),
             "error" | "errored" => state == "error",
             "tracker_error" => entry
@@ -5161,6 +5163,7 @@ pub async fn sidebar_facets(
         "downloading",
         "seeding",
         "completed",
+        "incomplete",
         "running",
         "queued",
         "stopped",
@@ -5234,6 +5237,7 @@ fn status_bucket_matches(item: &TorrentSnapshotItem, bucket: &str) -> bool {
         "downloading" => !complete && active,
         "seeding" => complete && active,
         "completed" => complete,
+        "incomplete" => !complete,
         "running" => open,
         "queued" => state == "queued",
         "stopped" => matches!(state, "stopped" | "paused"),
@@ -12024,6 +12028,7 @@ mod tests {
         // advanced to "seeding". Exact bucket predicates must still see it.
         assert!(indexed_status_states(Some("seeding")).is_empty());
         assert!(indexed_status_states(Some("downloading")).is_empty());
+        assert!(indexed_status_states(Some("incomplete")).is_empty());
     }
 
     #[test]

@@ -398,6 +398,7 @@ export const UI_LABELS: Record<string, string> = {
   "Included": "Inclus",
   "Incoming": "Entrant",
   "Incoming port listener state inferred from live TCP sockets": "État d’écoute du port entrant, déduit des sockets TCP actifs",
+  "Incomplete": "Incomplets",
   "Inferred": "Déduit",
   "Info": "Informations",
   "Info hashes, one per line": "Infohashes, une par ligne",

@@ -85,6 +85,62 @@ def run_interop_preflight(
 
 
 class WorkflowSecurityTests(unittest.TestCase):
+    def test_quinn_udp_locks_use_the_rustsec_patched_release(self) -> None:
+        lockfiles = (ROOT / "Cargo.lock", ROOT / "sidecar" / "Cargo.lock")
+        for lockfile in lockfiles:
+            package_blocks = re.split(
+                r"(?m)^\[\[package\]\]\s*$",
+                lockfile.read_text(encoding="utf-8"),
+            )
+            versions = []
+            for block in package_blocks:
+                if re.search(r'(?m)^name = "quinn-udp"$', block):
+                    match = re.search(r'(?m)^version = "([0-9.]+)"$', block)
+                    self.assertIsNotNone(match, f"missing quinn-udp version in {lockfile}")
+                    if match is not None:
+                        versions.append(
+                            tuple(int(part) for part in match.group(1).split("."))
+                        )
+
+            for version in versions:
+                self.assertGreaterEqual(version, (0, 5, 16), str(lockfile))
+
+    def test_packaged_rtorrent_profile_uses_current_01628_commands(self) -> None:
+        active_configs = (
+            ROOT / "engine-profile" / "rtorrent.rc",
+            ROOT / "deploy" / "docker" / "rtorrent.rc",
+            ROOT / "deploy" / "systemd" / "rtorrent.rc",
+        )
+        profile = active_configs[0].read_text(encoding="utf-8")
+        self.assertIn("network.listen.port.range.set =", profile)
+        self.assertIn("network.listen.port.random.set =", profile)
+        self.assertIn("system.sockets.max_size.set =", profile)
+        self.assertIn("system.sockets.http.max_alloc.set =", profile)
+
+        obsolete = (
+            "network.port_range.set =",
+            "network.port_random.set =",
+            "dht.port.set =",
+            "trackers.use_udp.set =",
+            "network.max_open_files.set =",
+            "network.max_open_sockets.set =",
+            "network.http.max_open.set =",
+            "network.http.max_total_connections.set =",
+            "schedule2 =",
+        )
+        entrypoints = (
+            ROOT / "deploy" / "docker" / "entrypoint.sh",
+            ROOT / "deploy" / "docker" / "entrypoint.phase1.sh",
+        )
+        for path in (*active_configs, *entrypoints):
+            source = path.read_text(encoding="utf-8")
+            for command in obsolete:
+                self.assertNotIn(command, source, f"{command} remains in {path.relative_to(ROOT)}")
+
+        docker_entrypoint = entrypoints[0].read_text(encoding="utf-8")
+        self.assertIn("network.listen.port.range.set=$INCOMING_PORT-$INCOMING_PORT", docker_entrypoint)
+        self.assertIn("dht.override_port.set=$INCOMING_PORT", docker_entrypoint)
+
     def test_backend_api_load_uses_an_isolated_default_target(self) -> None:
         workflow = (WORKFLOWS / "backend-evidence.yml").read_text(encoding="utf-8")
         api_job = workflow.split("  api-load:\n", 1)[1].split(
@@ -191,14 +247,17 @@ class WorkflowSecurityTests(unittest.TestCase):
             and "torrentng-transfer-perf" in line
         ]
         self.assertEqual(
-            dedicated_hardware_lines,
-            ["runs-on: [self-hosted, linux, x64, torrentng-transfer-perf]"],
+            len(dedicated_hardware_lines),
+            1,
         )
+        self.assertIn('"group":"ng-shared-main-jit"', dedicated_hardware_lines[0])
+        self.assertIn('"torrentng-transfer-perf"', dedicated_hardware_lines[0])
+        self.assertIn('"gha-{0}-transfer-rebuild-dedicated-hardware"', dedicated_hardware_lines[0])
         self.assertRegex(
             source,
             r"(?m)^\s*if: github\.ref == 'refs/heads/main' && "
             r"inputs\.action == 'transfer-rebuild' && "
-            r"inputs\.runner_pool == 'private' && "
+            r"inputs\.runner_pool == 'github' && "
             r"inputs\.run_dedicated_hardware == true\s*$",
         )
         self.assertRegex(
@@ -211,7 +270,7 @@ class WorkflowSecurityTests(unittest.TestCase):
             source,
             r"(?m)^\s*environment: transfer-rebuild-hardware\s*$",
         )
-        self.assertIn("needs: private-jit-correctness", source)
+        self.assertIn("needs: hosted-correctness", source)
         self.assertIn("persist-credentials: false", source)
         self.assertNotIn("TRUSTED_MAIN_RUNNERS_ENABLED", source)
 
@@ -219,9 +278,8 @@ class WorkflowSecurityTests(unittest.TestCase):
         for workflow_path in WORKFLOWS.glob("*.y*"):
             source = workflow_path.read_text(encoding="utf-8")
             if workflow_path.name == "fork-safe-validation.yml":
-                self.assertIn('"group":"public-fork-jit"', source)
-                self.assertIn("self-hosted", source)
-                self.assertNotIn("ubuntu-latest", source)
+                self.assertIn("runs-on: ubuntu-24.04", source)
+                self.assertNotIn("self-hosted", source)
                 self.assertNotIn("ng-shared-main-jit", source)
                 self.assertIn(
                     "github.event.pull_request.base.repo.full_name == 'snapetech-org/TorrentNG'",
@@ -229,82 +287,52 @@ class WorkflowSecurityTests(unittest.TestCase):
                 )
                 self.assertIn("contents: read", source)
                 self.assertNotIn("secrets:", source)
-                self.assertIn("pull_request_target", source)
-                self.assertIn("inputs.runner_pool == 'public'", source)
+                self.assertIn("workflow_call:", source)
+                self.assertIn(
+                    "inputs.runner_pool == 'public' || inputs.runner_pool == 'hybrid'", source
+                )
                 continue
             if workflow_path.name == TRANSFER_HARDWARE_WORKFLOW:
                 self.assertIn('"group":"ng-shared-main-jit"', source)
-                self.assertIn('"gha-{0}-transfer-rebuild-correctness"', source)
-                self.assertNotIn("runs-on: ubuntu-latest", source)
+                self.assertIn("runs-on: ubuntu-24.04", source)
                 self.assert_transfer_hardware_runner_is_opt_in_and_main_only(source)
                 continue
             if workflow_path.name == "windows-smoke.yml":
-                self.assertIn("packer-windows-jit-v1", source)
-                self.assertIn('"group":"packer-windows"', source)
-                self.assertIn('"on-demand"', source)
-                self.assertIn('"TorrentNG"', source)
-                self.assertIn("gha-{0}-smoke", source)
-                self.assertNotIn("runs-on: windows-latest", source)
-                self.assertIn("scripts/enable-msvc-environment.ps1", source)
+                self.assertIn("runs-on: windows-2022", source)
+                self.assertIn(
+                    "scripts/enable-msvc-environment.ps1", source.replace("\\", "/")
+                )
                 continue
             if workflow_path.name in {
-                "release-notes.yml",
-                "semgrep-community.yml",
-                "trivy-filesystem.yml",
-                "release.yml",
-                "release-aur.yml",
-                "release-copr.yml",
-                "release-ppa.yml",
-                "backend-evidence.yml",
-                "package-smoke-disabled.yml",
+                "release-notes.yml", "semgrep-community.yml", "trivy-filesystem.yml",
+                "release.yml", "release-aur.yml", "release-copr.yml", "release-ppa.yml",
+                "backend-evidence.yml", "package-smoke-disabled.yml",
             }:
                 expressions = re.findall(r"(?m)^\s*runs-on: (?P<runner>[^\n]+)$", source)
-                routed = [expression for expression in expressions if "ng-shared-main-jit" in expression]
-                self.assertTrue(routed, workflow_path.name)
-                for expression in routed:
-                    self.assertIn('"group":"ng-shared-main-jit"', expression)
-                    if workflow_path.name == "release.yml":
-                        self.assertNotIn("workflow_dispatch", expression)
-                        self.assertNotIn("ubuntu-latest", expression)
-                        if "matrix.os == 'windows'" in expression:
-                            self.assertIn('"group":"packer-windows"', expression)
-                            self.assertIn('"on-demand"', expression)
-                            self.assertIn('"TorrentNG"', expression)
-                            self.assertIn("strategy.job-index", expression)
-                            self.assertRegex(
-                                expression,
-                                r"gha-\{0\}-\{1\}-(?:native-binaries|desktop-bundles)",
-                            )
-                            self.assertIn("|| matrix.os == 'macos-14'", expression)
-                        elif "matrix.os == 'macos-14'" in expression:
-                            self.assertIn('"group":"private-apple-builds"', expression)
-                            self.assertIn('"on-demand"', expression)
-                            self.assertIn('"TorrentNG"', expression)
-                            self.assertIn("strategy.job-index", expression)
-                            self.assertRegex(
-                                expression,
-                                r"gha-\{0\}-\{1\}-(?:native-binaries|desktop-bundles)",
-                            )
-                            self.assertNotIn("matrix.os }}", expression)
-                        else:
-                            self.assertNotIn("||", expression)
-                            self.assertIn("fromJSON(format(", expression)
-                    else:
-                        self.assertNotIn("ubuntu-latest", expression)
-                        self.assertNotIn("||", expression)
+                self.assertTrue(expressions, workflow_path.name)
+                self.assertTrue(
+                    any(expression == "ubuntu-24.04" for expression in expressions),
+                    workflow_path.name,
+                )
+                self.assertIn("options: [github]", source, workflow_path.name)
+                self.assertIn("inputs.runner_pool == 'github'", source, workflow_path.name)
+                self.assertNotIn('"group":"ng-shared-main-jit"', source, workflow_path.name)
+                if workflow_path.name in {"release-aur.yml", "release-copr.yml", "release-ppa.yml"}:
+                    self.assertIn("github.ref == 'refs/heads/main'", source)
                 if workflow_path.name == "semgrep-community.yml":
                     self.assertIn("docker info", source)
                     self.assertIn("docker run", source)
                 continue
             if workflow_path.name == "ci.yml":
                 continue
-            self.assertNotRegex(source, r"(?m)^\s*(?:runs-on|labels):.*self-hosted")
+            if workflow_path.name == "gvisor-runner-smoke.yml":
+                self.assertIn("group: gvisor-sandbox", source)
+                self.assertIn("labels: gvisor-sandbox", source)
+                continue
+            self.assertNotRegex(source, r"(?m)^\s*runs-on:.*self-hosted")
             self.assertNotIn("TRUSTED_MAIN_RUNNERS_ENABLED", source)
         windows = (WORKFLOWS / "windows-smoke.yml").read_text(encoding="utf-8")
-        self.assertIn("packer-windows-jit-v1", windows)
-        self.assertIn('"group":"packer-windows"', windows)
-        self.assertIn("gha-{0}-smoke", windows)
-        self.assertNotIn("runs-on: windows-latest", windows)
+        self.assertIn("runs-on: windows-2022", windows)
 
     def test_cargo_validation_steps_keep_the_selected_rust_toolchain(self) -> None:
         ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
@@ -312,8 +340,8 @@ class WorkflowSecurityTests(unittest.TestCase):
             ("Check formatting", "stable"),
             ("Test TorrentNG client workspace", "stable"),
             ("Lint TorrentNG client workspace", "stable"),
-            ("Build TorrentNG client workspace at declared MSRV", "1.88.0"),
-            ("Test TorrentNG client workspace at declared MSRV", "1.88.0"),
+            ("Build TorrentNG client workspace at declared MSRV", "1.89.0"),
+            ("Test TorrentNG client workspace at declared MSRV", "1.89.0"),
             ("Build compatible-client service at declared MSRV", "1.97.0"),
             ("Test compatible-client service at declared MSRV", "1.97.0"),
             ("Build compatible-client service", "stable"),
@@ -364,7 +392,27 @@ class WorkflowSecurityTests(unittest.TestCase):
             ]
             self.assertTrue(checkout_lines, workflow_name)
             for index in checkout_lines:
-                block = "\n".join(lines[index : index + 6])
+                line_indent = len(lines[index]) - len(lines[index].lstrip())
+                step_indent = (
+                    line_indent
+                    if lines[index].lstrip().startswith("-")
+                    else line_indent - 2
+                )
+                start = index
+                if step_indent != line_indent:
+                    while start >= 0:
+                        match = re.match(r"^(?P<indent>\s*)-\s+", lines[start])
+                        if match and len(match.group("indent")) == step_indent:
+                            break
+                        start -= 1
+                self.assertGreaterEqual(start, 0, f"{workflow_name}:{index + 1}")
+                end = index + 1
+                while end < len(lines):
+                    match = re.match(r"^(?P<indent>\s*)-\s+", lines[end])
+                    if match and len(match.group("indent")) == step_indent:
+                        break
+                    end += 1
+                block = "\n".join(lines[start:end])
                 self.assertIn("persist-credentials: false", block, f"{workflow_name}:{index + 1}")
 
     def test_untrusted_values_are_not_interpolated_into_shell(self) -> None:
@@ -413,8 +461,10 @@ class WorkflowSecurityTests(unittest.TestCase):
 
         self.assertIn("target: aarch64-unknown-linux-gnu", native_job)
         self.assertIn("target: x86_64-pc-windows-msvc", native_job)
-        self.assertIn("gcc-aarch64-linux-gnu", native_job)
-        self.assertIn("scripts/enable-msvc-environment.ps1", native_job)
+        self.assertIn("matrix.os == 'linux-arm64' && 'ubuntu-24.04-arm'", native_job)
+        self.assertIn("matrix.os == 'macos-arm64' && 'macos-15'", native_job)
+        self.assertIn("matrix.os == 'windows-x64' && 'windows-2022'", native_job)
+        self.assertIn("scripts/enable-msvc-environment.ps1", native_job.replace("\\", "/"))
         self.assertNotIn("x86_64-pc-windows-gnu", native_job)
 
         publish_job = release.split("  publish:\n", 1)[1]
@@ -434,6 +484,34 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567", security_audit)
         self.assertIn("run: ./scripts/security-scan-local.sh --trivy-only --ci", security_audit)
 
+    def test_release_images_are_scanned_for_cves_before_smoke_and_publication(self) -> None:
+        release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        image_job = release.split("  linux-release-assets:\n", 1)[1].split(
+            "  publish:\n", 1
+        )[0]
+        self.assertIn("TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2", image_job)
+        self.assertIn(
+            "uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567",
+            image_job,
+        )
+        scan = image_job.split(
+            "- name: Scan release Docker images for HIGH and CRITICAL CVEs", 1
+        )[1].split("- name:", 1)[0]
+        for image in (
+            '"torrentng-native:${RELEASE_TAG}"',
+            '"torrentng:${RELEASE_TAG}"',
+            '"torrentng-phase1:${RELEASE_TAG}"',
+        ):
+            self.assertIn(image, scan)
+        self.assertIn("--severity HIGH,CRITICAL", scan)
+        self.assertIn("--exit-code 1", scan)
+        self.assertIn("status=1", scan)
+        self.assertIn("name: release-image-vulnerability-scans-${{ github.run_id }}", image_job)
+        self.assertLess(
+            image_job.index("Scan release Docker images"),
+            image_job.index("Smoke native image"),
+        )
+
     def test_release_security_scans_do_not_run_on_tags(self) -> None:
         for workflow_name in (
             "semgrep-community.yml",
@@ -446,7 +524,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                 source,
                 r"(?m)^  pull_request(?:_target)?:",
             )
-            self.assertIn("inputs.runner_pool == 'private'", source, workflow_name)
+            self.assertIn("inputs.runner_pool == 'github'", source, workflow_name)
             self.assertIn("github.ref == 'refs/heads/main'", source, workflow_name)
 
         windows_smoke = (WORKFLOWS / "windows-smoke.yml").read_text(encoding="utf-8")
@@ -506,6 +584,57 @@ class WorkflowSecurityTests(unittest.TestCase):
         ):
             source = (ROOT / "scripts" / script_name).read_text(encoding="utf-8")
             self.assertIn("protected_target.py", source, script_name)
+
+    def test_certification_cookie_jars_are_created_before_use_in_private_tempdirs(self) -> None:
+        live = (ROOT / "scripts" / "live_certification.sh").read_text(encoding="utf-8")
+        self.assertIn('TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/torrentng-live-cert.XXXXXX")"', live)
+        self.assertIn('COOKIE_JAR="$TMP_DIR/cookies"', live)
+        self.assertLess(live.index(': >"$COOKIE_JAR"'), live.index("tng_write_qbit_login_body"))
+        self.assertEqual(live.count("cleanup() {"), 1)
+        self.assertNotIn('COOKIE_JAR="$(mktemp', live)
+
+        clients = (ROOT / "scripts" / "configure_certification_clients.sh").read_text(encoding="utf-8")
+        self.assertIn('local test_body="$TMP_DIR/arr-test-body"', clients)
+        self.assertIn('local save_body="$TMP_DIR/arr-save-body"', clients)
+        self.assertNotRegex(clients, r"/tmp/tng-(?:arr|autobrr)-")
+        self.assertLess(clients.index(': >"$cookies"'), clients.index('-c "$cookies"'))
+
+        mobile = (ROOT / "scripts" / "mobile_compat_certification.sh").read_text(encoding="utf-8")
+        self.assertLess(mobile.index(': > "$cookie"'), mobile.index('-c "$cookie"'))
+        self.assertIn('chmod 600 -- "$cookie"', mobile)
+
+    def test_arr_client_connection_test_accepts_no_content_success(self) -> None:
+        clients = (ROOT / "scripts" / "configure_certification_clients.sh").read_text(encoding="utf-8")
+        self.assertIn('if [[ ! "$code" =~ ^(200|202|204)$ ]]; then', clients)
+
+    def test_pinned_alpine_images_use_valid_digest_reference_syntax(self) -> None:
+        malformed = re.compile(r"\balpine:[^\s\"'@]+:[0-9a-f]{64}\b")
+        for base in (ROOT / "scripts", ROOT / "docs", ROOT / "deploy", ROOT / ".github"):
+            for path in base.rglob("*"):
+                if path.is_file() and path.suffix in {".sh", ".md", ".yml", ".yaml", ".py"}:
+                    with self.subTest(path=path.relative_to(ROOT)):
+                        self.assertNotRegex(path.read_text(encoding="utf-8"), malformed)
+
+    def test_certification_tls_proxy_is_loopback_scoped_and_preserves_secure_cookies(self) -> None:
+        compose = (ROOT / "deploy" / "certification" / "compose.tls.yml").read_text(encoding="utf-8")
+        self.assertIn('"127.0.0.1:${TNG_TLS_HOST_PORT:-18443}:443"', compose)
+        self.assertIn("CERT_TLS_DIR:?CERT_TLS_DIR must point to generated test certificates", compose)
+        self.assertIn("NODE_EXTRA_CA_CERTS", compose)
+        self.assertIn("TNG_CROSS_SEED_QBIT_HOST: https://torrentng-cert-tls", compose)
+
+        config = (ROOT / "deploy" / "certification" / "sidecar.config.toml").read_text(encoding="utf-8")
+        self.assertIn("secure_cookies = true", config)
+        clients = (ROOT / "scripts" / "configure_certification_clients.sh").read_text(encoding="utf-8")
+        self.assertIn('elif .name=="useSsl" then .value=$tls', clients)
+        self.assertIn('CERT_TNG_CLIENT_HOST="${CERT_TNG_CLIENT_HOST:-torrentng}"', clients)
+        trust_helper = (ROOT / "scripts" / "install_certification_test_ca.sh").read_text(encoding="utf-8")
+        self.assertIn('[[ "$actual_project" != "$PROJECT" ]]', trust_helper)
+        for proxy in ("nginx.conf", "certification-tls.conf"):
+            source = (ROOT / "deploy" / "nginx" / proxy).read_text(encoding="utf-8")
+            self.assertIn("access_log /dev/stdout tng_redacted_access;", source)
+            self.assertIn("$request_method $uri $server_protocol", source)
+            self.assertNotIn("$remote_user", source)
+            self.assertNotIn("$request ", source)
 
     def test_nginx_proxy_drops_client_supplied_identity_header(self) -> None:
         source = (ROOT / "deploy" / "nginx" / "nginx.conf").read_text(encoding="utf-8")
@@ -576,6 +705,47 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("type: RuntimeDefault", statefulset)
         self.assertIn("automountServiceAccountToken: false", statefulset)
 
+    def test_alpine_images_pin_the_fixed_zlib_package(self) -> None:
+        native = (ROOT / "deploy/native/Dockerfile").read_text(encoding="utf-8")
+        compatible = (ROOT / "deploy/docker/Dockerfile").read_text(encoding="utf-8")
+        phase1 = (ROOT / "deploy/docker/Dockerfile.phase1").read_text(encoding="utf-8")
+
+        self.assertIn("zlib=1.4-r0", native)
+        self.assertIn("zlib=1.4-r0", compatible)
+        self.assertIn("zlib-dev=1.4-r0", compatible)
+        self.assertIn("zlib=1.4-r0", phase1)
+        self.assertIn("zlib-dev=1.4-r0", phase1)
+
+    def test_qbittorrent_compatibility_build_info_matches_packaged_libtorrent(self) -> None:
+        config = (ROOT / "sidecar/src/config.rs").read_text(encoding="utf-8")
+        self.assertIn('qbittorrent_build_libtorrent: "0.16.28".to_owned()', config)
+        for filename in ("deploy/docker/compose.yml", "deploy/certification/compose.yml"):
+            compose = (ROOT / filename).read_text(encoding="utf-8")
+            self.assertIn('TNG_QBITTORRENT_BUILD_LIBTORRENT: "${TNG_QBITTORRENT_BUILD_LIBTORRENT:-0.16.28}"', compose)
+            self.assertNotIn("0.16.11", compose)
+
+    def test_rtorrent_builds_pin_the_current_upstream_pair_and_local_patches(self) -> None:
+        dockerfile = (ROOT / "deploy/docker/Dockerfile").read_text(encoding="utf-8")
+        phase1 = (ROOT / "deploy/docker/Dockerfile.phase1").read_text(encoding="utf-8")
+
+        for source in (dockerfile, phase1):
+            self.assertIn("RTORRENT_COMMIT=0c23d278a7838402d4cec9689bf71e051332be67", source)
+            self.assertIn("LIBTORRENT_COMMIT=392030e0fddbe4e423d059d9322382cf44aaaaf6", source)
+            self.assertIn("TNG_PACKAGED_RTORRENT_VERSION=0.16.28", source)
+            self.assertIn("TNG_PACKAGED_LIBTORRENT_VERSION=0.16.28", source)
+            self.assertNotIn("0.16.11", source)
+
+        for patch in (
+            "user-agent-command",
+            "local-id-command",
+            "multicall-range",
+            "tracker-identity-gate",
+            "unlimited-queue-refill",
+            "scgi-task-ring",
+        ):
+            self.assertIn(f"rtorrent-0.16.28-{patch}.patch", dockerfile)
+        self.assertIn("rtorrent-0.16.28-user-agent-command.patch", phase1)
+
     def test_default_rtorrent_settings_overlay_uses_persistent_writable_state(self) -> None:
         compose = (ROOT / "deploy/docker/compose.yml").read_text(encoding="utf-8")
         entrypoint = (ROOT / "deploy/docker/entrypoint.sh").read_text(encoding="utf-8")
@@ -637,6 +807,41 @@ class WorkflowSecurityTests(unittest.TestCase):
         for source in (live, app, churn):
             self.assertIn("67108864", source)
             self.assertIn("tng_write_qbit_login_body", source)
+
+    def test_live_transfer_authenticates_mutations_and_starts_peer_fixture(self) -> None:
+        live = (ROOT / "scripts" / "live_transfer_certification.sh").read_text(encoding="utf-8")
+        self.assertIn('QBIT_AUTH_HEADER_FILE="$(mktemp', live)
+        self.assertIn('printf \'Authorization: Basic \'', live)
+        self.assertIn('chmod 600 -- "$QBIT_AUTH_HEADER_FILE"', live)
+        self.assertIn('lednerb/opentracker-docker@sha256:a055447e44450036b7b2a923618b12d4ecf1eff3c894e969cc2c42f466b2c6f6', live)
+        self.assertIn('chown -R $RUNTIME_UID:$RUNTIME_GID /downloads/$FIXTURE_DOWNLOAD_DIR', live)
+        self.assertIn('mark "fixture ownership" "PASS"', live)
+        self.assertIn('transmission-cli -w /downloads/$FIXTURE_DOWNLOAD_DIR/seed', live)
+        self.assertIn('mark "stock seeder" "PASS"', live)
+        self.assertEqual(live.count('-H "@$QBIT_AUTH_HEADER_FILE"'), 3)
+        self.assertIn('torrents=@$FIXTURE_TORRENT_FILE;type=application/x-bittorrent', live)
+        self.assertIn('/api/qb/v2/torrents/trackers?hash=$hash', live)
+        self.assertIn('mark "qB tracker listing" "PASS"', live)
+        self.assertIn('latest=${row:-none}', live)
+        self.assertIn('mark "public Linux torrent add" "INFO"', live)
+        self.assertNotIn('urls=http://$TRACKER_NAME:', live)
+
+    def test_release_grab_environment_targets_its_isolated_compose_project(self) -> None:
+        release_grab = (ROOT / "scripts" / "release_grab_certification.sh").read_text(encoding="utf-8")
+        for assignment in (
+            'COMPOSE_PROJECT_NAME="$PROJECT"',
+            'CERT_COMPOSE_PROJECT="$PROJECT"',
+            'CERT_COMPOSE_NETWORK="${PROJECT}_default"',
+            'CERT_DOCKER_NETWORK="${PROJECT}_default"',
+            'CERT_DOWNLOADS_VOLUME="${PROJECT}_downloads"',
+            'TNG_CONTAINER="${PROJECT}-torrentng-1"',
+            'SONARR_CONTAINER="${PROJECT}-sonarr-1"',
+            'RADARR_CONTAINER="${PROJECT}-radarr-1"',
+            'PROWLARR_CONTAINER="${PROJECT}-prowlarr-1"',
+            'AUTOBRR_CONTAINER="${PROJECT}-autobrr-1"',
+            'CROSS_SEED_CONTAINER="${PROJECT}-cross-seed-1"',
+        ):
+            self.assertIn(assignment, release_grab)
 
     def test_transfer_churn_requires_payload_evidence_and_checked_cleanup(self) -> None:
         churn = (ROOT / "scripts" / "transfer_churn_soak.sh").read_text(encoding="utf-8")
