@@ -1,0 +1,14 @@
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -11,2 +11,9 @@
+-AC_DEFINE([[PEER_NAME]],    [["-lt101C-"]],   [[Identifier that is part of the default peer id.]])
++AC_ARG_VAR([TNG_LIBTORRENT_PEER_NAME], [libtorrent peer id prefix])
++AS_IF([test -z "$TNG_LIBTORRENT_PEER_NAME"], [
++  TNG_LIBTORRENT_PEER_NAME="-lt101C-"
++])
++AS_CASE([$TNG_LIBTORRENT_PEER_NAME],
++  [-lt100B-|-lt101C-], [],
++  [AC_MSG_ERROR([TNG_LIBTORRENT_PEER_NAME must be -lt100B- or -lt101C-])])
++AC_DEFINE_UNQUOTED([[PEER_NAME]], [["$TNG_LIBTORRENT_PEER_NAME"]], [[Identifier that is part of the default peer id.]])
+ AC_DEFINE([[PEER_VERSION]], [["lt\x10\x1C"]], [[4 byte client and version identifier for DHT.]])

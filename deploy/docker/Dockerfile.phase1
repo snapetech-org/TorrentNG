@@ -19,6 +19,7 @@ RUN apk add --no-cache \
 WORKDIR /src
 ARG RTORRENT_COMMIT=0c23d278a7838402d4cec9689bf71e051332be67
 ARG LIBTORRENT_COMMIT=392030e0fddbe4e423d059d9322382cf44aaaaf6
+ARG TNG_LIBTORRENT_PEER_NAME=-lt101C-
 RUN git init rtorrent && \
     git -C rtorrent remote add origin https://github.com/rakshasa/rtorrent.git && \
     git -C rtorrent fetch --depth=1 origin "$RTORRENT_COMMIT" && \
@@ -30,11 +31,14 @@ RUN git init rtorrent && \
     git -C libtorrent checkout --detach FETCH_HEAD && \
     test "$(git -C libtorrent rev-parse HEAD)" = "$LIBTORRENT_COMMIT"
 COPY deploy/docker/patches/rtorrent-0.16.28-user-agent-command.patch /tmp/rtorrent-user-agent-command.patch
+COPY deploy/docker/patches/libtorrent-0.16.28-peer-name-configurable.patch /tmp/libtorrent-peer-name.patch
 RUN cd rtorrent && git apply /tmp/rtorrent-user-agent-command.patch
 
 # Build libtorrent
-RUN cd libtorrent && autoreconf -fi && \
-    ./configure --prefix=/usr/local && \
+RUN cd libtorrent && \
+    git apply /tmp/libtorrent-peer-name.patch && \
+    autoreconf -fi && \
+    TNG_LIBTORRENT_PEER_NAME="$TNG_LIBTORRENT_PEER_NAME" ./configure --prefix=/usr/local && \
     make -j$(nproc) && make install
 
 # Build rTorrent with tinyxml2
@@ -48,6 +52,7 @@ FROM base AS runtime
 ARG TNG_UID=1000
 ARG TNG_GID=1000
 ARG TORRENTNG_SOURCE_REVISION=unknown
+ARG TNG_LIBTORRENT_PEER_NAME=-lt101C-
 
 RUN apk add --no-cache \
     php83 php83-fpm php83-json php83-session php83-curl php83-posix \
@@ -64,6 +69,7 @@ ENV LD_LIBRARY_PATH=/usr/local/lib
 ENV TNG_PACKAGED_RTORRENT_VERSION=0.16.28
 ENV TNG_PACKAGED_LIBTORRENT_VERSION=0.16.28
 ENV TNG_RTORRENT_PATCHES=rtorrent-0.16.28-user-agent-command
+ENV TNG_LIBTORRENT_PEER_NAME="$TNG_LIBTORRENT_PEER_NAME"
 
 LABEL org.opencontainers.image.title="TorrentNG Phase 1" \
       org.opencontainers.image.description="TorrentNG Phase 1 rTorrent/ruTorrent deployment bundle for compatibility testing." \

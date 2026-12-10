@@ -48,6 +48,7 @@ RUN npm run build
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS rtorrent-build
 ARG RTORRENT_COMMIT=0c23d278a7838402d4cec9689bf71e051332be67
 ARG LIBTORRENT_COMMIT=392030e0fddbe4e423d059d9322382cf44aaaaf6
+ARG TNG_LIBTORRENT_PEER_NAME=-lt101C-
 RUN apk add --no-cache \
     autoconf automake build-base cmake curl-dev git libtool linux-headers \
     ncurses-dev ninja openssl-dev pkgconf tinyxml2-dev zlib-dev=1.4-r0
@@ -68,6 +69,7 @@ COPY deploy/docker/patches/rtorrent-0.16.28-multicall-range.patch /tmp/rtorrent-
 COPY deploy/docker/patches/rtorrent-0.16.28-tracker-identity-gate.patch /tmp/rtorrent-tracker-identity-gate.patch
 COPY deploy/docker/patches/rtorrent-0.16.28-unlimited-queue-refill.patch /tmp/rtorrent-unlimited-queue-refill.patch
 COPY deploy/docker/patches/rtorrent-0.16.28-scgi-task-ring.patch /tmp/rtorrent-scgi-task-ring.patch
+COPY deploy/docker/patches/libtorrent-0.16.28-peer-name-configurable.patch /tmp/libtorrent-peer-name.patch
 RUN cd rtorrent && \
     git apply /tmp/rtorrent-user-agent-command.patch && \
     git apply /tmp/rtorrent-local-id-command.patch && \
@@ -75,8 +77,10 @@ RUN cd rtorrent && \
     git apply /tmp/rtorrent-tracker-identity-gate.patch && \
     git apply /tmp/rtorrent-unlimited-queue-refill.patch && \
     git apply /tmp/rtorrent-scgi-task-ring.patch
-RUN cd libtorrent && autoreconf -fi && \
-    ./configure --prefix=/usr/local && \
+RUN cd libtorrent && \
+    git apply /tmp/libtorrent-peer-name.patch && \
+    autoreconf -fi && \
+    TNG_LIBTORRENT_PEER_NAME="$TNG_LIBTORRENT_PEER_NAME" ./configure --prefix=/usr/local && \
     make -j"$(nproc)" && make install
 RUN cd rtorrent && autoreconf -fi && \
     ./configure --prefix=/usr/local --with-xmlrpc-tinyxml2 && \
@@ -87,6 +91,7 @@ FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0
 ARG TNG_UID=1000
 ARG TNG_GID=1000
 ARG TORRENTNG_SOURCE_REVISION=unknown
+ARG TNG_LIBTORRENT_PEER_NAME=-lt101C-
 RUN apk add --no-cache ca-certificates curl libcurl ncurses openssl socat tinyxml2 tini tzdata util-linux zlib=1.4-r0 \
     && apk upgrade --no-cache busybox busybox-binsh ssl_client libcrypto3 libssl3 \
     && case "$TNG_UID" in ''|*[!0-9]*) echo "TNG_UID must be a nonzero numeric ID" >&2; exit 1;; *[1-9]*) :;; *) echo "TNG_UID must be a nonzero numeric ID" >&2; exit 1;; esac \
@@ -114,6 +119,7 @@ ENV TNG_DEFAULT_GID="${TNG_GID}"
 ENV TNG_PACKAGED_RTORRENT_VERSION=0.16.28
 ENV TNG_PACKAGED_LIBTORRENT_VERSION=0.16.28
 ENV TNG_RTORRENT_PATCHES=rtorrent-0.16.28-user-agent-command,rtorrent-0.16.28-local-id-command,rtorrent-0.16.28-multicall-range,rtorrent-0.16.28-tracker-identity-gate,rtorrent-0.16.28-unlimited-queue-refill,rtorrent-0.16.28-scgi-task-ring
+ENV TNG_LIBTORRENT_PEER_NAME="$TNG_LIBTORRENT_PEER_NAME"
 
 LABEL org.opencontainers.image.title="TorrentNG Compatible-Client Service" \
       org.opencontainers.image.description="TorrentNG compatible-client WebUI/API service for existing qBittorrent, rTorrent, Transmission, and Deluge deployments." \

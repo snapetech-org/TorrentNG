@@ -4,6 +4,12 @@
 container root filesystem read-only so accidental writes cannot fill the NVMe
 Docker/containerd layer.
 
+For the production tracker identity, build the image with
+`TNG_LIBTORRENT_PEER_NAME=-lt100B-` and preserve the host's
+`RTNG_USER_AGENT=rtorrent/0.16.11/0.16.11`. The build argument patches
+libtorrent's compiled peer family; setting `d.local_id` at runtime does not
+change the peer ID sent on tracker announces.
+
 Install the production drop-in:
 
 ```sh

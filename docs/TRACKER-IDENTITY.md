@@ -142,6 +142,25 @@ TNG_PEER_ID="-lt101C-000000000000"
 The compatible integration also accepts `RTNG_USER_AGENT` and `RTNG_PEER_ID` for older host
 service files. Those aliases must use the same values.
 
+### Packaged rTorrent peer-family override
+
+For packaged rTorrent, the tracker peer-ID family is compiled into libtorrent
+as `PEER_NAME`; changing `d.local_id` over XMLRPC only changes the per-download
+metadata and does not change the client identity used by tracker announces.
+The `deploy/docker/Dockerfile` and `Dockerfile.phase1` builds expose the
+`TNG_LIBTORRENT_PEER_NAME` build argument. It defaults to the current upstream
+family `-lt101C-` and accepts `-lt100B-` for a deployment that must keep the
+legacy tracker identity. The argument changes the actual libtorrent peer ID
+family while the rTorrent User-Agent remains controlled separately by
+`TNG_USER_AGENT`/`RTNG_USER_AGENT`.
+
+Build the `kspls0` production image with `TNG_LIBTORRENT_PEER_NAME=-lt100B-`
+and retain the configured `rtorrent/0.16.11/0.16.11` User-Agent. Keep the
+existing per-install 12-byte suffix unique and stable. Verify the compiled
+image metadata reports `TNG_LIBTORRENT_PEER_NAME=-lt100B-`, and confirm an
+actual tracker announce reports both the `-lt100B-` family and the legacy
+User-Agent; neither config values nor `d.local_id` alone prove this.
+
 On startup the compatible integration:
 
 1. Calls `network.http.user_agent.set` with rTorrent's required leading empty
