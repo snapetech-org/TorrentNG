@@ -5,7 +5,7 @@ diff --git a/configure.ac b/configure.ac
 -AC_DEFINE([[PEER_NAME]],    [["-lt101C-"]],   [[Identifier that is part of the default peer id.]])
 +AC_ARG_VAR([TNG_LIBTORRENT_PEER_NAME], [libtorrent peer id prefix])
 +AS_IF([test -z "$TNG_LIBTORRENT_PEER_NAME"], [
-+  TNG_LIBTORRENT_PEER_NAME="-lt101C-"
++  TNG_LIBTORRENT_PEER_NAME="-lt100B-"
 +])
 +AS_CASE([$TNG_LIBTORRENT_PEER_NAME],
 +  [-lt100B-|-lt101C-], [],

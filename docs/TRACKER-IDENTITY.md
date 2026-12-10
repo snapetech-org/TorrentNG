@@ -1,7 +1,7 @@
 # Tracker Identity
 
-TorrentNG pins one tracker-facing rTorrent 0.16.28 identity **family** for
-the TorrentNG client and the compatible rTorrent integration:
+TorrentNG's native-client default and upstream rTorrent/libtorrent 0.16.28
+identity pair are:
 
 ```toml
 user_agent = "rtorrent/0.16.28/0.16.28"
@@ -14,6 +14,12 @@ that suffix is generated once and persisted on first start (see
 "Per-install peer ID generation" below) — it is no longer a hardcoded
 literal. `user_agent` has no such requirement; sharing it across installs is
 fine and expected.
+
+The `kspls0` packaged-rTorrent deployment intentionally keeps its older
+tracker identity: peer family `-lt100B-` with User-Agent
+`rtorrent/0.16.11/0.16.11`. That production override is carried by the Docker
+build defaults and the host service environment; do not replace it with the
+upstream pair as part of a routine rTorrent/libtorrent upgrade.
 
 ## Incident: shared peer ID suffix caused MAM multi-client bans (2026-09-02)
 
@@ -148,14 +154,21 @@ For packaged rTorrent, the tracker peer-ID family is compiled into libtorrent
 as `PEER_NAME`; changing `d.local_id` over XMLRPC only changes the per-download
 metadata and does not change the client identity used by tracker announces.
 The `deploy/docker/Dockerfile` and `Dockerfile.phase1` builds expose the
-`TNG_LIBTORRENT_PEER_NAME` build argument. It defaults to the current upstream
-family `-lt101C-` and accepts `-lt100B-` for a deployment that must keep the
-legacy tracker identity. The argument changes the actual libtorrent peer ID
-family while the rTorrent User-Agent remains controlled separately by
-`TNG_USER_AGENT`/`RTNG_USER_AGENT`.
+`TNG_LIBTORRENT_PEER_NAME` build argument. Upstream libtorrent 0.16.28 uses
+`-lt101C-`; the repository's production Dockerfile, production Compose file,
+and configure-patch fallback default to `-lt100B-` to preserve the deployed
+legacy tracker identity across upgrades. The production Docker build also
+checks that the compiled libtorrent library contains the selected peer prefix,
+so a source upgrade cannot silently ship a different prefix. Phase-one builds
+keep the upstream default unless the override is explicitly set.
+The argument changes the actual libtorrent peer ID family while the rTorrent
+User-Agent remains controlled separately by `TNG_USER_AGENT`/`RTNG_USER_AGENT`.
+Do not change these defaults during an rTorrent or libtorrent version bump
+unless deliberately migrating the tracker's accepted client identity.
 
-Build the `kspls0` production image with `TNG_LIBTORRENT_PEER_NAME=-lt100B-`
-and retain the configured `rtorrent/0.16.11/0.16.11` User-Agent. Keep the
+Build the `kspls0` production image with the explicit
+`TNG_LIBTORRENT_PEER_NAME=-lt100B-` argument even though it is the default, and
+retain the configured `rtorrent/0.16.11/0.16.11` User-Agent. Keep the
 existing per-install 12-byte suffix unique and stable. Verify the compiled
 image metadata reports `TNG_LIBTORRENT_PEER_NAME=-lt100B-`, and confirm an
 actual tracker announce reports both the `-lt100B-` family and the legacy

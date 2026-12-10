@@ -48,7 +48,8 @@ RUN npm run build
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS rtorrent-build
 ARG RTORRENT_COMMIT=0c23d278a7838402d4cec9689bf71e051332be67
 ARG LIBTORRENT_COMMIT=392030e0fddbe4e423d059d9322382cf44aaaaf6
-ARG TNG_LIBTORRENT_PEER_NAME=-lt101C-
+# Preserve the kspls0 tracker identity across source/runtime upgrades by default.
+ARG TNG_LIBTORRENT_PEER_NAME=-lt100B-
 RUN apk add --no-cache \
     autoconf automake build-base cmake curl-dev git libtool linux-headers \
     ncurses-dev ninja openssl-dev pkgconf tinyxml2-dev zlib-dev=1.4-r0
@@ -81,7 +82,9 @@ RUN cd libtorrent && \
     git apply /tmp/libtorrent-peer-name.patch && \
     autoreconf -fi && \
     TNG_LIBTORRENT_PEER_NAME="$TNG_LIBTORRENT_PEER_NAME" ./configure --prefix=/usr/local && \
-    make -j"$(nproc)" && make install
+    make -j"$(nproc)" && make install && \
+    test -n "$(find /usr/local/lib -type f -name 'libtorrent.so*' \
+      -exec grep -a -F -l -- "$TNG_LIBTORRENT_PEER_NAME" {} \;)"
 RUN cd rtorrent && autoreconf -fi && \
     ./configure --prefix=/usr/local --with-xmlrpc-tinyxml2 && \
     make -j"$(nproc)" && make install
@@ -91,7 +94,7 @@ FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0
 ARG TNG_UID=1000
 ARG TNG_GID=1000
 ARG TORRENTNG_SOURCE_REVISION=unknown
-ARG TNG_LIBTORRENT_PEER_NAME=-lt101C-
+ARG TNG_LIBTORRENT_PEER_NAME=-lt100B-
 RUN apk add --no-cache ca-certificates curl libcurl ncurses openssl socat tinyxml2 tini tzdata util-linux zlib=1.4-r0 \
     && apk upgrade --no-cache busybox busybox-binsh ssl_client libcrypto3 libssl3 \
     && case "$TNG_UID" in ''|*[!0-9]*) echo "TNG_UID must be a nonzero numeric ID" >&2; exit 1;; *[1-9]*) :;; *) echo "TNG_UID must be a nonzero numeric ID" >&2; exit 1;; esac \
