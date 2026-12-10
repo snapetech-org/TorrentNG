@@ -1,5 +1,11 @@
 # TorrentNG Project Gap Audit
 
+> **Release policy update (2026-12-10):** This audit and its certification
+> snapshots are historical and must not be used as routine-release gates.
+> Routine releases use the current exact-tag jobs in
+> `.github/workflows/release.yml`. The strict readiness and evidence scripts
+> below are for optional, feature-specific comprehensive qualification.
+
 Historical baseline: 2026-09-10 on `50e0fc3`; runtime product evidence and
 kspls0 LVM reports are tied to `b393eb0` where stated below, and the clean
 release smoke identifies its own build commit. The current source disposition
@@ -98,9 +104,9 @@ Current `scripts/certification_status.sh` highlights:
 | Pre-engine release gate | PASS |
 | Post-soak release gate | PASS_WITH_WARNINGS; broader optional rows and the prior local warning remain separate |
 | Certification burndown | PASS_WITH_ACTIONS while warning rows remain |
-| Release readiness | FAIL until every status row is clean PASS/INFO |
+| Comprehensive qualification readiness | Historical FAIL until its selected evidence rows are clean PASS/INFO; not a routine-release gate |
 | Certification bundle | Generates a hashed archive of latest evidence reports |
-| Release evidence suite | Fails until strict readiness passes, while refreshing bundle/burndown |
+| Qualification evidence suite | Refreshes the optional broad readiness and bundle/burndown reports |
 | Certification JSON status | Machine-readable status export for CI/release automation |
 | Broad compatibility | PASS_WITH_SKIPS; current b393 Docker, mobile, and public Debian legs pass, while target storage is certified separately |
 | Broad live compatibility | PASS_WITH_SKIPS; canonical b393 all-live report passes local Docker, mobile, and public Debian legs, with the real-device wrapper explicitly skipped |
@@ -297,14 +303,17 @@ active run from a stale partial report.
 `scripts/universal_live_certification.sh` is the single entry point for the
 external universal compatibility legs: Docker client interop by default, with
 opt-in public torrent and real-device storage runs.
-`scripts/release_readiness_gate.sh` is the strict final gate: it fails on any
-non-clean certification row and writes a paired burndown report.
+`scripts/release_readiness_gate.sh` is the strict final gate for the optional
+comprehensive qualification campaign: it fails on any non-clean selected
+certification row and writes a paired burndown report. It does not gate routine
+release publication.
 `scripts/certification_bundle.sh` packages the latest certification status and
 referenced reports into a hashed `certification/bundles/` tarball for release
 notes or handoff.
-`scripts/release_evidence_suite.sh` is the one-command strict evidence refresh:
-it updates status, burndown, readiness, and bundle reports, and fails while
-strict readiness still has blockers.
+`scripts/release_evidence_suite.sh` is the one-command comprehensive
+qualification evidence refresh: it updates status, burndown, readiness, and
+bundle reports, and fails while that selected qualification scope still has
+blockers.
 `docs/RELEASE_EVIDENCE.md` is the runbook for refreshing the evidence bundle
 and for the remaining broader qualification rows.
 The current full Docker interop matrix has a clean local result in

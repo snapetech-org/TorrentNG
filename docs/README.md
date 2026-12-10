@@ -32,11 +32,10 @@ Supported features vary by client; the compatibility guides list the limits.
   backend burn-down run.
 - [WEBUI_AUDIT.md](WEBUI_AUDIT.md) - torrent-table alignment, status semantics,
   field coverage, and the remaining cross-client projection gaps.
-- [RELEASE_EVIDENCE.md](RELEASE_EVIDENCE.md) - operator runbook for clearing
-  warning rows, enforcing strict readiness, and packaging release evidence.
-- [AT_HOME_VALIDATION.md](AT_HOME_VALIDATION.md) - the exact clean-commit
-  quality, hardware, interoperability, soak, and release sequence for the next
-  qualification run.
+- [RELEASE_EVIDENCE.md](RELEASE_EVIDENCE.md) - routine release workflow and
+  optional comprehensive qualification runbooks.
+- [AT_HOME_VALIDATION.md](AT_HOME_VALIDATION.md) - an opt-in clean-commit
+  hardware, interoperability, soak, and broad qualification sequence.
 - [Release-note fragments](../release-notes/README.md) - contribution and
   validation rules for the release notes published to GitHub and Discord.
 

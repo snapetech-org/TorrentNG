@@ -1,18 +1,40 @@
 # TorrentNG Release Evidence Runbook
 
-This runbook records older qualification results and the operator sequence for
-establishing release readiness on an exact source revision.
+This runbook separates the routine release path from the optional broad
+qualification campaign. Older qualification results below remain tied to their
+recorded source revisions and are historical evidence.
+
+## Routine release path
+
+For a routine release, dispatch the `Release` workflow from `main` with
+`action=release`, `runner_pool=github`, and an existing version tag that points
+to the intended `main` commit. The workflow validates tag provenance, assembles
+curated notes, and runs the routine gates defined in
+`.github/workflows/release.yml`: native quality, MSRV, dependency security,
+authenticated release-binary smoke and restore, supported platform builds,
+container scanning/smokes, artifact verification, checksums, and publication.
+Require those jobs and the current main-branch CI/security checks to pass for
+the exact source being released.
+
+The broad certification status, strict readiness rollup, external-device and
+public-network matrices, and `scripts/release_evidence_suite.sh` are not
+prerequisites for routine releases. Use them when a feature or claim opts into
+comprehensive qualification. A failure or missing row in that optional rollup
+does not override passing routine release gates unless it identifies a known
+release-blocking defect or a feature-specific acceptance requirement. Do not
+make stability, hardware, compatibility, or performance claims beyond the
+evidence collected for that release.
 
 ## Current soak policy
 
 Routine releases do not require short, transfer-churn, or 24-hour soak evidence.
-Missing or incomplete soak rows are informational by default and do not block
-the release-readiness gate. Set `TNG_REQUIRE_SOAK=1` when a release-specific
-risk or claim requires soak qualification; the certification status,
-preflight, and readiness scripts then enforce the configured soak rows. The
-legacy `TNG_DEFER_24H_SOAK=1` flag remains supported when soak is optional.
-Without soak evidence, the release must not claim long-duration stability.
-Feature-specific rollout gates remain independently applicable.
+Soak rows are informational by default in the optional qualification rollup.
+Set `TNG_REQUIRE_SOAK=1` when a feature or claim explicitly opts into soak
+qualification; the certification status, preflight, and readiness scripts
+then enforce the configured soak rows. The legacy `TNG_DEFER_24H_SOAK=1` flag
+remains supported when soak is optional. Without soak evidence, do not claim
+long-duration stability. Feature-specific rollout gates remain independently
+applicable.
 
 The previously published worktree qualification snapshot is at `1dea3ea`; older runtime product and
 LVM evidence remains tied to the commit recorded by each report. GitHub Actions
@@ -124,6 +146,9 @@ The concrete failure history and fixes for recent hosted regressions are
 tracked in [`CI_FAILURE_BURN_DOWN.md`](CI_FAILURE_BURN_DOWN.md).
 
 ## Qualification snapshot — 2026-09-16 (historical)
+
+The strict status below describes that historical qualification scope and is
+not a current routine-release disposition.
 
 The current qualification is intentionally narrower than a production-scale
 certificate. Numeric torrent-count proofs are out of scope, and the 24-hour
@@ -327,18 +352,19 @@ Finalize it after completion:
 SOAK_MIN_SAMPLES=1200 RESTORE_NORMAL=1 scripts/finalize_soak.sh <soak-24h-report>
 ```
 
-## Strict Readiness
+## Optional comprehensive qualification readiness
 
-When the warning rows are resolved, run:
+When a feature or claim calls for comprehensive qualification, run:
 
 ```sh
 scripts/release_readiness_gate.sh
 ```
 
-This gate fails on any required `FAIL`, `MISSING`, `PASS_WITH_*`, `SKIP`,
-`STALE/INCOMPLETE`, or running/unknown certification row. Soak rows are
+This qualification rollup fails on any required `FAIL`, `MISSING`, `PASS_WITH_*`,
+`SKIP`, `STALE/INCOMPLETE`, or running/unknown certification row. Soak rows are
 informational by default. Set `TNG_REQUIRE_SOAK=1` to make soak evidence
-required for this release. Use the paired burndown report for remediation.
+required for this qualification run. Use the paired burndown report for
+remediation.
 
 For a local-only readiness run where public-swarm and real-device evidence are
 intentionally out of scope, run:
@@ -353,14 +379,15 @@ visible in `scripts/certification_status.sh` and the burndown report. Soak is
 optional in both local and routine public-release scopes unless
 `TNG_REQUIRE_SOAK=1` is set.
 
-To refresh status, burndown, strict readiness, and the evidence bundle in one
-release-blocking command, run:
+To refresh status, burndown, qualification readiness, and the evidence bundle
+in one command, run:
 
 ```sh
 scripts/release_evidence_suite.sh
 ```
 
-The burndown/readiness/post-soak policy intentionally ignores meta-report rows
+This suite reports qualification status; it does not gate routine release
+publication. The burndown/readiness/post-soak policy intentionally ignores meta-report rows
 such as certification bundle, burndown, readiness, JSON status, and the evidence
 suite itself when deciding whether product evidence is clean.
 

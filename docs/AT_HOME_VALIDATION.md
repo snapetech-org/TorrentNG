@@ -1,11 +1,12 @@
-# At-home validation plan
+# At-home comprehensive qualification plan
 
-This runbook is for the next validation of the changes on
-`codex/credibility-and-release-prep`. No tests, benchmarks, certification jobs,
-or live transfers were run while preparing it. Do not cut a release from this
-branch until this runbook is complete and the strict release gate passes.
-No pull request was opened during preparation because opening one would start
-the hosted test and evidence jobs.
+This is an opt-in runbook for comprehensive hardware, interoperability, and
+longer-duration qualification. It is not required for routine releases, which
+use the gates in `.github/workflows/release.yml` and `docs/RELEASE_EVIDENCE.md`.
+The original `codex/credibility-and-release-prep` branch reference is historical;
+start from the exact `main` commit selected for this qualification. No tests,
+benchmarks, certification jobs, or live transfers were run while preparing
+this runbook.
 
 Keep generated reports outside the checkout. That leaves the source tree clean
 and makes each report identify the exact commit it exercised.
@@ -20,11 +21,11 @@ git clone https://github.com/snapetech-org/torrentng.git
 cd torrentng
 ```
 
-Then update the prepared branch:
+Then select the intended qualification source:
 
 ```sh
-git switch codex/credibility-and-release-prep
-git pull --ff-only origin codex/credibility-and-release-prep
+git switch main
+git pull --ff-only origin main
 git status --short --branch
 git rev-parse HEAD
 ```
@@ -68,10 +69,10 @@ checks start through the route required by those rules.
 
 ## 3. Pin hardware evidence to the merged commit
 
-After the required checks pass and the changes reach `main` through the allowed
-merge route, update to the exact commit that the release would use. Run the
-hardware and release evidence below against this clean commit, not the earlier
-feature-branch SHA:
+For a feature-specific qualification, run hardware and evidence checks against
+the exact clean `main` commit selected for that claim. These results support
+that qualification only; routine release publication is governed by the
+release workflow:
 
 ```sh
 git switch main
@@ -160,9 +161,9 @@ image's `org.opencontainers.image.revision` label does not match the checked
 out commit. The finalizer also rejects reports without matching source and
 image revisions.
 
-## 7. Decide whether a release is justified
+## 7. Record the qualification result
 
-First produce a strict evidence rollup:
+Produce the strict qualification rollup:
 
 ```sh
 REPORT_DIR="$EVIDENCE_DIR" scripts/release_evidence_suite.sh
@@ -170,7 +171,8 @@ REPORT_DIR="$EVIDENCE_DIR" scripts/release_readiness_gate.sh
 ```
 
 Review the full reports, not only the final status word. A missing, stale,
-skipped, warning, or failed row means a release is not justified. Do not use
-the local-only scope to turn missing public or hardware evidence into a pass.
-If the strict gate passes, review the exact built artifacts and release notes,
-then cut a release from the clean, validated commit.
+skipped, warning, or failed row means this comprehensive qualification did not
+pass. Do not use the local-only scope to turn missing public or hardware
+evidence into a pass. This result does not by itself block a routine release;
+use the routine release workflow and its required exact-tag jobs for that
+decision. Keep product claims within the evidence collected.

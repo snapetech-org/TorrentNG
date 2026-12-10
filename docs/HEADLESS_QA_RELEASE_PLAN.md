@@ -1,10 +1,28 @@
-# TorrentNG headless QA and public release plan
+# TorrentNG headless QA and release qualification plan
 
-## Goal and release standard
+## Goal and scope
 
 Exercise TorrentNG's repository-owned behavior with repeatable headless checks, find and fix actionable defects, and assemble fresh evidence for one exact release revision. The work covers the native engine, the separate compatibility sidecar, WebUI, APIs, persistence and recovery, packaging, security, and release automation.
 
-"Bug free" cannot be proven by a finite test run. The release standard is therefore: no known open release-blocking defect; every required source and runtime gate has fresh, reviewable evidence tied to the exact release commit and artifact; and the strict release-readiness gate reports `PASS`. Missing, stale, skipped, warning, or failed required evidence blocks a public release. Local unit tests alone are not a release qualification.
+This plan defines a comprehensive, opt-in qualification campaign for a named
+feature rollout, hardware/public-network claim, or other release decision that
+needs broad evidence. It is not the checklist for every routine release.
+
+Routine releases use the manual workflow in
+`.github/workflows/release.yml`. That workflow validates the existing tag's
+source on `main` and runs its exact-tag native quality, MSRV, dependency
+security, authenticated release-binary smoke and restore, platform build,
+container scan/smoke, artifact, checksum, and publication jobs. Those jobs and
+the current main-branch CI/security checks are the routine release gates.
+Publish only after the required jobs pass for the exact tagged source.
+
+"Bug free" cannot be proven by a finite test run. The comprehensive
+qualification campaign below assembles broader reviewable evidence for one
+exact source and artifact. Its strict readiness/evidence rollup is meaningful
+for that qualification scope; it is not a routine-release gate. Missing, stale,
+skipped, warning, or failed rows identify qualification gaps and do not block a
+routine release unless they are a failure in a required release-workflow job,
+a known release-blocking defect, or a feature-specific acceptance gate.
 
 Routine releases do not require short, transfer-churn, or 24-hour soak
 evidence. Those rows are informational by default. Set `TNG_REQUIRE_SOAK=1`
@@ -17,7 +35,7 @@ requirements remain scoped to their feature.
 
 CodeQL is allowed (owner directive, 2026-11-21); the 2026-10-30 disable is
 withdrawn. CodeQL results count as release evidence only for the exact
-candidate revision they analysed. The owner directive dated 2026-11-12 allows GitHub-hosted runners
+candidate revision they analysed. The owner directive dated 2026-11-13 allows GitHub-hosted runners
 again: standard builds, tests, security scans, and release jobs use compatible
 GitHub-hosted labels by default. Keep OS and architecture requirements intact.
 Use private JIT only for checks that need task-specific private hardware,
@@ -118,6 +136,10 @@ Agents must report exact commands, revisions, results, and artifact/log paths. C
 
 ## Release decision checklist
 
+This checklist applies only when a feature or claim explicitly opts into the
+comprehensive qualification campaign. It does not replace the routine release
+workflow gates above.
+
 - [ ] Candidate is a clean, immutable commit; every report and binary/image names that full SHA/digest.
 - [ ] All required source, feature, sidecar, desktop, WebUI, API, migration, storage, recovery, security, dependency, and artifact gates pass.
 - [ ] Hosted CI and declared MSRV checks pass on the candidate; any private-resource gates run on the required target.
@@ -125,7 +147,7 @@ Agents must report exact commands, revisions, results, and artifact/log paths. C
 - [ ] No open release-blocking defect; all known exceptions have an owner, rationale, and expiry.
 - [ ] `scripts/release_evidence_suite.sh` and `scripts/release_readiness_gate.sh` pass in strict scope against the same evidence directory.
 
-## Current execution record
+## Historical qualification records
 
 The dated runs below are historical snapshots. Any statement that soak evidence
 was a mandatory release blocker reflects the policy in effect for that run;
@@ -171,7 +193,9 @@ explicitly selected.
 - The CodeQL, Semgrep Community, and Trivy push runs for `329b9946` were canceled before jobs started when documentation-only commits advanced `main`. On docs-only revision `f059fc91`, their push runs were pending with no jobs started at 22:35 UTC. The test-only CI workflow was manually dispatched on `f059fc91` and was queued with its jobs waiting for runners; no CI job had started at 22:35 UTC. Duplicate manual security dispatches were canceled after the push runs appeared. The release/publish workflow was not dispatched. No production artifact was published.
 - **Release status: NOT READY for public release.** This run supplies broad local evidence but cannot prove the software bug-free. Clear the visual-runner mismatch, obtain passing physical-storage/public-network/soak and hosted CI evidence, resolve the security scan finding, and rerun the strict release evidence and readiness gates on the same final source and image before release.
 
-The execution record is append-only for future candidate runs. A pass on a dirty development checkout is diagnostic evidence only and does not clear the release checklist above.
+These records are historical qualification snapshots, not current routine
+release dispositions. A pass on a dirty development checkout is diagnostic
+evidence only and cannot satisfy an exact-source qualification campaign.
 
 ### Run on 2026-10-25 — candidate `c4329b2e`
 
