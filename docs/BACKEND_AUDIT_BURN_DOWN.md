@@ -239,15 +239,19 @@ rename, so a planted symlink is replaced as a link rather than followed to
 overwrite its target. Unix and Wine regressions cover both paths; native
 Windows execution is still not claimed.
 
-The RustSec CI jobs now audit all three checked-in lockfiles (`Cargo.lock`,
-`sidecar/Cargo.lock`, and `fuzz/Cargo.lock`). Local RustSec auditing also found
-and closed a sidecar TLS dependency advisory: `rustls 0.23.44` was upgraded to
-patched `0.23.45` for
-[RUSTSEC-2026-0285](https://rustsec.org/advisories/RUSTSEC-2026-0285). The
-root lockfile's yanked `spin 0.9.8` warning was cleared by upgrading to
-`0.9.9`. All three lockfiles now audit without vulnerabilities or yanked
-warnings. Container scanning remains unverified locally because neither Trivy
-nor the `torrentng:certification` image is available.
+At the December 10, 2026 security sweep, RustSec auditing found three newly
+issued advisories in the transfer-rebuild helper's separate lockfile:
+`serde_json 1.0.154` was upgraded to patched `1.0.157`. The dependency audit
+now covers all five active Rust lockfiles, including the desktop and
+transfer-rebuild workspaces. The root, sidecar, fuzz, and desktop lockfiles
+were also refreshed off yanked crate releases; the helper lock was moved to
+patched `serde_json` and current non-yanked `serde`/`pin-project-lite`.
+`rsa 0.10.0` and `crypto-bigint 0.7.11` in the sidecar remove the need for the
+prior RustSec exceptions. Current local Trivy scans found no vulnerabilities
+in any of eight dependency manifests/lockfiles, no secrets, and no container
+or Kubernetes misconfigurations. Semgrep's current community rules reported 32
+JWT-shaped literals in vendored OpenID Connect example/test fixtures; these
+are synthetic test data rather than credentials and remain visible for review.
 
 ## Baseline evidence
 

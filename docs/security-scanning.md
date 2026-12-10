@@ -6,9 +6,9 @@ Semgrep runs on supported source and security configuration. It defaults to two 
 
 The installed pre-commit hook runs Semgrep on staged source/config files; Trivy runs during full local scans and any configured CI workflow.
 
-A weekly public GitHub Actions job runs the current official Semgrep CE image and refreshes `p/default` rules; scan output is uploaded to GitHub code scanning.
+A weekly GitHub-hosted job runs the current official Semgrep CE image and refreshes `p/default` rules; scan output is retained as a 14-day artifact. The same job remains manually dispatchable from `main`.
 
-The weekly Trivy filesystem job uses the current Trivy release and refreshes its vulnerability database.
+The weekly Trivy filesystem job uses the current Trivy release and refreshes its vulnerability database. It scans the checked-in dependency manifests and lockfiles, secrets, and deployment configuration, and fails on HIGH or CRITICAL findings. The same job remains manually dispatchable from `main`.
 
 Scans report findings without failing by default so existing findings can be triaged. Set `SEMGREP_FAIL_ON_FINDINGS=1` or `TRIVY_EXIT_CODE=1` to make a local scan fail on findings. Trivy downloads its vulnerability and check databases automatically; use `TRIVY_OFFLINE=1` only after those databases are cached. The default timeout is 20 minutes for slow first downloads; set `TRIVY_TIMEOUT` to change it.
 
@@ -24,19 +24,19 @@ in the scan. Inline `nosemgrep` annotations document protocol-required
 BitTorrent v1 SHA-1 hashes, owner-only directory modes, runtime entrypoints
 that drop privileges, and a GPG marker string that contains no key material.
 
-## Reviewed RustSec exceptions
+## RustSec advisory policy
 
-The sidecar's OpenID Connect implementation uses RSA and P-256/P-384 only to
-verify identity-provider signatures with public keys. It does not decrypt or
-sign with private keys, so the secret-dependent timing findings do not apply
-to this usage. RustSec has no fixed release for `RUSTSEC-2023-0071`; the
-exception remains narrow to that public-key verification path.
+All five active Rust lockfiles are audited without advisory exceptions:
+`Cargo.lock`, `sidecar/Cargo.lock`, `fuzz/Cargo.lock`,
+`crates/torrentng-desktop/Cargo.lock`, and
+`scripts/transfer_rebuild/urtorrent_runner/Cargo.lock`. The sidecar's vendored
+OpenID Connect dependency resolves `rsa 0.10.0` and `crypto-bigint 0.7.11`,
+which include the RustSec fixes for `RUSTSEC-2023-0071` and
+`RUSTSEC-2026-0387`. The transfer-rebuild helper's `serde_json` was updated to
+1.0.157 for three RustSec advisories issued on December 6, 2026.
 
-The sidecar currently resolves `RUSTSEC-2026-0387` through
-`openidconnect`'s P-256/P-384 ID-token signature-verification dependencies.
-That verifier receives provider public keys and signatures; TorrentNG does
-not use the affected arithmetic on private key material. The dependency chain
-does not currently offer a compatible `crypto-bigint` 0.5.x release containing
-the upstream fix, so `.cargo/audit.toml` narrowly ignores this advisory. This
-does not mean the dependency is patched. Reassess the exception when the
-OIDC/elliptic-curve dependency chain adopts `crypto-bigint >=0.7.6`.
+RustSec may still report unmaintained crates without a fixed release: `paste`
+in the root workspace, `chrono` in the sidecar, and `ttf-parser` plus the
+`zvariant` family in the desktop dependency graph. These are maintenance
+warnings, not known vulnerability advisories, and remain visible in audit
+output rather than being suppressed.

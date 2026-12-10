@@ -810,6 +810,7 @@ jobs:
           cargo audit --file sidecar/Cargo.lock
           cargo audit --file fuzz/Cargo.lock
           cargo audit --file crates/torrentng-desktop/Cargo.lock
+          cargo audit --file scripts/transfer_rebuild/urtorrent_runner/Cargo.lock
 
       - name: Audit compatible-client service Rust dependencies
         run: cargo audit --file sidecar/Cargo.lock

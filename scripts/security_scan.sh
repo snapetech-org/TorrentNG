@@ -71,7 +71,9 @@ if command -v cargo-audit >/dev/null 2>&1; then
   for audit_target in \
     "main:$ROOT/Cargo.lock" \
     "sidecar:$ROOT/sidecar/Cargo.lock" \
-    "fuzz:$ROOT/fuzz/Cargo.lock"; do
+    "fuzz:$ROOT/fuzz/Cargo.lock" \
+    "desktop:$ROOT/crates/torrentng-desktop/Cargo.lock" \
+    "transfer-rebuild:$ROOT/scripts/transfer_rebuild/urtorrent_runner/Cargo.lock"; do
     target_name="${audit_target%%:*}"
     lockfile="${audit_target#*:}"
     audit_log="$TMP_DIR/cargo-audit-$target_name.log"
@@ -86,6 +88,8 @@ else
   mark "RustSec audit (main)" "BLOCKED" "cargo-audit not installed; CI security-audit provides the release gate"
   mark "RustSec audit (sidecar)" "BLOCKED" "cargo-audit not installed; CI security-audit provides the release gate"
   mark "RustSec audit (fuzz)" "BLOCKED" "cargo-audit not installed; CI security-audit provides the release gate"
+  mark "RustSec audit (desktop)" "BLOCKED" "cargo-audit not installed; CI security-audit provides the release gate"
+  mark "RustSec audit (transfer-rebuild)" "BLOCKED" "cargo-audit not installed; CI security-audit provides the release gate"
 fi
 
 if command -v docker >/dev/null 2>&1 && docker compose version >"$TMP_DIR/compose-version.txt" 2>&1; then
