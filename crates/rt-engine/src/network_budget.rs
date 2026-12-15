@@ -1454,12 +1454,36 @@ impl std::fmt::Debug for RateAdmissionGrant {
 }
 
 impl RateAdmissionGrant {
+    #[cfg(test)]
+    pub(crate) fn transferred_for_test(&self) -> u64 {
+        self.transferred
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes
     }
 
     pub(crate) fn record_transferred(&mut self, bytes: u64) {
         self.transferred = self.transferred.saturating_add(bytes).min(self.bytes);
+    }
+
+    /// Fast path for two completely drained grants. Preserve each identity
+    /// and original epoch. Partial writes retain their individual refunds.
+    pub(crate) fn settle_completed_pair(&mut self, next: &mut Self) {
+        if !self.active
+            || !next.active
+            || self.transferred != self.bytes
+            || next.transferred != next.bytes
+            || self.peer_id != next.peer_id
+            || !Arc::ptr_eq(&self.scheduler, &next.scheduler)
+        {
+            return;
+        }
+        let mut tree = self.scheduler.lock_tree();
+        tree.settle_grant(self.peer_id, self.grant_id, self.bytes);
+        self.active = false;
+        tree.settle_grant(next.peer_id, next.grant_id, next.bytes);
+        next.active = false;
     }
 
     pub(crate) fn settle(mut self, transferred: u64) {

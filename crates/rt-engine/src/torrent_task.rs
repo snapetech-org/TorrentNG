@@ -80,7 +80,9 @@ mod upload_pipeline;
 use upload_pipeline::read_upload_batch_blocks;
 #[cfg(test)]
 use upload_pipeline::write_piece_vectored;
-use upload_pipeline::{send_upload_batch, upload_read_batch_future, write_piece_frames_vectored};
+use upload_pipeline::{
+    send_upload_batch, upload_read_batch_future, write_piece_frames_vectored, UploadDrain,
+};
 
 use crate::command::TorrentPeerStats;
 use crate::crash_safety::{self, CrashSafetyRuntime};
@@ -2337,6 +2339,12 @@ enum UploadPayloadBatch {
         _lease: MemoryLease,
         _read_permit: UploadReadPermit,
     },
+    #[cfg(target_os = "linux")]
+    Retained {
+        data: Box<rt_storage::scheduler::RetainedPeerGroup>,
+        _lease: MemoryLease,
+        _read_permit: UploadReadPermit,
+    },
     Individual(Box<UploadBatch<LeasedUploadBlock>>),
 }
 
@@ -2364,6 +2372,8 @@ impl UploadBatchCompletion {
                 let size = MAX_BLOCK_SIZE as usize;
                 &data[index * size..(index + 1) * size]
             }
+            #[cfg(target_os = "linux")]
+            UploadPayloadBatch::Retained { data, .. } => data.block(index),
             UploadPayloadBatch::Individual(blocks) => &blocks[index].data,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             UploadPayloadBatch::Mapped { .. } => {
@@ -2380,14 +2390,31 @@ impl UploadBatchCompletion {
 struct UploadWriteCursor {
     payload_bytes: u64,
     credit: Option<RateAdmissionGrant>,
+    following: Option<RateAdmissionGrant>,
+    writes: usize,
 }
 
 impl UploadWriteCursor {
     fn record(&mut self, bytes: usize) {
-        self.payload_bytes = self.payload_bytes.saturating_add(bytes as u64);
+        // Only a fully funded, unfiltered first group can be paired.
+        // A single writev may straddle the boundary, even on a short write.
+        let bytes = bytes as u64;
+        self.writes += 1;
         if let Some(credit) = self.credit.as_mut() {
-            credit.record_transferred(bytes as u64);
+            let first = credit.bytes().saturating_sub(self.payload_bytes).min(bytes);
+            credit.record_transferred(first);
+            if let Some(next) = self.following.as_mut() {
+                next.record_transferred(bytes - first);
+            }
         }
+        self.payload_bytes = self.payload_bytes.saturating_add(bytes);
+    }
+
+    fn settle(mut self) {
+        if let (Some(first), Some(next)) = (&mut self.credit, &mut self.following) {
+            first.settle_completed_pair(next);
+        }
+        // Interrupted writes, cancellation and unpaired grants use Drop.
     }
 }
 
@@ -2411,10 +2438,12 @@ async fn catch_upload_read(
 struct UploadReadSlot<T> {
     future: tokio_util::sync::ReusableBoxFuture<'static, T>,
     active: bool,
+    started: bool,
 }
 
 struct UploadReadTasks<T> {
     slots: smallvec::SmallVec<[UploadReadSlot<T>; 2]>,
+    deferred: Option<Box<T>>,
     pending_requests: usize,
     next_slot: usize,
     funded_prefix: u8,
@@ -2425,6 +2454,7 @@ impl<T> Default for UploadReadTasks<T> {
     fn default() -> Self {
         Self {
             slots: smallvec::SmallVec::new(),
+            deferred: None,
             pending_requests: 0,
             next_slot: 0,
             funded_prefix: 0,
@@ -2465,10 +2495,12 @@ impl<T> UploadReadTasks<T> {
         if let Some(slot) = self.slots.iter_mut().find(|slot| !slot.active) {
             slot.future.set(future);
             slot.active = true;
+            slot.started = false;
         } else {
             self.slots.push(UploadReadSlot {
                 future: tokio_util::sync::ReusableBoxFuture::new(future),
                 active: true,
+                started: false,
             });
         }
     }
@@ -2488,36 +2520,51 @@ impl<T> UploadReadTasks<T> {
         self.pending_requests
     }
     fn is_empty(&self) -> bool {
-        !self.slots.iter().any(|slot| slot.active)
+        self.deferred.is_none() && !self.slots.iter().any(|slot| slot.active)
     }
 
     async fn next(&mut self) -> Option<T> {
-        std::future::poll_fn(|cx| {
-            let count = self.slots.len();
-            for step in 0..count {
-                let index = (self.next_slot + step) % count;
-                let slot = &mut self.slots[index];
-                if !slot.active {
-                    continue;
-                }
-                if let std::task::Poll::Ready(result) = slot.future.poll(cx) {
-                    slot.active = false;
-                    self.next_slot = index + 1;
-                    // Retain the common two read groups, not a connection's
-                    // lifetime peak of discontiguous single-block futures.
-                    if index >= 2 {
-                        self.slots.swap_remove(index);
-                    }
-                    return std::task::Poll::Ready(Some(result));
-                }
+        std::future::poll_fn(|cx| self.poll_group(cx, false)).await
+    }
+
+    // Never install a noop waker on an in-flight read. The peer must be
+    // woken again even when a speculative poll found no ready neighbour.
+    async fn try_started(&mut self) -> Option<T> {
+        std::future::poll_fn(|cx| self.poll_group(cx, true)).await
+    }
+
+    fn poll_group(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        ready_only: bool,
+    ) -> std::task::Poll<Option<T>> {
+        if let Some(done) = self.deferred.take() {
+            return std::task::Poll::Ready(Some(*done));
+        }
+        let count = self.slots.len();
+        for step in 0..count {
+            let index = (self.next_slot + step) % count;
+            let slot = &mut self.slots[index];
+            if !slot.active || (ready_only && !slot.started) {
+                continue;
             }
-            if self.is_empty() {
-                std::task::Poll::Ready(None)
-            } else {
-                std::task::Poll::Pending
+            slot.started = true;
+            if let std::task::Poll::Ready(result) = slot.future.poll(cx) {
+                slot.active = false;
+                self.next_slot = index + 1;
+                // Retain the common two read groups, not a connection's
+                // lifetime peak of discontiguous single-block futures.
+                if index >= 2 {
+                    self.slots.swap_remove(index);
+                }
+                return std::task::Poll::Ready(Some(result));
             }
-        })
-        .await
+        }
+        if ready_only || self.is_empty() {
+            std::task::Poll::Ready(None)
+        } else {
+            std::task::Poll::Pending
+        }
     }
 }
 
@@ -9193,6 +9240,8 @@ where
         // prevents it from processing choke/shutdown/input messages. Keep their
         // futures in the select loop instead of spawning a Tokio task per block.
         let mut upload_reads = UploadReadTasks::<UploadBatchCompletion>::default();
+        let mut drain =
+            UploadDrain::new(upload.plane == Plane::V1 && matches!(&peer_io, PeerIo::Tcp(_)));
         let mut upload_dispatch_pending = false;
         let mut upload_intake_messages = 0usize;
         let mut upload_pipeline_width = 1usize;
@@ -9995,17 +10044,16 @@ where
                 if upload_completions.result.is_ok() {
                     upload_reads.observe_admission(upload_completions.requests.len(), upload_completions.admitted);
                 }
+                // Do not wait for another completion. Only examine work
+                // already started by this peer, and yield after eight frames.
+                let control_pending = drain.enabled && (upload_choked || deferred_peer_message.is_some()
+                    || !peer_cmd_rx.is_empty() || peer_cmd_rx.is_closed());
+                let (all_ready, mut following) = drain.collect(
+                    &mut upload_reads, &upload_completions, &upload_obligations,
+                    &upload.upload_control, control_pending,
+                ).await;
                 let mut ready_uploads = UploadBatch::new();
-                // The common all-ready case needs just one snapshot of the
-                // live obligations. Preserve each per-block decision on the
-                // exceptional path (choke, partial credit or failed read).
-                if upload_completions.result.is_ok()
-                    && !upload_completions.interrupted
-                    && upload_completions.admitted == upload_completions.requests.len()
-                    && upload_obligations.with_requests(|state, _| {
-                        upload_completions.requests.iter().all(|r| state.may_send(&r.canonical_block()))
-                    })
-                {
+                if all_ready {
                     ready_uploads.extend(0..upload_completions.admitted);
                 } else {
                     // Requeue an unmaterialized suffix in reverse order so front
@@ -10082,7 +10130,6 @@ where
                         }
                     }
 
-                    #[cfg(feature = "seed-diagnostics")]
                     ready_uploads.reverse();
                 }
                 if upload_completions.result.is_ok() {
@@ -10093,36 +10140,46 @@ where
                             .map(|r| u64::from(r.wire_length)).sum::<u64>(),
                         "prepared upload group");
                 }
+                let mut refill = true;
                 if !ready_uploads.is_empty() {
                     let mut send_cursor = UploadWriteCursor {
-                        credit: upload_completions.credit.take(), ..Default::default()
+                        credit: upload_completions.credit.take(),
+                        following: following.as_mut().and_then(|g| g.credit.take()),
+                        ..Default::default()
                     };
                     let (completed_frames, send_error) = match send_upload_batch(
-                        &mut peer_io, &upload_completions, &ready_uploads, &mut send_cursor,
+                        &mut peer_io, &upload_completions, following.as_ref(), &ready_uploads, &mut send_cursor,
                     ).await {
                         Ok(completed) => (completed, None),
                         Err((completed, error)) => (completed, Some(error)),
                     };
-                    let completed_frames = completed_frames.min(ready_uploads.len());
+                    let completed_frames = completed_frames.min(ready_uploads.len() + following.as_ref().map_or(0, |g| g.admitted));
                     // Settle before fallible protocol/accounting callbacks.
                     // The cursor also charged any partially transmitted frame.
                     #[cfg(feature = "seed-diagnostics")]
                     debug!(target: "torrentng::upload_batches", operation = "sent",
                         blocks = completed_frames, wire_bytes = send_cursor.payload_bytes,
                         failed = send_error.is_some(), "upload payload written");
-                    drop(send_cursor);
+                    drain.record(&send_cursor, completed_frames);
+                    send_cursor.settle();
                     // Only complete frames retire an obligation and count
                     // toward the uploader's public totals. Any partial frame
                     // has already been charged to the rate grant above.
-                    let sent = &ready_uploads[..completed_frames];
-                    let sent_bytes = upload_obligations.with_requests(|state, _| {
-                        sent.iter().map(|&index| {
-                            let request = upload_completions.requests[index];
+                    let (sent_bytes, queued) = upload_obligations.with_requests(|state, _| {
+                        let first = ready_uploads.iter().map(|&i| &upload_completions.requests[i]);
+                        let rest = following.iter().flat_map(|group| group.requests.iter());
+                        let bytes = first.chain(rest).take(completed_frames).map(|request| {
                             let reject = state.finish(request.canonical_block(), InboundServed::Sent);
                             debug_assert!(reject.is_none());
                             u64::from(request.wire_length)
-                        }).sum::<u64>()
+                        }).sum::<u64>();
+                        (bytes, state.queued_len() != 0)
                     });
+                    // This loop is the only request producer for this peer.
+                    // Do not take the queue lock again to plan an empty batch.
+                    refill = queued;
+                    drop(following);
+                    drop(upload_completions);
                     let mut upload_event_due = false;
                     if sent_bytes != 0 {
                         atomic_saturating_add(&upload.upload_accounting.pending_uploaded_bytes, sent_bytes);
@@ -10156,7 +10213,7 @@ where
                     }
                 }
 
-                if !upload_dispatch_pending {
+                if refill && !upload_dispatch_pending {
                     upload_intake_messages = 0;
                     start_upload_reads(
                         &mut upload_reads,
@@ -17606,6 +17663,210 @@ mod tests {
         );
     }
 
+    async fn owned_drain_group(
+        admission: &UploadRateAdmission,
+        peer: &SharedUploadPeer,
+        index: u32,
+    ) -> UploadBatchCompletion {
+        let block = BlockExtent::new(0, index * 4, 4);
+        peer.admit(block, true);
+        assert_eq!(peer.next_request(), Some(block));
+        let credit = admission
+            .network_budget
+            .acquire_upload(admission.peer, 4, &RateLimitCancellation::default(), 0)
+            .await
+            .unwrap()
+            .unwrap();
+        let permit = peer
+            .read_admission()
+            .acquire_read_batch_owned(&[block])
+            .await
+            .unwrap();
+        let resources = ResourceGovernor::new(rt_metrics::ResourceGovernorConfig::default());
+        UploadBatchCompletion {
+            requests: std::iter::once(UploadRequest::from_wire(block)).collect(),
+            result: Ok(UploadPayloadBatch::Contiguous {
+                data: bytes::Bytes::from(vec![index as u8; 4]),
+                _lease: reserve_peer_upload_bytes(&resources, 4).unwrap(),
+                _read_permit: permit,
+            }),
+            credit: Some(credit),
+            admitted: 1,
+            interrupted: false,
+            panicked: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn drain_pairs_only_started_live_groups_and_keeps_wire_order() {
+        use tokio::io::AsyncReadExt;
+        let rate = test_upload_rate_admission(None, 0).await;
+        let peer = rate
+            .network_budget
+            .upload_service()
+            .register(rate.peer, false, MAX_UPLOAD_WORK)
+            .unwrap();
+        peer.on_local_unchoke();
+        let mut first = owned_drain_group(&rate, &peer, 2).await;
+        let next = owned_drain_group(&rate, &peer, 1).await;
+        let control = RateLimitCancellation::default();
+        let mut reads = UploadReadTasks::default();
+        let mut drain = UploadDrain::new(false);
+        drain.enabled = true;
+        let (tx, rx) = oneshot::channel();
+        reads.push(async move { rx.await.unwrap() });
+        assert!(reads.try_started().await.is_none());
+        assert!(reads.next().now_or_never().is_none());
+        // An incomplete sibling must leave the first immediately sendable.
+        let (ready, other) = drain
+            .collect(&mut reads, &first, &peer, &control, false)
+            .await;
+        assert!(ready && other.is_none());
+        assert!(tx.send(next).is_ok());
+        assert!(drain
+            .collect(&mut reads, &first, &peer, &control, true)
+            .await
+            .1
+            .is_none());
+        let (ready, other) = drain
+            .collect(&mut reads, &first, &peer, &control, false)
+            .await;
+        assert!(ready && reads.is_empty());
+        assert_eq!(reads.pending_request_count(), 0);
+        let mut other = other.unwrap();
+        let mut cursor = UploadWriteCursor {
+            credit: first.credit.take(),
+            following: other.credit.take(),
+            ..Default::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut receiver = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (sender, _) = listener.accept().await.unwrap();
+        let mut io = PeerIo::Tcp(Framed::new(sender, PeerCodec::default()));
+        let mut wire = [0u8; 34];
+        let (sent, received) = tokio::join!(
+            send_upload_batch(&mut io, &first, Some(&other), &[0], &mut cursor),
+            receiver.read_exact(&mut wire)
+        );
+        received.unwrap();
+        assert_eq!(sent.unwrap(), 2);
+        assert_eq!(cursor.payload_bytes, 8);
+        assert_eq!(&wire[9..13], &8u32.to_be_bytes());
+        assert_eq!(&wire[13..17], &[2; 4]);
+        assert_eq!(&wire[26..30], &4u32.to_be_bytes());
+        assert_eq!(&wire[30..], &[1; 4]);
+        cursor.settle();
+        drop((first, other));
+        assert_eq!(peer.read_admission().in_flight_read_jobs(), 0);
+    }
+
+    #[tokio::test]
+    async fn drain_defers_exceptions_once_and_aborts_held_permits() {
+        for case in 0..5 {
+            let rate = test_upload_rate_admission(None, 0).await;
+            let peer = rate
+                .network_budget
+                .upload_service()
+                .register(rate.peer, true, MAX_UPLOAD_WORK)
+                .unwrap();
+            peer.on_local_unchoke();
+            let first = owned_drain_group(&rate, &peer, 1).await;
+            let mut next = owned_drain_group(&rate, &peer, 2).await;
+            match case {
+                0 => next.admitted = 0,
+                1 => next.interrupted = true,
+                2 => next.result = Err(anyhow::anyhow!("short read")),
+                3 => {
+                    peer.on_local_choke();
+                }
+                _ => next.panicked = true,
+            }
+            let mut reads = UploadReadTasks::default();
+            let (tx, rx) = oneshot::channel();
+            reads.push(async move { rx.await.unwrap() });
+            assert!(reads.next().now_or_never().is_none());
+            assert!(tx.send(next).is_ok());
+            let mut drain = UploadDrain::new(false);
+            drain.enabled = true;
+            let (ready, other) = drain
+                .collect(
+                    &mut reads,
+                    &first,
+                    &peer,
+                    &RateLimitCancellation::default(),
+                    false,
+                )
+                .await;
+            assert_eq!(ready, case != 3);
+            assert!(other.is_none());
+            assert_eq!(reads.pending_request_count(), 1);
+            if case != 3 {
+                let retry = reads.next().await.unwrap();
+                reads.finish_batch(retry.requests.len());
+                assert_eq!(retry.requests[0].begin, 8);
+                assert_eq!(retry.panicked, case == 4);
+                assert!(reads.next().await.is_none());
+            }
+            abort_upload_reads(&mut reads);
+            drop(first);
+            assert_eq!(peer.read_admission().in_flight_read_jobs(), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_short_writes_charge_each_grant_across_the_boundary() {
+        let pieces = [(0, 0, b"abcd".as_slice()), (0, 4, b"efgh".as_slice())];
+        for capacity in [1usize, 15, 17, 24, 30, 31, 33, 34] {
+            let rate = test_upload_rate_admission(Some(1), u64::from(MAX_BLOCK_SIZE) - 8).await;
+            let control = RateLimitCancellation::default();
+            let grant = |bytes| {
+                rate.network_budget
+                    .acquire_upload(rate.peer, bytes, &control, control.generation())
+            };
+            let mut cursor = UploadWriteCursor {
+                credit: grant(4).await.unwrap(),
+                following: grant(4).await.unwrap(),
+                ..Default::default()
+            };
+            let (mut writer, _reader) = tokio::io::duplex(capacity);
+            let mut task = Box::pin(write_piece_frames_vectored(
+                &mut writer,
+                &pieces,
+                &mut cursor,
+            ));
+            let result = futures::poll!(&mut task);
+            assert_eq!(result.is_ready(), capacity == 34);
+            // Cancel the write future before the timeout can replenish tokens.
+            drop(task);
+            let written = capacity.saturating_sub(13).min(4) + capacity.saturating_sub(30);
+            assert_eq!(cursor.payload_bytes, written as u64);
+            assert_eq!(
+                cursor.credit.as_ref().unwrap().transferred_for_test(),
+                written.min(4) as u64
+            );
+            assert_eq!(
+                cursor.following.as_ref().unwrap().transferred_for_test(),
+                written.saturating_sub(4) as u64
+            );
+            cursor.settle();
+            if written < 8 {
+                let refund = (8 - written) as u64;
+                grant(refund)
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap()
+                    .unwrap()
+                    .settle(refund);
+            }
+            // At exactly zero credit the first byte can enter debt. Any
+            // under-refund prevents this grant, an over-refund allows two.
+            grant(1).now_or_never().unwrap().unwrap().unwrap().settle(1);
+            assert!(grant(1).now_or_never().is_none());
+        }
+    }
+
     #[tokio::test]
     async fn scattered_upload_keeps_original_slots_after_cancel_and_refunds_a_failed_group() {
         use tokio::io::AsyncReadExt;
@@ -17710,7 +17971,7 @@ mod tests {
         // The ordinary settle pass has omitted the second request.
         let mut wire = vec![0; 3 * (size + 13)];
         let (sent, read) = tokio::join!(
-            send_upload_batch(&mut io, &done, &[0, 2, 3], &mut cursor),
+            send_upload_batch(&mut io, &done, None, &[0, 2, 3], &mut cursor),
             remote.read_exact(&mut wire)
         );
         read.unwrap();

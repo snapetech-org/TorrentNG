@@ -6,6 +6,7 @@ use super::*;
 pub(super) async fn send_upload_batch(
     io: &mut PeerIo,
     batch: &UploadBatchCompletion,
+    following: Option<&UploadBatchCompletion>,
     ready: &[usize],
     cursor: &mut UploadWriteCursor,
 ) -> Result<usize, (usize, anyhow::Error)> {
@@ -21,13 +22,22 @@ pub(super) async fn send_upload_batch(
         }
         return write_mapped_upload(framed.get_mut(), data, &batch.requests, ready, cursor).await;
     }
-    let frames = ready
+    let mut frames = ready
         .iter()
         .map(|&index| {
             let request = batch.requests[index];
             (request.wire_piece, request.wire_begin, batch.data(index))
         })
         .collect::<UploadBatch<_>>();
+    if let Some(next) = following {
+        debug_assert!(ready.len() + next.admitted <= UPLOAD_GROUP_BLOCKS);
+        frames.extend(
+            next.requests
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.wire_piece, r.wire_begin, next.data(i))),
+        );
+    }
     io.send_pieces(&frames, cursor).await
 }
 
@@ -375,6 +385,19 @@ pub(super) async fn read_upload_batch_blocks(
         for (offset, spec) in offsets.iter_mut().zip(specs) {
             *offset = spec.span.expect("batch spans validated").offset;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(data) = upload.storage.try_retained_peer_scatter(
+            &path,
+            &offsets[..specs.len()],
+            MAX_BLOCK_SIZE as usize,
+            priority,
+        ) {
+            return Ok(UploadPayloadBatch::Retained {
+                data,
+                _lease: lease,
+                _read_permit: read_permits,
+            });
+        }
         let data = upload
             .storage
             .read_peer_scatter(
@@ -514,6 +537,149 @@ pub(super) fn upload_read_batch_future(
                 interrupted: false,
                 panicked: true,
             },
+        }
+    }
+}
+
+/// A peer may drain two independently admitted groups in one bounded write.
+/// Aggregate diagnostics are allocated only for the explicit trace target.
+pub(super) struct UploadDrain {
+    pub(super) enabled: bool,
+    stats: Option<Box<DrainStats>>,
+}
+
+#[derive(Default)]
+struct DrainStats {
+    turns: u64,
+    probes: u64,
+    pending: u64,
+    deferred: u64,
+    paired: u64,
+    control: u64,
+    writes: u64,
+    frames: u64,
+    payload: u64,
+}
+
+impl Drop for DrainStats {
+    fn drop(&mut self) {
+        if self.turns > 0 {
+            debug!(
+                target: "torrentng::upload_drain",
+                turns = self.turns, probes = self.probes, pending = self.pending,
+                deferred = self.deferred, paired = self.paired, control = self.control,
+                writes = self.writes, frames = self.frames, payload = self.payload,
+                "upload_drain_summary"
+            );
+        }
+    }
+}
+
+impl UploadBatchCompletion {
+    fn fully_funded(&self) -> bool {
+        self.result.is_ok()
+            && !self.interrupted
+            && !self.panicked
+            && self.admitted == self.requests.len()
+    }
+
+    /// Only the ordinary owned-buffer path can use a shared write cursor.
+    /// In particular, mapped data has a separate lifetime and socket API.
+    fn can_pair(&self) -> bool {
+        self.fully_funded()
+            && self.admitted > 0
+            && self.admitted < UPLOAD_GROUP_BLOCKS
+            && self.credit.is_some()
+            && matches!(
+                self.result,
+                Ok(UploadPayloadBatch::Contiguous { .. } | UploadPayloadBatch::Packed { .. })
+            )
+    }
+
+    fn live(&self, state: &InboundObligations) -> bool {
+        self.requests
+            .iter()
+            .all(|r| state.may_send(&r.canonical_block()))
+    }
+}
+
+impl UploadDrain {
+    pub(super) fn new(plain: bool) -> Self {
+        Self {
+            enabled: plain && std::env::var("TNG_UPLOAD_DRAIN").as_deref() == Ok("1"),
+            stats: (plain
+                && tracing::enabled!(target: "torrentng::upload_drain", tracing::Level::DEBUG))
+            .then(Box::default),
+        }
+    }
+
+    pub(super) async fn collect(
+        &mut self,
+        reads: &mut UploadReadTasks<UploadBatchCompletion>,
+        first: &UploadBatchCompletion,
+        peer: &SharedUploadPeer,
+        control: &RateLimitCancellation,
+        control_pending: bool,
+    ) -> (bool, Option<UploadBatchCompletion>) {
+        if let Some(stats) = &mut self.stats {
+            stats.turns += 1;
+            stats.control += u64::from(control_pending);
+        }
+        if !first.fully_funded() {
+            return (false, None);
+        }
+        if self.enabled
+            && !control_pending
+            && reads.pending_request_count() != 0
+            && first.can_pair()
+        {
+            if let Some(stats) = &mut self.stats {
+                stats.probes += 1;
+            }
+            let generation = control.generation();
+            if let Some(next) = reads.try_started().await {
+                let fits = next.can_pair() && first.admitted + next.admitted <= UPLOAD_GROUP_BLOCKS;
+                let (live, pair) = peer.with_requests(|state, _| {
+                    let live = first.live(state);
+                    (
+                        live,
+                        live && fits && next.live(state) && control.generation() == generation,
+                    )
+                });
+                if pair {
+                    reads.finish_batch(next.requests.len());
+                    reads.observe_admission(next.requests.len(), next.admitted);
+                    if let Some(stats) = &mut self.stats {
+                        stats.paired += 1;
+                    }
+                    #[cfg(feature = "seed-diagnostics")]
+                    debug!(target: "torrentng::upload_batches", operation = "prepared",
+                        blocks = next.admitted, withheld = 0usize,
+                        wire_bytes = next.requests.iter().map(|r| u64::from(r.wire_length)).sum::<u64>(),
+                        "prepared following group");
+                    return (true, Some(next));
+                }
+                // An error, partial grant, choke or mapped group must get its
+                // normal settlement pass. It still owns its original slot count.
+                debug_assert!(reads.deferred.is_none());
+                reads.deferred = Some(Box::new(next));
+                if let Some(stats) = &mut self.stats {
+                    stats.deferred += 1;
+                }
+                return (live, None);
+            }
+            if let Some(stats) = &mut self.stats {
+                stats.pending += 1;
+            }
+        }
+        (peer.with_requests(|state, _| first.live(state)), None)
+    }
+
+    pub(super) fn record(&mut self, cursor: &UploadWriteCursor, complete: usize) {
+        if let Some(stats) = &mut self.stats {
+            stats.writes += cursor.writes as u64;
+            stats.frames += complete as u64;
+            stats.payload += cursor.payload_bytes;
         }
     }
 }
