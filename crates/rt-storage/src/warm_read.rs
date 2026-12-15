@@ -89,6 +89,17 @@ impl Policy {
 
     pub(crate) fn record(&self, hit: bool, elapsed: Duration) {
         if elapsed >= Duration::from_millis(1) {
+            if self.scatter && hit {
+                // A complete but slow group can include a scheduling pause.
+                // Give workers the next 16 groups, doubling on consecutive
+                // slow probes. A fast hit restores the short first cooldown.
+                // Cold misses and existing sequential policies keep the long
+                // pause. A slow hit cannot shorten a pending cold cooldown.
+                let streak = self.misses.fetch_add(1, Ordering::Relaxed);
+                self.skip
+                    .fetch_max(16u32 << streak.min(6), Ordering::Relaxed);
+                return;
+            }
             self.skip.store(1024, Ordering::Relaxed);
         }
         if hit {
@@ -324,5 +335,30 @@ mod tests {
             p.record(true, Duration::from_millis(2));
             assert!(!p.probe_scatter());
         }
+    }
+
+    #[test]
+    fn slow_scatter_hits_back_off_progressively_but_a_cold_miss_stays_conservative() {
+        let slow = Duration::from_millis(1);
+        let scatter = Policy::new(Some("scatter"), Some("ext4"), false);
+        for cooldown in [16, 32, 64, 128, 256, 512, 1024, 1024] {
+            assert!(scatter.probe_scatter());
+            scatter.record(true, slow);
+            assert!((0..cooldown).all(|_| !scatter.probe_scatter()));
+        }
+        assert!(scatter.probe_scatter());
+        scatter.record(true, Duration::ZERO);
+        assert!(scatter.probe_scatter());
+        scatter.record(true, slow);
+        assert!((0..16).all(|_| !scatter.probe_scatter()));
+        assert!(scatter.probe_scatter());
+        scatter.record(false, slow);
+        assert!((0..1024).all(|_| !scatter.probe_scatter()));
+        assert!(scatter.probe_scatter());
+
+        let sequential = Policy::new(Some("auto"), Some("ext4"), false);
+        sequential.record(true, slow);
+        assert!((0..1024).all(|_| !sequential.probe()));
+        assert!(sequential.probe());
     }
 }

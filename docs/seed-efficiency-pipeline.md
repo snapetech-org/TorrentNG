@@ -619,8 +619,13 @@ change sequential read policy. The descriptor must already be cached.
 Both path checks use cache-only resolution. A short read, cold page,
 unsupported operation, contended descriptor, changed path or invalidated
 generation discards the whole probe and runs the usual worker with the
-same permits. Repeated misses and slow probes trigger backoff. The
-NOWAIT counters count requested blocks, and backend totals include
+same permits. A successful scatter probe taking at least 1 ms sends
+the next 16 groups to workers. Repeated slow successes double that
+pause up to 1,024 groups. A fast hit resets the streak. A slow miss
+still skips at least 1,024 groups and repeated misses back off as
+before. Sequential policies are unchanged.
+
+The NOWAIT counters count requested blocks, and backend totals include
 successful ranges discarded on a later miss. Use `--scatter-nowait LABEL`
 in the sweep or `--scatter-nowait` for the trace and stall tools.
 This mode is mutually exclusive with the earlier NOWAIT and retained
