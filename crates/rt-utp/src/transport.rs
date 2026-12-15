@@ -55,7 +55,9 @@ impl Default for UtpTransportConfig {
         Self {
             handshake_timeout: Duration::from_secs(10),
             io_timeout: Duration::from_secs(15),
-            max_datagram_len: DEFAULT_MTU_PAYLOAD_BYTES + crate::HEADER_SIZE + 64,
+            // The peer can use a larger MTU than our conservative transmit
+            // limit. Accept a full UDP datagram on a 1500-byte IPv4 path.
+            max_datagram_len: 1500 - 20 - 8,
             max_retransmits: 4,
             max_endpoint_buffer_bytes: DEFAULT_UTP_ENDPOINT_BUFFER_BYTES,
         }
@@ -990,7 +992,13 @@ async fn run_endpoint_recv(context: EndpointReceiveContext) {
         };
         let key = UtpRouteKey {
             peer,
-            recv_connection_id: packet.header.connection_id,
+            // A retransmitted SYN addresses the existing acceptor by
+            // the initiator's receive ID. Index the acceptor's receive ID.
+            recv_connection_id: if packet.header.packet_type == PacketType::Syn {
+                packet.header.connection_id.wrapping_add(1)
+            } else {
+                packet.header.connection_id
+            },
         };
         if packet.header.packet_type != PacketType::Syn {
             let tx = {
@@ -1448,7 +1456,8 @@ impl UtpStream {
             let packet = self.recv_packet(self.config.io_timeout).await?;
             self.last_remote_timestamp_us = packet.packet.header.timestamp_us;
             if packet.packet.header.packet_type == PacketType::Syn
-                && packet.packet.header.connection_id == self.conn.ids().recv
+                && packet.packet.header.connection_id
+                    == self.conn.ids().expected_for(PacketType::Syn)
             {
                 if let Some(state) = self.handshake_state.as_ref() {
                     self.send_packet(state).await?;
@@ -1961,7 +1970,7 @@ mod tests {
                     packet_type: PacketType::State,
                     version: 1,
                     extension: 0,
-                    connection_id: syn.header.connection_id.wrapping_add(1),
+                    connection_id: syn.header.connection_id,
                     timestamp_us: 1,
                     timestamp_diff: 0,
                     wnd_size: DEFAULT_INITIAL_WINDOW_BYTES,
@@ -1993,7 +2002,7 @@ mod tests {
                     packet_type: PacketType::State,
                     version: 1,
                     extension: 0,
-                    connection_id: syn.header.connection_id.wrapping_add(1),
+                    connection_id: syn.header.connection_id,
                     timestamp_us: 2,
                     timestamp_diff: 0,
                     wnd_size: DEFAULT_INITIAL_WINDOW_BYTES,
@@ -2125,7 +2134,7 @@ mod tests {
                     packet_type: PacketType::State,
                     version: 1,
                     extension: 0,
-                    connection_id: syn.header.connection_id.wrapping_add(1),
+                    connection_id: syn.header.connection_id,
                     timestamp_us: 1,
                     timestamp_diff: 0,
                     wnd_size: 1,
@@ -2157,7 +2166,7 @@ mod tests {
                         packet_type: PacketType::State,
                         version: 1,
                         extension: 0,
-                        connection_id: syn.header.connection_id.wrapping_add(1),
+                        connection_id: syn.header.connection_id,
                         timestamp_us: 2,
                         timestamp_diff: 0,
                         wnd_size: 1,

@@ -23,13 +23,12 @@ impl SelectiveAck {
         let Some(max) = offsets.iter().copied().max() else {
             return Self::empty();
         };
-        let mut bits = vec![0u8; usize::from(max / 8) + 1];
+        // The wire representation consists of complete 32-bit words.
+        // Offset 2 is bit zero, so offset 33 still fits in the first word.
+        let mut bits = vec![0u8; (usize::from(max - 2) / 32 + 1) * 4];
         for offset in offsets {
             let bit_index = offset - 2;
             bits[usize::from(bit_index / 8)] |= 1 << (bit_index % 8);
-        }
-        while bits.last().is_some_and(|last| *last == 0) {
-            bits.pop();
         }
         Self { bits }
     }
@@ -82,6 +81,15 @@ mod tests {
         assert!(!ack.is_acknowledged(1));
         assert!(!ack.is_acknowledged(10));
         assert_eq!(ack.acknowledged_offsets(), vec![2, 3, 9, 17]);
+    }
+
+    #[test]
+    fn selective_ack_preserves_word_alignment_at_bit_boundaries() {
+        for (offset, len) in [(2, 4), (33, 4), (34, 8), (65, 8), (66, 12)] {
+            let ack = SelectiveAck::from_received_offsets(vec![offset]);
+            assert_eq!(ack.as_bytes().len(), len);
+            assert_eq!(ack.acknowledged_offsets(), vec![offset]);
+        }
     }
 
     #[test]

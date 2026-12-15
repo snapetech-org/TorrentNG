@@ -24,17 +24,19 @@ pub struct ConnectionIds {
 }
 
 impl ConnectionIds {
+    /// BEP 29 connection setup: SYN carries the initiator's receive ID.
+    /// The initiator sends subsequent packets on that ID plus one.
     pub fn new_syn(connection_id: u16) -> Self {
         Self {
-            send: connection_id,
-            recv: connection_id.wrapping_add(1),
+            send: connection_id.wrapping_add(1),
+            recv: connection_id,
         }
     }
 
     pub fn from_syn_for_acceptor(connection_id: u16) -> Self {
         Self {
-            send: connection_id.wrapping_add(1),
-            recv: connection_id,
+            send: connection_id,
+            recv: connection_id.wrapping_add(1),
         }
     }
 
@@ -305,7 +307,7 @@ impl UtpConnection {
 
     pub fn build_syn(&mut self, now_us: u32) -> UtpPacket {
         let packet = UtpPacket {
-            header: self.header(PacketType::Syn, self.ids.send, now_us, 0),
+            header: self.header(PacketType::Syn, self.ids.recv, now_us, 0),
             extensions: Vec::new(),
             payload: Vec::new(),
         };
@@ -317,19 +319,14 @@ impl UtpConnection {
     }
 
     pub fn build_state(&mut self, now_us: u32, timestamp_diff: u32) -> UtpPacket {
-        let packet = self.build_state_with_selective_ack(
+        // libtorrent uses the STATE sequence number for the first DATA.
+        // An ACK-only handshake must not occupy a slot in the send window.
+        // Repeating STATE therefore also leaves the transmit sequence intact.
+        self.build_state_with_selective_ack(
             now_us,
             timestamp_diff,
             self.receive_sequences.selective_ack(),
-        );
-        // The handshake STATE carries the acceptor's initial sequence
-        // number. Once the connection is established, ACK-only STATE packets
-        // do not consume sequence numbers.
-        if self.state == ConnectionState::SynReceived {
-            self.mark_sent(0)
-                .expect("the handshake STATE fits in an empty send window");
-        }
-        packet
+        )
     }
 
     pub fn build_data(
@@ -427,9 +424,10 @@ impl UtpConnection {
             }),
             PacketType::State => {
                 if self.state == ConnectionState::SynSent {
-                    self.ack_nr = packet.header.seq_nr;
-                    self.receive_sequences
-                        .reset(packet.header.seq_nr.wrapping_add(1));
+                    // The remote peer has not sent that DATA yet. Acknowledge
+                    // only the preceding sequence, including at wraparound.
+                    self.ack_nr = packet.header.seq_nr.wrapping_sub(1);
+                    self.receive_sequences.reset(packet.header.seq_nr);
                     self.state = ConnectionState::Connected;
                 } else if self.state == ConnectionState::FinSent {
                     self.state = ConnectionState::Closing;
@@ -583,19 +581,39 @@ mod tests {
         assert_eq!(
             initiator,
             ConnectionIds {
-                send: 99,
-                recv: 100
+                send: 100,
+                recv: 99
             }
         );
         assert_eq!(
             acceptor,
             ConnectionIds {
-                send: 100,
-                recv: 99
+                send: 99,
+                recv: 100
             }
         );
-        assert_eq!(initiator.expected_for(PacketType::State), 100);
-        assert_eq!(acceptor.expected_for(PacketType::Syn), 98);
+        assert_eq!(initiator.expected_for(PacketType::State), 99);
+        assert_eq!(acceptor.expected_for(PacketType::Syn), 99);
+    }
+
+    #[test]
+    fn wire_ids_include_wraparound_and_the_syn_exception() {
+        for id in [0, 99, u16::MAX] {
+            let mut client = UtpConnection::connect(id, 7);
+            let syn = client.build_syn(1);
+            assert_eq!(syn.header.connection_id, id);
+            let mut other = UtpConnection::accept(&syn.header, 540).unwrap();
+            let reply = other.build_state(2, 1);
+            assert_eq!(reply.header.connection_id, id);
+            client.on_inbound(&reply, 3).unwrap();
+            let data = client.build_data(4, 1, vec![7]).unwrap();
+            assert_eq!(data.header.connection_id, id.wrapping_add(1));
+            assert_eq!(
+                other.on_inbound(&data, 5).unwrap(),
+                InboundAction::DeliverPayload
+            );
+            assert_eq!(other.build_state(6, 1).header.connection_id, id);
+        }
     }
 
     #[test]
@@ -610,6 +628,28 @@ mod tests {
         assert_eq!(conn.state(), ConnectionState::Connected);
         assert_eq!(conn.available_send_window(), 32_000);
         assert!(conn.retransmit_timeout_us() >= 100_000);
+    }
+
+    #[test]
+    fn first_payload_uses_the_sequence_advertised_by_the_ack_only_handshake() {
+        for seq in [0, 1, 0x9344, u16::MAX] {
+            let mut opener = UtpConnection::connect(0x46ec, 0x5e05);
+            let syn = opener.build_syn(0);
+            let mut receiver = UtpConnection::accept(&syn.header, seq).unwrap();
+            let state = receiver.build_state(1, 0);
+            assert_eq!(receiver.build_state(2, 0).header.seq_nr, seq);
+            opener.on_inbound(&state, 3).unwrap();
+            let message = opener.build_data(4, 0, vec![1]).unwrap();
+            assert_eq!(message.header.ack_nr, seq.wrapping_sub(1));
+            receiver.on_inbound(&message, 5).unwrap();
+            let first = receiver.build_data(6, 0, vec![2]).unwrap();
+            assert_eq!(first.header.seq_nr, seq);
+            assert_eq!(
+                opener.on_inbound(&first, 7).unwrap(),
+                InboundAction::DeliverPayload
+            );
+            assert_eq!(opener.ack_nr(), seq);
+        }
     }
 
     #[test]
@@ -630,11 +670,11 @@ mod tests {
         assert_eq!(
             conn.ids(),
             ConnectionIds {
-                send: 701,
-                recv: 700
+                send: 700,
+                recv: 701
             }
         );
-        assert_eq!(state.header.connection_id, 701);
+        assert_eq!(state.header.connection_id, 700);
         assert_eq!(state.header.ack_nr, 44);
     }
 
@@ -733,7 +773,7 @@ mod tests {
         let state = acceptor.build_state(4, 0);
         assert_eq!(state.extensions.len(), 1);
         assert_eq!(state.extensions[0].kind, SelectiveAck::EXTENSION_KIND);
-        assert_eq!(state.extensions[0].data, vec![1]);
+        assert_eq!(state.extensions[0].data, vec![1, 0, 0, 0]);
 
         let mut missing = data.clone();
         missing.header.seq_nr = missing.header.seq_nr.wrapping_add(1);
@@ -819,7 +859,7 @@ mod tests {
 
         window.rollback(11, true);
         assert_eq!(window.ack_nr(), 10);
-        assert_eq!(window.selective_ack().as_bytes(), &[1]);
+        assert_eq!(window.selective_ack().as_bytes(), &[1, 0, 0, 0]);
     }
 
     #[test]
@@ -830,7 +870,7 @@ mod tests {
         assert!(matches!(
             conn.on_inbound(&state, 0),
             Err(UtpError::ConnectionIdMismatch {
-                expected: 11,
+                expected: 10,
                 actual: 999
             })
         ));
@@ -887,7 +927,7 @@ mod tests {
             conn.build_state_with_selective_ack(1, 0, SelectiveAck::from_received_offsets(vec![2]));
         assert_eq!(packet.extensions.len(), 1);
         assert_eq!(packet.extensions[0].kind, SelectiveAck::EXTENSION_KIND);
-        assert_eq!(packet.extensions[0].data, vec![1]);
+        assert_eq!(packet.extensions[0].data, vec![1, 0, 0, 0]);
     }
 
     #[test]

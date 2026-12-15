@@ -1,6 +1,11 @@
 # Try TorrentNG with a disposable transfer
 
-Run these commands from the source tree with Python 3.10 or newer. Replace
+In the desktop app, choose **Try a practice download** during setup or open
+**Tools → Try a download**. The packaged launcher needs Python 3.11 or newer.
+The progress log shows the two clients exercising a partial download and
+restart. Ordinary downloads run without Python.
+
+You can also run these commands from the source tree with Python 3.10 or newer. Replace
 the last path with the unpacked daemon you intend to run. No account, sample
 torrent, installed configuration or third-party Python library is needed.
 
@@ -43,3 +48,26 @@ Pieces that cross a file boundary can include bytes from a skipped file.
 After a daemon restart an unfinished metadata lookup stays paused. To start
 over without downloading, remove that paused entry while keeping its data,
 then open the link again.
+
+## Independent client check
+
+The developer test pairs a fresh TorrentNG daemon with an independent
+libtorrent session on IPv4 loopback. Set up the libtorrent Python bindings
+(tested with 2.1.3), then run this from the source tree.
+
+```sh
+cargo build --locked -p torrentngd
+TORRENTNGD_BIN="$PWD/target/debug/torrentngd" python3 -m unittest discover -s scripts -p 'test_tng_interop.py' -v
+```
+
+Check that four cases run with no skips. Each transport gets a fresh
+download in each direction. The receiver must finish and match all 262,161
+bytes, including a short final piece. The independent client disables the
+other transport. Incoming cases also check the daemon's handshake counters.
+
+The TCP cases use private metadata. A loopback tracker supplies the incoming
+allowlist. TorrentNG uses TCP for outgoing private torrents, so the µTP cases
+use unlisted public metadata with discovery and public trackers disabled.
+Incoming µTP is enabled just for those tests. Results cover these local
+connections only. They do not establish external reachability, support for
+every client, or performance on a congested link.
