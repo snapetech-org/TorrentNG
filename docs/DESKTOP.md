@@ -103,11 +103,16 @@ Some messages, advanced tools and server responses remain in English. Names,
 paths and API values are unchanged. Increase **Interface size** up to 200%
 in **Settings**. Scroll horizontally for toolbar actions on narrow screens.
 
-Linux builders with a working AT-SPI desktop session can add
-`--features linux-accessibility` to the Desktop Cargo command. Native accessibility
-integration is already enabled for Windows and macOS. The standard Linux build
-works without an accessibility bus. Screen reader behaviour still needs
-verification in a live session.
+Desktop enables AccessKit by default. Linux communicates through AT-SPI.
+For a minimal Linux build without the bridge, pass `--no-default-features`.
+Windows and macOS retain their native bridges. In an isolated Linux session
+the [AT-SPI check](../scripts/desktop_atspi.py) inspects the download folder,
+uses Tab and Space to select a remote server and checks for the URL and
+protected token controls. Use a fresh session because the test sets the
+desktop accessibility flags. The Rust tests also check all four setup
+languages and ensure the token value never enters the accessibility tree.
+These checks cover setup. VoiceOver, NVDA, Orca speech output and
+end-to-end navigation still need separate qualification.
 
 ## Your first download
 

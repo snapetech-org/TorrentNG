@@ -13,6 +13,26 @@ use crate::theme::{self, Palette, ThemeChoice};
 
 const ROW_HEIGHT: f32 = 36.0;
 
+// Placeholder text vanishes on input. Keep the accessible name stable even
+// for password fields, compact checkboxes and filtered virtual lists.
+fn named(response: egui::Response, label: &str) -> egui::Response {
+    #[cfg(any(
+        feature = "linux-accessibility",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_label(label.to_owned()));
+    #[cfg(not(any(
+        feature = "linux-accessibility",
+        target_os = "macos",
+        target_os = "windows"
+    )))]
+    let _ = label;
+    response
+}
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let lang = app.cfg.language;
     app.tools.show(ctx);
@@ -198,10 +218,13 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                                 app.cfg.show_sidebar = s;
                                 app.save_config();
                             }
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut app.search)
-                                    .hint_text(lang.text("Search name or hash…  (Ctrl+F)"))
-                                    .desired_width(172.0),
+                            let resp = named(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut app.search)
+                                        .hint_text(lang.text("Search name or hash…  (Ctrl+F)"))
+                                        .desired_width(172.0),
+                                ),
+                                lang.text("Search name or hash…  (Ctrl+F)"),
                             );
                             if std::mem::take(&mut app.focus_search) {
                                 resp.request_focus();
@@ -554,7 +577,7 @@ fn row_cells(
     row.set_selected(is_selected);
     row.col(|ui| {
         let mut checked = is_selected;
-        if ui.checkbox(&mut checked, "").changed() {
+        if named(ui.checkbox(&mut checked, ""), &t.name).changed() {
             // Checkbox toggles like ctrl-click: usable without a keyboard.
             *clicked = Some((
                 idx,
@@ -1038,11 +1061,14 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
         .default_width(460.0)
         .show(ctx, |ui| {
             ui.label(lang.text("Magnet links or torrent URLs (one per line)"));
-            ui.add(
-                egui::TextEdit::multiline(&mut dlg.text)
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("magnet:?xt=urn:btih:…"),
+            named(
+                ui.add(
+                    egui::TextEdit::multiline(&mut dlg.text)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("magnet:?xt=urn:btih:…"),
+                ),
+                lang.text("Magnet links or torrent URLs (one per line)"),
             );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -1076,10 +1102,13 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
                     app.choose_folder(ctx);
                 }
             });
-            ui.add(
-                egui::TextEdit::singleline(&mut dlg.save_path)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(lang.text("engine default")),
+            named(
+                ui.add(
+                    egui::TextEdit::singleline(&mut dlg.save_path)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(lang.text("engine default")),
+                ),
+                lang.text("Save to (on the engine's machine)"),
             );
             ui.checkbox(&mut dlg.start, lang.text("Start immediately"));
             ui.add_space(8.0);
@@ -1301,26 +1330,43 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
                     ui.label(lang.text("Download folder"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut cfg.local.download_dir)
-                            .hint_text(crate::config::default_download_dir().display().to_string())
-                            .desired_width(280.0),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut cfg.local.download_dir)
+                                .hint_text(
+                                    crate::config::default_download_dir().display().to_string(),
+                                )
+                                .desired_width(280.0),
+                        ),
+                        lang.text("Download folder"),
                     );
                     ui.end_row();
                     if advanced {
                         ui.label(lang.text("Peer port"));
-                        ui.add(egui::DragValue::new(&mut cfg.local.listen_port).range(1..=65535));
+                        named(
+                            ui.add(
+                                egui::DragValue::new(&mut cfg.local.listen_port).range(1..=65535),
+                            ),
+                            lang.text("Peer port"),
+                        );
                         ui.end_row();
                         ui.label(lang.text("Engine memory cap (MB)"));
-                        ui.add(
-                            egui::DragValue::new(&mut cfg.local.memory_cap_mb).range(64..=16384),
+                        named(
+                            ui.add(
+                                egui::DragValue::new(&mut cfg.local.memory_cap_mb)
+                                    .range(64..=16384),
+                            ),
+                            lang.text("Engine memory cap (MB)"),
                         );
                         ui.end_row();
                         ui.label(lang.text("Engine binary"));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut cfg.local.binary)
-                                .hint_text(lang.text("auto-detect"))
-                                .desired_width(280.0),
+                        named(
+                            ui.add(
+                                egui::TextEdit::singleline(&mut cfg.local.binary)
+                                    .hint_text(lang.text("auto-detect"))
+                                    .desired_width(280.0),
+                            ),
+                            lang.text("Engine binary"),
                         );
                         ui.end_row();
                     }
@@ -1346,17 +1392,23 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
                     ui.label(lang.text("Server URL"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut cfg.remote.url)
-                            .hint_text("https://nas:8080")
-                            .desired_width(280.0),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut cfg.remote.url)
+                                .hint_text("https://nas:8080")
+                                .desired_width(280.0),
+                        ),
+                        lang.text("Server URL"),
                     );
                     ui.end_row();
                     ui.label(lang.text("API token"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut cfg.remote.token)
-                            .password(true)
-                            .desired_width(280.0),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut cfg.remote.token)
+                                .password(true)
+                                .desired_width(280.0),
+                        ),
+                        lang.text("API token"),
                     );
                     ui.end_row();
                 });
@@ -1540,9 +1592,12 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
                 }
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             } else {
-                ui.add(
-                    egui::TextEdit::singleline(&mut review.filter)
-                        .hint_text(lang.text("Filter files")),
+                named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut review.filter)
+                            .hint_text(lang.text("Filter files")),
+                    ),
+                    lang.text("Filter files"),
                 );
                 let filter = review.filter.to_lowercase();
                 let visible = review
@@ -1576,7 +1631,12 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
                             ui.push_id(file.file_index, |ui| {
                                 ui.horizontal(|ui| {
                                     let mut wanted = file.priority > 0;
-                                    if ui.checkbox(&mut wanted, fmt::size(file.length)).changed() {
+                                    if named(
+                                        ui.checkbox(&mut wanted, fmt::size(file.length)),
+                                        &file.path,
+                                    )
+                                    .changed()
+                                    {
                                         file.priority = u8::from(wanted);
                                     }
                                     ui.add(egui::Label::new(&file.path).truncate())
@@ -1627,6 +1687,59 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
 #[cfg(test)]
 mod language_tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(
+        feature = "linux-accessibility",
+        target_os = "macos",
+        target_os = "windows"
+    ))]
+    fn setup_exposes_named_fields_and_keeps_passwords_private() {
+        use egui::accesskit::{Action, Role};
+        for language in crate::locale::Language::ALL {
+            for mode in [BackendMode::Local, BackendMode::Remote] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let mut config = crate::config::Config {
+                    language,
+                    mode,
+                    ..Default::default()
+                };
+                config.remote.token = "secret-value-fixture".into();
+                let mut render = || {
+                    ctx.run(egui::RawInput::default(), |ctx| {
+                        egui::CentralPanel::default()
+                            .show(ctx, |ui| connection_form(ui, &mut config, true));
+                    })
+                };
+                render();
+                let tree = render().platform_output.accesskit_update.unwrap();
+                assert!(!format!("{tree:?}").contains("secret-value-fixture"));
+                let expected = if mode == BackendMode::Remote {
+                    ["Server URL", "API token"]
+                } else {
+                    ["Download folder", "Engine binary"]
+                };
+                for field in expected {
+                    let node = tree
+                        .nodes
+                        .iter()
+                        .map(|(_, n)| n)
+                        .find(|n| n.label() == Some(language.text(field)))
+                        .unwrap();
+                    assert!(node.supports_action(Action::Focus));
+                    assert_eq!(
+                        node.role(),
+                        if field == "API token" {
+                            Role::PasswordInput
+                        } else {
+                            Role::TextInput
+                        }
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn connection_form_renders_at_large_scale_in_every_language() {

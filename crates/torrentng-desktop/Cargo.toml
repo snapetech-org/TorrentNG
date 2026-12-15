@@ -20,7 +20,8 @@ name = "torrentng-desktop"
 path = "src/main.rs"
 
 [features]
-# Linux machines with a working AT-SPI session can opt in.
+# The standard application exposes its UI to assistive technology.
+default = ["linux-accessibility"]
 linux-accessibility = ["eframe/accesskit"]
 
 [dependencies]
@@ -39,9 +40,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 
-# Screen-reader support through the native APIs on Windows/macOS. Not enabled on
-# Linux: AccessKit there needs an AT-SPI bus (zbus), panics a thread when none is
-# running, and costs extra threads and memory.
+# Keep the native bridge on for Windows and macOS even in minimal builds.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["accesskit"] }
 

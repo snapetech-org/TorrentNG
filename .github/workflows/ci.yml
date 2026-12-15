@@ -628,6 +628,16 @@ jobs:
       - name: Test desktop client (unit + local-engine end-to-end)
         run: cargo test --locked --manifest-path crates/torrentng-desktop/Cargo.toml -- --test-threads=1
 
+      - name: Verify native screen reader controls and keyboard navigation
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool at-spi2-core python3-pyatspi dbus-x11 libgl1-mesa-dri
+          cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
+          xvfb-run -a -s '-screen 0 1280x960x24' dbus-run-session -- \
+            /usr/bin/python3 scripts/desktop_atspi.py crates/torrentng-desktop/target/debug/torrentng-desktop
+
   webui:
     if: >-
       github.event_name == 'workflow_dispatch' &&
