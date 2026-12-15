@@ -1,3 +1,4 @@
+import { SupportReport } from './SupportReport'
 import { IncomingCheck } from './IncomingCheck'
 import { LocalizedErrorText, LocalizedText } from '../lib/LocalizedText'
 import { interfaceTextProps, translateInterface, useInterfaceLanguage } from '../lib/interfaceLocale'
@@ -55,6 +56,7 @@ export function EnginePanel() {
       {isLoading && <div role="status" aria-label={translateInterface("Loading backend diagnostics")} {...interfaceTextProps("Loading backend diagnostics")}><EngineSkeleton /></div>}
       {error && <Notice><LocalizedText source="Engine diagnostics unavailable" /></Notice>}
       {data?.backend?.type === 'torrentng' && <IncomingCheck backend={data.backend} />}
+      {data && <SupportReport data={data} />}
       {data && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
           <BackendSummary data={data} />

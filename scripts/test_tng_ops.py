@@ -46,6 +46,26 @@ class Operations(unittest.TestCase):
         for text in ('sensitive', 'secret', 'private'):
             self.assertNotIn(text, report)
 
+    def test_support_report_excludes_nested_errors_and_malformed_replies(self):
+        def reply(path):
+            if 'session-events' in path:
+                return [{'level': {'detail': 'private'}, 'message': ['secret']}]
+            if 'storage' in path:
+                return {'roots': [{'error': {'path': '/private'}}]}
+            if 'categories' in path:
+                return {'private': {'savePath': '/secret'}}
+            if path == ops.LIMITS:
+                raise OSError('/private/token')
+            raise ops.error.HTTPError(path, 403, 'secret', {}, None)
+        data = ops.doctor(reply)
+        self.assertEqual(data['library']['result'], 'http_403')
+        self.assertEqual(data['storage']['result'], 'unavailable')
+        self.assertEqual(data['speed_profile_enabled']['result'], 'unavailable')
+        self.assertEqual(data['events']['value'], {'other': 1})
+        self.assertEqual(data['qbit_categories']['value'], 1)
+        for text in ('private', 'secret', 'token', '/api/'):
+            self.assertNotIn(text, json.dumps(data))
+
     def test_commitment_rules_require_fresh_credit_and_all_applicable_checks(self):
         key = 'a' * 40
         row = {'info_hash': key, 'state': 'seeding', 'amount_left': 0, 'ratio': 100,

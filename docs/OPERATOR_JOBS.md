@@ -22,6 +22,14 @@ hashes. Review counts and timings before sharing. An unavailable endpoint
 produces a nonzero exit. This read-only check cannot certify write access
 from another application. Run [the practice transfer](PRACTICE.md) separately.
 
+For a browser report, open **Settings → Backend → Prepare support report**.
+Select the sections to share. The preview captures the build and supported
+controls. Incoming connection counts are optional. Only the values shown in
+the preview are copied. Close and reopen it for a fresh snapshot. When the
+clipboard is unavailable, select the text and copy it manually. This view
+uses the diagnostics already loaded in the browser. It excludes arbitrary
+server messages, tracker details, paths, port numbers and addresses.
+
 **Replay** counts retained events matching one kind over the requested
 period. It displays the oldest event and whether it hit the 1,000-event
 query cap. Counts can be incomplete. To check proposed category and

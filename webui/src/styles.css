@@ -1895,3 +1895,10 @@ summary:hover {
 .tng-job-followup button { border: 1px solid var(--border); background: var(--panel); border-radius: 5px; padding: 6px 9px; color: var(--text); cursor: pointer; }
 .tng-incoming { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 14px; margin-bottom: 14px; color: var(--text); font-size: 13px; line-height: 1.5; }
 .tng-incoming p { margin: 6px 0; color: var(--muted); }
+
+.tng-report fieldset { padding: 8px 12px; border: 1px solid var(--border); min-width: 0; }
+.tng-report label { display: block; padding-block: 5px; }
+.tng-report textarea {
+  display: block; width: 100%; box-sizing: border-box; margin-block: 10px; padding: 8px;
+  resize: vertical; color: inherit; background: var(--surface); border: 1px solid var(--border-strong);
+}
