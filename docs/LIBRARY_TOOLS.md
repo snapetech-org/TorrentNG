@@ -74,3 +74,40 @@ in TorrentNG. Recheck before starting. The tool makes no changes to any
 running client and sends no announces. Actual network savings depend on the
 recheck, shared pieces and changes to the data. Stop any competing writer
 before using recovered data in a live session.
+
+## Publish a verified copy to a media inbox
+
+On Linux, run the following on the same host and in the same filesystem
+namespace as a native TorrentNG daemon. Use its actual save path for
+`--source`. Keep all three directories separate. Only the inbox should
+be watched by the importer. Place staging on the inbox filesystem and make
+it private to this account. The payload can be on another device.
+
+```sh
+python3 scripts/tng_publish.py /export/show.torrent \
+  --token-file /private/tng.token --source /data/downloads \
+  --staging /media/staging --inbox /media/incoming --reserve-bytes 1073741824
+```
+
+The preview reads every file and returns the space requirement, whether it
+fits with the requested reserve and whether the files share a device with
+the inbox. Add `--apply` for an independent copy. Leave the originals
+in place for seeding. Consumers must have read access to the private
+published directory. Use the same service account when possible.
+
+The command checks the daemon's identity, save location, transfer state,
+file list and verified byte counts. It requires the whole original payload,
+including files omitted by a partial download, and refuses renamed layouts.
+It verifies the source and staged copy against the torrent, syncs files
+and directories, then checks the daemon again. Publication uses a Linux
+no-replace rename to an info-hash directory. The final JSON status
+`ready_for_import` is emitted only after syncing both parent directories.
+The path and directory name are sensitive.
+
+If the process dies before publication, inspect the private staging
+directory for leftovers. A failure just after rename may leave a complete
+inbox directory without a confirmation. Check that directory before
+retrying. An existing destination always blocks a retry. Keep an external
+record of completed imports if a downstream application moves the directory.
+This is a one-shot local publisher. TorrentNG's live download path is
+unchanged. Separate Sonarr and Radarr end-to-end checks are still needed.
