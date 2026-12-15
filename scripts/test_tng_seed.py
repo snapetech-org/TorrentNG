@@ -140,3 +140,46 @@ class SeedExisting(unittest.TestCase):
             wait_for(lambda: client(uri)['state'] == 'paused', 'failed verification kept paused', 8)
             self.assertGreater(client(uri)['amount_left'], 0)
             self.assertEqual(changed.read_bytes(), b'Z' * len(files[changed]))
+
+    def test_native_downloads_v2_and_hybrid_from_independent_seed(self):
+        import libtorrent as lt
+        import tng_library as library
+        from unittest.mock import patch
+        with patch.dict(os.environ, TNG_UTP_OUTGOING='tcp-only'), self.session.run(self.binary):
+            for kind in ('v2', 'hybrid'):
+                with self.subTest(kind=kind):
+                    folder = self.root / kind
+                    folder.mkdir()
+                    original = {'first': os.urandom(42000), 'second': os.urandom(3300)}
+                    for name, content in original.items():
+                        (folder / name).write_bytes(content)
+                    meta = self.root / (kind + '.torrent')
+                    plan = library.create(folder, meta, kind, 16, progress=False)
+                    remote = lt.session({
+                        'listen_interfaces': '127.0.0.1:0', 'enable_dht': False, 'enable_lsd': False,
+                        'enable_upnp': False, 'enable_natpmp': False, 'enable_ip_notifier': False,
+                        'enable_outgoing_tcp': False, 'enable_incoming_utp': False,
+                        'enable_outgoing_utp': False, 'in_enc_policy': int(lt.enc_policy.disabled),
+                    })
+                    try:
+                        params = lt.add_torrent_params()
+                        params.ti = lt.torrent_info(lt.bdecode(meta.read_bytes()))
+                        params.save_path = str(self.root)
+                        handle = remote.add_torrent(params)
+                        handle.unset_flags(lt.torrent_flags.auto_managed)
+                        handle.resume()
+                        wait_for(lambda: remote.listen_port() and handle.status().is_seeding,
+                                 'independent seed', 12)
+                        uri = '/api/v1/torrents/' + self.session.add(meta.read_bytes())
+                        call = self.session.call
+                        call(uri + '/start', 'POST')
+                        wait_for(lambda: call(uri)['state'] == 'downloading', 'download start', 8)
+                        call(uri + '/peers', 'POST', {'peers': [f'127.0.0.1:{remote.listen_port()}']})
+                        wait_for(lambda: call(uri)['amount_left'] == 0, 'native verification')
+                        target = self.session.data
+                        if plan['torrentng_save_path'] == 'source parent':
+                            target /= kind
+                        for name, content in original.items():
+                            self.assertEqual((target / name).read_bytes(), content)
+                    finally:
+                        remote.pause()
