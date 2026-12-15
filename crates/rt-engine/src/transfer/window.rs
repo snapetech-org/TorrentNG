@@ -117,6 +117,8 @@ pub struct WindowController {
     sample_start: Option<Nanos>,
     sample_bytes: u64,
     remote_reqq: Option<usize>,
+    ordinary_max: usize,
+    delivery_samples: u8,
 }
 
 impl WindowController {
@@ -128,7 +130,17 @@ impl WindowController {
             sample_start: None,
             sample_bytes: 0,
             remote_reqq: None,
+            ordinary_max: cfg.max.max(1),
+            delivery_samples: 0,
         }
+    }
+
+    /// Allow a larger window only after two delivery intervals, an explicit
+    /// remote queue advertisement, a measured response delay and a healthy
+    /// device queue. No request capacity is allocated by this setting.
+    pub(crate) fn with_proven_max(mut self, maximum: usize) -> Self {
+        self.cfg.max = maximum.max(self.ordinary_max);
+        self
     }
 
     pub fn set_remote_reqq(&mut self, reqq: Option<usize>) {
@@ -143,6 +155,7 @@ impl WindowController {
         self.sample_bytes = self.sample_bytes.saturating_add(bytes);
         let elapsed = now.saturating_sub(start);
         if elapsed >= self.cfg.sample_nanos {
+            self.delivery_samples = self.delivery_samples.saturating_add(1);
             let sample = self.sample_bytes as f64 * 1e9 / elapsed as f64;
             self.rate_bytes_per_sec = Some(match self.rate_bytes_per_sec {
                 Some(rate) => rate * 0.7 + sample * 0.3,
@@ -176,8 +189,19 @@ impl WindowController {
 
     /// The window to maintain now: how many requests may be outstanding.
     pub fn window(&self, inputs: &WindowInputs) -> usize {
+        let cap = if self.delivery_samples >= 2
+            && self
+                .remote_reqq
+                .is_some_and(|advertised| advertised > self.ordinary_max)
+            && inputs.device_backlog.is_finite()
+            && inputs.device_backlog <= self.cfg.backlog_high
+        {
+            self.cfg.max
+        } else {
+            self.ordinary_max
+        };
         let base = match self.bdp_blocks() {
-            Some(bdp) => bdp.clamp(self.cfg.min, self.cfg.max),
+            Some(bdp) => bdp.clamp(self.cfg.min, cap),
             None => self.cfg.initial,
         };
         // A growing device backlog only ever shrinks admission.
@@ -377,5 +401,43 @@ mod tests {
             1,
             "unknown backlog shrinks admission conservatively"
         );
+    }
+}
+
+#[cfg(test)]
+mod extended_window_tests {
+    use super::*;
+    #[test]
+    fn wide_windows_require_proven_delivery_capacity_and_remote_consent() {
+        for ordinary in [32, 128] {
+            let mut w = WindowController::new(WindowConfig {
+                max: ordinary,
+                ..Default::default()
+            })
+            .with_proven_max(512);
+            let mut inputs = WindowInputs::unconstrained(2048);
+            w.set_remote_reqq(Some(700));
+            w.on_response_delay(50_000_000);
+            w.on_delivery(1, 0);
+            w.on_delivery(12_500_000, 100_000_000);
+            assert_eq!(w.window(&inputs), ordinary);
+            w.on_delivery(12_500_000, 200_000_000);
+            assert_eq!(w.window(&inputs), 512);
+            w.set_remote_reqq(Some(200));
+            assert_eq!(w.window(&inputs), 200);
+            inputs.credit_blocks = 7;
+            assert_eq!(w.window(&inputs), 7);
+            inputs.credit_blocks = usize::MAX;
+            inputs.buffer_blocks = 2;
+            assert_eq!(w.window(&inputs), 2);
+            inputs.buffer_blocks = usize::MAX;
+            inputs.device_backlog = 0.75;
+            assert!(w.window(&inputs) <= ordinary / 2);
+            inputs.device_backlog = f64::NAN;
+            assert_eq!(w.window(&inputs), 1);
+            inputs.device_backlog = 0.0;
+            w.set_remote_reqq(None);
+            assert_eq!(w.window(&inputs), ordinary);
+        }
     }
 }

@@ -671,7 +671,7 @@ impl TorrentTask {
                     self.transfer_ledger.set_remote_reqq(
                         handle.transfer_conn,
                         reqq.unwrap_or(PEER_REQUEST_PIPELINE_ADAPTIVE_MAX)
-                            .min(PEER_REQUEST_PIPELINE_ADAPTIVE_MAX),
+                            .min(PEER_PROVEN_PIPELINE_MAX),
                     );
                 }
                 self.refill_peer_requests(peer).await;

@@ -18,10 +18,10 @@ use crate::transfer::rate::{Grant, RatePeerId, RateTree, CHANGE_ONLY_WAKE};
 use crate::transfer::shared_upload::SharedUploadService;
 use crate::transfer::upload_scheduler::UploadReadLimits;
 
-/// Matches the v1 adaptive per-peer request-window ceiling.
+/// Base per-peer share of the aggregate request budget.
 const SOURCE_REQUESTS_PER_PEER_SLOT: usize = 128;
 /// Keep one maximum-size peer window available even with a one-peer config.
-const MIN_GLOBAL_SOURCE_REQUESTS: usize = 128;
+const MIN_GLOBAL_SOURCE_REQUESTS: usize = 512;
 /// Provides 512 MiB worth of slots at the standard 16 KiB block size; the
 /// PeerBuffer governor separately enforces byte admission for actual lengths.
 const MAX_GLOBAL_SOURCE_REQUESTS: usize = 32_768;

@@ -949,8 +949,11 @@ const MAX_IN_MEMORY_PIECE_ASSEMBLIES: usize = 64;
 const MAX_IN_MEMORY_PIECE_ASSEMBLY_BYTES_PER_TORRENT: usize = 64 * 1024 * 1024;
 const PEER_REQUEST_PIPELINE_NORMAL: usize = 32;
 const PEER_REQUEST_PIPELINE_CONSTRAINED: usize = 8;
-/// Upper bound of the adaptive per-peer window (2 MiB of 16 KiB blocks).
+/// Ordinary ceiling without a proven fast link and explicit remote headroom.
 const PEER_REQUEST_PIPELINE_ADAPTIVE_MAX: usize = 128;
+/// At most 8 MiB on a high bandwidth-delay path. Existing piece, resource,
+/// rate, connection and torrent admission all apply before issuing requests.
+const PEER_PROVEN_PIPELINE_MAX: usize = 512;
 /// Requests in flight across the whole torrent beyond which no peer's window
 /// grows past the normal size (32 MiB of blocks).
 const TORRENT_REQUESTS_ADAPTIVE_CAP: usize = 2_048;
@@ -1213,7 +1216,7 @@ fn adaptive_request_pipeline(
     other_peers_outstanding: usize,
 ) -> usize {
     if memory_pipeline < PEER_REQUEST_PIPELINE_NORMAL
-        || peer_rate_bytes_per_sec.is_nan()
+        || !peer_rate_bytes_per_sec.is_finite()
         || peer_rate_bytes_per_sec <= 0.0
     {
         return memory_pipeline;
@@ -1222,10 +1225,7 @@ fn adaptive_request_pipeline(
         .ceil() as usize;
     let headroom = TORRENT_REQUESTS_ADAPTIVE_CAP.saturating_sub(other_peers_outstanding);
     wanted
-        .clamp(
-            PEER_REQUEST_PIPELINE_NORMAL,
-            PEER_REQUEST_PIPELINE_ADAPTIVE_MAX,
-        )
+        .clamp(PEER_REQUEST_PIPELINE_NORMAL, PEER_PROVEN_PIPELINE_MAX)
         .min(headroom.max(PEER_REQUEST_PIPELINE_NORMAL))
 }
 
@@ -17080,8 +17080,8 @@ mod tests {
         // Unknown or slow peers keep the fixed floor.
         assert_eq!(adaptive_request_pipeline(32, 0.0, 0), 32);
         assert_eq!(adaptive_request_pipeline(32, 100_000.0, 0), 32);
-        // 20 MiB/s x 0.25 s is 320 blocks: capped at the adaptive maximum.
-        assert_eq!(adaptive_request_pipeline(32, 20.0 * 1_048_576.0, 0), 128);
+        // 20 MiB/s x 0.25 s is 320 blocks before the response-time clamp.
+        assert_eq!(adaptive_request_pipeline(32, 20.0 * 1_048_576.0, 0), 320);
         // 4 MiB/s x 0.25 s = 64 blocks.
         assert_eq!(adaptive_request_pipeline(32, 4.0 * 1_048_576.0, 0), 64);
         // Memory pressure always wins, however fast the peer is.
@@ -17091,6 +17091,8 @@ mod tests {
         assert_eq!(adaptive_request_pipeline(32, 1e9, 5_000), 32);
         // NaN never inflates the window.
         assert_eq!(adaptive_request_pipeline(32, f64::NAN, 0), 32);
+        assert_eq!(adaptive_request_pipeline(32, f64::INFINITY, 0), 32);
+        assert_eq!(adaptive_request_pipeline(32, 1e9, 0), 512);
     }
 
     #[test]

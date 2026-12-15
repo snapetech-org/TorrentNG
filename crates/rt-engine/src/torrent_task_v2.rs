@@ -103,6 +103,9 @@ const V2_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const V2_WEBSEED_IDLE_RETRY: Duration = Duration::from_secs(60);
 const V2_WEBSEED_ADMISSION_RETRY: Duration = Duration::from_secs(1);
 const V2_REQUEST_WINDOW: usize = 32;
+// Active piece, transfer-job and command bounds stay independent. Larger
+// windows refill existing assemblies without retaining more active pieces.
+const V2_PROVEN_REQUEST_WINDOW: usize = 512;
 const V2_INITIAL_REQUEST_WINDOW: usize = 8;
 const V2_MIN_REQUEST_WINDOW: usize = 4;
 const V2_TRANSFER_COMMAND_CAPACITY: usize = V2_REQUEST_WINDOW * 2;
@@ -551,7 +554,8 @@ impl V2PeerState {
                 min: V2_MIN_REQUEST_WINDOW,
                 max: V2_REQUEST_WINDOW,
                 ..WindowConfig::default()
-            }),
+            })
+            .with_proven_max(V2_PROVEN_REQUEST_WINDOW),
             download_rate_retry_at: None,
             assembly_buffers: 0,
             assembly_bytes: 0,
@@ -560,7 +564,8 @@ impl V2PeerState {
 
     fn update_remote_reqq(&mut self, reqq: Option<usize>) -> usize {
         self.request_window.set_remote_reqq(reqq);
-        reqq.unwrap_or(V2_REQUEST_WINDOW).min(V2_REQUEST_WINDOW)
+        reqq.unwrap_or(V2_REQUEST_WINDOW)
+            .min(V2_PROVEN_REQUEST_WINDOW)
     }
 
     fn record_transfer(&mut self, upload: bool, bytes: u64) {
@@ -7157,6 +7162,21 @@ async fn fill_v2_requests(
         ),
         rt_peer_wire::message::MAX_BLOCK_SIZE,
     );
+    // Stop counting as soon as we can fill the measured window. A fast
+    // peer's upper limit must not turn an ordinary refill into a full scan.
+    let ceiling_inputs = WindowInputs {
+        useful_missing: usize::MAX,
+        outstanding: pipeline_inflight,
+        credit_blocks: global_credit_blocks,
+        buffer_blocks,
+        device_backlog,
+    };
+    let useful_bound = state
+        .lock()
+        .map(|peer| peer.request_window.window(&ceiling_inputs))
+        .unwrap_or(0)
+        .saturating_sub(pipeline_inflight)
+        .max(1);
     let useful_missing = useful_v2_missing_blocks(
         context,
         &local_have,
@@ -7167,7 +7187,7 @@ async fn fill_v2_requests(
         outstanding,
         ready_completions,
         next_piece_cursor,
-        V2_REQUEST_WINDOW,
+        useful_bound,
     );
     let request_window = state
         .lock()

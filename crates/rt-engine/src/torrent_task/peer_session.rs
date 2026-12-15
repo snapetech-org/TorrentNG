@@ -419,7 +419,8 @@ impl TorrentTask {
                     min: 4,
                     max: PEER_REQUEST_PIPELINE_ADAPTIVE_MAX,
                     ..WindowConfig::default()
-                }),
+                })
+                .with_proven_max(PEER_PROVEN_PIPELINE_MAX),
                 _peer_permit: peer_permit,
                 _bitmap_memory_lease: bitmap_memory_lease,
                 pending_have,
