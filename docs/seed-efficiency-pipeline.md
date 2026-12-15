@@ -550,7 +550,7 @@ Use `--drain LABEL`, `--retained LABEL` and `--prefetch LABEL` in
 `native_seed_sweep.py`. Use `--drain-stats` in a separate run with
 instrumented TorrentNG builds. This records connection totals, without
 per-request log traffic. The report rejects those diagnostic rows.
-Cases 9–12 extend the validation corpus without changing the default set.
+Cases 9–13 extend the validation corpus without changing the default set.
 
 | Case | Receiver workload | Starting state |
 | --- | --- | --- |
@@ -558,11 +558,13 @@ Cases 9–12 extend the validation corpus without changing the default set.
 | 10 | One shuffled 512 MiB transfer | Use the natural cache state after recheck. Check process backing reads. |
 | 11 | One shuffled 96 MiB transfer | Sync and advise eviction only on the private client copy. Inspect `pages_before` before calling it cold. |
 | 12 | One shuffled 512 MiB transfer | Read the private copy and require full page residency before starting. |
+| 13 | One shuffled 96 MiB transfer | Same residency check as case 12, matching the size of cases 6 and 11. |
 
 Use a disk-backed output directory and `--os-counters` for the storage
-cases. `mincore` checks the starting state in cases 11 and 12. Page
+cases. `mincore` checks the starting state in cases 11–13. Page
 residency can change during the transfer. Cache state below the guest
-is outside the measurement.
+is outside the measurement. For a filesystem comparison, run the same
+warm case and seed with a tmpfs output directory as a separate series.
 
 The separate stall probe fills a TCP send queue, keeps its receiver
 paused through the other receiver's download and verifies both files
