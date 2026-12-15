@@ -75,6 +75,8 @@ fn test_oauth2_response() {
     let response_str = "{\
             \"access_token\":\"foobar\",\
             \"token_type\":\"bearer\",\
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             \"id_token\":\"eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJodHRwczovL3NlcnZlci5leGFtcGxlLmNvbSIsImF\
             1ZCI6WyJzNkJoZFJrcXQzIl0sImV4cCI6MTMxMTI4MTk3MCwiaWF0IjoxMzExMjgwOTcwLCJzdWIiOiIyNDQwMD\
             MyMCIsInRmYV9tZXRob2QiOiJ1MmYifQ.aW52YWxpZF9zaWduYXR1cmU\"\

@@ -134,7 +134,8 @@ def v2_root(path):
 
 def check_v1(ti, paths):
     # Keep piece boundaries across files, including virtual padding in hybrids.
-    digest, count, index = hashlib.sha1(), 0, 0
+    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+    digest, count, index = hashlib.sha1(usedforsecurity=False), 0, 0
     size = ti.piece_length()
     for path, length, _ in paths:
         remaining = length
@@ -151,7 +152,8 @@ def check_v1(ti, paths):
                 if count == size:
                     if digest.digest() != ti.hash_for_piece(index):
                         return False
-                    digest, count, index = hashlib.sha1(), 0, index + 1
+                    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+                    digest, count, index = hashlib.sha1(usedforsecurity=False), 0, index + 1
         finally:
             if f:
                 f.close()
@@ -260,7 +262,8 @@ def verified_subset(ti, candidates):
             if not owners.issubset(candidates):
                 good -= owners
                 continue
-            sha = hashlib.sha1()
+            # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+            sha = hashlib.sha1(usedforsecurity=False)
             for part in parts:
                 source = candidates[part.file_index].open('rb') if part.file_index in owners else None
                 try:

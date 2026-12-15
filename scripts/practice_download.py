@@ -164,9 +164,11 @@ def practice(daemon, root, tracker, magnet, delay, restart_partial=False):
     b = secrets.token_bytes(piece)
     info = {'name': 'Practice', 'piece length': piece, 'private': 1,
             'files': [{'length': len(a), 'path': ['a.bin']}, {'length': len(b), 'path': ['b.bin']}],
-            'pieces': b''.join(hashlib.sha1(x).digest() for x in [a[:piece], a[piece:], b])}
+            # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+            'pieces': b''.join(hashlib.sha1(x, usedforsecurity=False).digest() for x in [a[:piece], a[piece:], b])}
     torrent = encode({'announce': url, 'info': info})
-    key = hashlib.sha1(encode(info)).hexdigest()
+    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+    key = hashlib.sha1(encode(info), usedforsecurity=False).hexdigest()
     uri = '/api/v1/torrents/' + key
     source = seed.data / 'Practice'
     source.mkdir()

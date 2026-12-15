@@ -326,6 +326,8 @@ fn test_jwt_verified_claims() {
     assert_unsupported(
         verifier.verified_claims(
             serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJBMjU2R0NNIiwiY3R5IjoiSldUIn0.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Im\
                      h0dHBzOi8vZXhhbXBsZS5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ.YmFkX2hhc2g"
                     .to_string(),
@@ -339,6 +341,8 @@ fn test_jwt_verified_claims() {
     assert_unsupported(
         verifier.verified_claims(
             serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJBMjU2R0NNIn0.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbX\
                      BsZS5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ.YmFkX2hhc2g"
                     .to_string(),
@@ -351,6 +355,8 @@ fn test_jwt_verified_claims() {
     // Wrong issuer.
     match verifier.verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vYXR0YWNrZXIuY\
                  29tIiwicGF5bG9hZCI6ImhlbGxvIHdvcmxkIn0.YmFkX2hhc2g"
                 .to_string(),
@@ -364,6 +370,8 @@ fn test_jwt_verified_claims() {
     // Missing issuer.
     match verifier.verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sInBheWxvYWQiOiJoZWxsbyB3b3JsZCJ9.\
                  YmFkX2hhc2g"
                 .to_string(),
@@ -380,6 +388,8 @@ fn test_jwt_verified_claims() {
             .require_issuer_match(false)
             .verified_claims(
             serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sInBheWxvYWQiOiJoZWxsbyB3b3JsZCJ9.\
                  nv09al63NNDfb8cF3IozegXKbPaUC08zknRPKmQ5qKgXv80hjVxknkpRz7BxocB3JYTBjhYd0gyN9wAuJj\
                  byZ1QaUC14HOB83awAGbehy5yFLkLadTfPT7-siBCvE2V7AF73a_21YvwdkKmJ-RaKWHzFnG8CDmioma3X\
@@ -393,6 +403,8 @@ fn test_jwt_verified_claims() {
     // Wrong audience.
     match verifier.verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsib3RoZXJfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                  S5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ.YmFkX2hhc2g"
                 .to_string(),
@@ -406,6 +418,8 @@ fn test_jwt_verified_claims() {
     // Missing audience.
     match verifier.verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJodHRwczovL2V4YW1wbGUuY29tIiwicGF5bG9hZCI6ImhlbGxvI\
                  HdvcmxkIn0.YmFkX2hhc2g"
                 .to_string(),
@@ -422,6 +436,8 @@ fn test_jwt_verified_claims() {
         .require_audience_match(false)
         .verified_claims(
             serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJodHRwczovL2V4YW1wbGUuY29tIiwicGF5bG9hZCI6Imhlb\
                      GxvIHdvcmxkIn0.lP-Z_zGPNoKIbLQsnrZc2LAc5qJrKyb7t07ZtJUKVhcwHiCUou4bBhq5RHlElCh\
                      0ElRRP6I25lp6UszkRvIC46UV3GVze0x73kVkHSvCVI7MO75LbL9BRqrm5b4CN2zCiFBY8-EwTXnJd\
@@ -437,6 +453,8 @@ fn test_jwt_verified_claims() {
     // Multiple audiences, where one is a match (default = reject)
     match verifier.verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsiYXVkMSIsIm15X2NsaWVudCIsImF1ZDIiXSwiaXNzIjoia\
                  HR0cHM6Ly9leGFtcGxlLmNvbSIsInBheWxvYWQiOiJoZWxsbyB3b3JsZCJ9.N9ibisEe0kKLe1GDWM\
                  ON3PmYqbL73dag-loM8pjKJNinF9SB7n4JuSu4FrNkeW4F1Cz8MIbLuWfKvDa_4v_3FstMA3GODZWH\
@@ -458,6 +476,8 @@ fn test_jwt_verified_claims() {
         .set_other_audience_verifier_fn(|aud| **aud == "aud1" || **aud == "aud2")
         .verified_claims(
             serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsiYXVkMSIsIm15X2NsaWVudCIsImF1ZDIiXSwiaXNzIjoia\
                  HR0cHM6Ly9leGFtcGxlLmNvbSIsInBheWxvYWQiOiJoZWxsbyB3b3JsZCJ9.N9ibisEe0kKLe1GDWM\
                  ON3PmYqbL73dag-loM8pjKJNinF9SB7n4JuSu4FrNkeW4F1Cz8MIbLuWfKvDa_4v_3FstMA3GODZWH\
@@ -474,6 +494,8 @@ fn test_jwt_verified_claims() {
     // Multiple audiences, where none is a match
     match verifier.verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsiYXVkMSIsImF1ZDIiXSwiaXNzIjoiaHR0cHM6Ly9leGFtcGxlL\
                  mNvbSIsInBheWxvYWQiOiJoZWxsbyB3b3JsZCJ9.YmFkX2hhc2g"
                 .to_string(),
@@ -490,6 +512,8 @@ fn test_jwt_verified_claims() {
         .require_signature_check(false)
         .verified_claims(
             serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                      S5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ.YmFkX2hhc2g"
                     .to_string(),
@@ -501,6 +525,8 @@ fn test_jwt_verified_claims() {
     // "none" algorithm (unsigned JWT).
     match verifier.verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJub25lIn0.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                  S5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ."
                 .to_string(),
@@ -515,6 +541,8 @@ fn test_jwt_verified_claims() {
 
     let valid_rs256_jwt =
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                  S5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ.UZ7vmAsDmOBzeB6e2_0POUfyhMRZKM6WSKz3\
                  jB2QdmO-eZ9605EzhkJufJQ8515ryWnHv-gUHtZHQi3zilrzhBwvE2cVP83Gv2XIL1EKaMMmfISeEB\
@@ -537,6 +565,8 @@ fn test_jwt_verified_claims() {
     .set_client_secret(ClientSecret::new("my_secret".to_string()));
     let valid_hs256_jwt =
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                  S5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ.dTXvSWen74_rC4oiWw0ziLZNe4KZk8Jw2VZe\
                  N6vLCDo"
@@ -569,6 +599,8 @@ fn test_jwt_verified_claims() {
     // none algs + none -> disallowed
     match verifier.clone().allow_any_alg().verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJub25lIn0.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                  S5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ."
                 .to_string(),
@@ -606,6 +638,8 @@ fn test_jwt_verified_claims() {
         .set_allowed_algs(vec![CoreJwsSigningAlgorithm::HmacSha256])
         .verified_claims(
             serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                      S5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ.dTXvSWen74_rC4oiWw0ziLZNe4KZk8Jw2VZe\
                      N6vLCEo"
@@ -707,6 +741,8 @@ fn test_jwt_verified_claims() {
     // Wrong key ID
     match verifier.verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJSUzI1NiIsImtpZCI6Indyb25nX2tleSJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6I\
                  mh0dHBzOi8vZXhhbXBsZS5jb20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ.lVLomyIyO8WmyS1VZWPu\
                  cGhRTUyK9RCw90fJC5CfDWUCgt1CBn-aP_ieWWBGfjb4ccR4dl57OYxdLl0Day8QN5pTCBud9QKpQ0rKQX\
@@ -777,6 +813,8 @@ fn test_jwt_verified_claims() {
     // RS256 + invalid signature
     match verifier.verified_claims(
         serde_json::from_value::<TestClaimsJsonWebToken>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZS5jb\
                  20iLCJwYXlsb2FkIjoiaGVsbG8gd29ybGQifQ.YmFkX2hhc2g"
                 .to_string(),
@@ -837,6 +875,8 @@ fn test_id_token_verified_claims() {
 
         let test_jwt_without_nonce =
             serde_json::from_value::<CoreIdTokenJwt>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                      S5jb20iLCJzdWIiOiJzdWJqZWN0IiwiZXhwIjoxNTQ0OTMyMTQ5LCJpYXQiOjE1NDQ5Mjg1NDl9.nN\
                      aTxNwclnTHd1Q9POkddm5wB1w3wJ-gwQWHomhimttk3SWQTLhxI0SSjWrHahGxlfkjufJlSyt-t_VO\
@@ -851,6 +891,8 @@ fn test_id_token_verified_claims() {
         // Invalid JWT claims
         match public_client_verifier.verified_claims(
                 &serde_json::from_value::<CoreIdTokenJwt>(serde_json::Value::String(
+                    // Static JWT fixture in a unit test.
+                    // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                     "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vYXR0YWNrZ\
                      XIuY29tIiwic3ViIjoic3ViamVjdCIsImV4cCI6MTU0NDkzMjE0OSwiaWF0IjoxNTQ0OTI4NTQ5LCJ\
                      ub25jZSI6InRoZV9ub25jZSIsImFjciI6InRoZV9hY3IifQ.Pkicxk0dTU5BkSxgqTON6lE7A7ir3l\
@@ -917,6 +959,8 @@ fn test_id_token_verified_claims() {
 
         let test_jwt_with_nonce =
             serde_json::from_value::<CoreIdTokenJwt>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                      S5jb20iLCJzdWIiOiJzdWJqZWN0IiwiZXhwIjoxNTQ0OTMyMTQ5LCJpYXQiOjE1NDQ5Mjg1NDksIm5\
                      vbmNlIjoidGhlX25vbmNlIiwiYWNyIjoidGhlX2FjciIsImF1dGhfdGltZSI6MTU0NDkyODU0OH0.W\
@@ -954,6 +998,8 @@ fn test_id_token_verified_claims() {
 
         let test_jwt_without_auth_time =
             serde_json::from_value::<CoreIdTokenJwt>(serde_json::Value::String(
+                // Static JWT fixture in a unit test.
+                // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                 "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                      S5jb20iLCJzdWIiOiJzdWJqZWN0IiwiZXhwIjoxNTQ0OTMyMTQ5LCJpYXQiOjE1NDQ5Mjg1NDksIm5\
                      vbmNlIjoidGhlX25vbmNlIiwiYWNyIjoidGhlX2FjciJ9.c_lU1VRasTg0mB4lwdOzbzvFS_XShMLN\
@@ -1039,6 +1085,8 @@ fn test_id_token_verified_claims() {
 
         // HS256 w/ default algs
         let test_jwt_hs256 = serde_json::from_value::<CoreIdTokenJwt>(serde_json::Value::String(
+            // Static JWT fixture in a unit test.
+            // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
             "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhbXBsZ\
                      S5jb20iLCJzdWIiOiJzdWJqZWN0IiwiZXhwIjoxNTQ0OTMyMTQ5LCJpYXQiOjE1NDQ5Mjg1NDksIm5\
                      vbmNlIjoidGhlX25vbmNlIn0.xUnSwSbcHsHWyJxwKGg69BIo_CktcyN5BVulGDb_QzE"
@@ -1147,6 +1195,8 @@ fn test_new_id_token() {
 
     let serialized_jwt: serde_json::Value = serde_json::to_value(&id_token).unwrap();
     let expected_serialized_jwt =
+        // Static JWT fixture in a unit test.
+        // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
         "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJodHRwczovL2V4YW1wbGUuY29tIiwiYXVkIjpbIm15X2NsaWVudCJdL\
              CJleHAiOjE1NDQ5MzIxNDksImlhdCI6MTU0NDkyODU0OSwiYXV0aF90aW1lIjoxNTQ0OTI4NTQ4LCJub25jZSI\
              6InRoZV9ub25jZSIsImFjciI6InRoZV9hY3IiLCJhdF9oYXNoIjoiWjNJQUNVR00tbXhIV3lZUXZpSzhFUSIsI\
@@ -1224,6 +1274,8 @@ fn test_user_info_verified_claims() {
     }
 
     let jwt_claims = serde_json::from_value::<CoreUserInfoJsonWebToken>(serde_json::Value::String(
+        // Static JWT fixture in a unit test.
+        // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
         "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhb\
                  XBsZS5jb20iLCJzdWIiOiJ0aGVfc3ViamVjdCIsIm5hbWUiOiJKYW5lIERvZSJ9.aX7VpexLAd\
                  43HtC1cFTot3jmqsr105rB50mzTcS1TXzWcxLbqYf1K7Kf-S1oP-ZCL_dnL9-nu3iDK_vRa6xT\
@@ -1243,6 +1295,8 @@ fn test_user_info_verified_claims() {
 
     // JWT response with invalid signature
     match serde_json::from_value::<CoreUserInfoJsonWebToken>(serde_json::Value::String(
+        // Static JWT fixture in a unit test.
+        // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
         "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOlsibXlfY2xpZW50Il0sImlzcyI6Imh0dHBzOi8vZXhhb\
              XBsZS5jb20iLCJzdWIiOiJ0aGVfc3ViamVjdCIsIm5hbWUiOiJKYW5lIERvZSJ9.bX7VpexLAd\
              43HtC1cFTot3jmqsr105rB50mzTcS1TXzWcxLbqYf1K7Kf-S1oP-ZCL_dnL9-nu3iDK_vRa6xT\
@@ -1357,6 +1411,8 @@ fn test_new_user_info_claims() {
     )
     .unwrap();
     assert_eq!(
+        // Static JWT fixture in a unit test.
+        // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
         "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ0aGVfc3ViamVjdCIsIm5hbWUiOiJKb2huIERvZSIsInVwZGF0ZWRfY\
              XQiOjE1NDQ5Mjg1NDh9.nJ7Buckt_p_ACXkyVRCQLqyaW8KhDsk5H9Nu7PdNf4daEcEWm-lGjoSTAfAbDPgHAZ\
              78knomgLgDxiGWrj1qdFTIEFep32I3q18VBP_DcMdyuQafipK6T98RgZFWP8YnxlxLPHeJQlRsdMpemHK4vxas\

@@ -273,6 +273,8 @@ mod tests {
                     CoreJweContentEncryptionAlgorithm,
                     CoreJwsSigningAlgorithm,
                 >::from_str(
+                    // Static JWT fixture in a unit test.
+                    // nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
                     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwcz\
                     ovL3JwLmNlcnRpZmljYXRpb24ub3BlbmlkLm5ldDo4MDgwLyIsImV4c\
                     CI6MTUxNjIzOTAyMiwiaWF0IjoxNTE2MjM5MDIyLCJzdWIiOiJhc2Rm\
