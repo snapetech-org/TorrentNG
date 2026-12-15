@@ -3,6 +3,7 @@ import copy
 import os
 import base64
 import json
+import importlib.util
 import secrets
 import subprocess
 import tempfile
@@ -11,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from practice_download import Session, encode
+from practice_download import Session, encode, wait_for
 
 
 @unittest.skipUnless(os.environ.get('TORRENTNGD_BIN'), 'point TORRENTNGD_BIN to a built daemon')
@@ -27,6 +28,39 @@ class NativeControls(unittest.TestCase):
         with self.assertRaises(HTTPError) as caught:
             api.call(*args)
         self.assertEqual(caught.exception.code, code)
+
+    @unittest.skipUnless(importlib.util.find_spec('libtorrent'), 'requires optional libtorrent bindings')
+    def test_v2_file_progress_recheck_corruption_and_restart(self):
+        from tng_library import create
+
+        target = self.root / 'sample.torrent'
+        first = self.admin.data / 'cover'
+        second = self.admin.data / 'track'
+        first.write_bytes(b'a' * 11000)
+        second.write_bytes(b'b' * 39999)
+        create(self.admin.data, target, 'v2', 16, ['http://127.0.0.1:1/announce'], True, False)
+        api = self.admin.call
+
+        def totals():
+            return {f['path']: f['verified_bytes'] for f in api(uri + '/files')}
+
+        with self.admin.run(self.binary):
+            key = self.admin.add(target.read_bytes())
+            uri = '/api/v1/torrents/' + key
+            api(uri + '/recheck', 'POST')
+            wait_for(lambda: api(uri)['amount_left'] == 0, 'pure v2 initial recheck', 8)
+            self.assertEqual(totals(), {'cover': 11000, 'track': 39999})
+        with self.admin.run(self.binary):
+            self.assertEqual(totals(), {'cover': 11000, 'track': 39999})
+            # Keep a valid copy under the old name. The recheck must follow
+            # the stored path and reject the same-size impostor there.
+            (self.admin.data / 'new').write_bytes(b'x' * 39999)
+            api(uri + '/files', 'PATCH', {'files': [{'index': 1, 'path': 'new'}]})
+            api(uri + '/recheck', 'POST')
+            wait_for(lambda: api(uri)['amount_left'] == 39999, 'pure v2 renamed file recheck', 8)
+            self.assertEqual(totals(), {'cover': 11000, 'new': 0})
+        with self.admin.run(self.binary):
+            self.assertEqual(totals(), {'cover': 11000, 'new': 0})
 
     def test_sequential_and_share_limits_survive_restart(self):
         raw = encode({'info': {'length': 16384, 'name': 'order.bin', 'piece length': 16384,

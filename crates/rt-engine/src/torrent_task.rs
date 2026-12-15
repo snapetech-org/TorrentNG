@@ -656,6 +656,8 @@ impl PieceAvailability for PieceBitmap {
     }
 }
 
+pub use crate::torrent_task_v2::VerifiedV2Pieces;
+
 /// Messages from the engine to a running torrent task.
 #[derive(Debug)]
 pub enum TorrentCmd {
@@ -750,6 +752,11 @@ pub enum TorrentCmd {
     },
     GetWebseeds {
         reply: oneshot::Sender<Vec<EngineWebseedSnapshot>>,
+    },
+    /// Borrow the pure-v2 actor's immutable piece map. The bounded metadata
+    /// worker expands the bits outside the actor and never authorizes reads.
+    GetVerifiedV2 {
+        reply: oneshot::Sender<Option<VerifiedV2Pieces>>,
     },
     GetRuntimeStats {
         reply: oneshot::Sender<TorrentRuntimeStats>,
@@ -861,6 +868,9 @@ fn reject_torrent_command_during_shutdown(command: TorrentCmd) {
         }
         TorrentCmd::GetWebseeds { reply } => {
             let _ = reply.send(Vec::new());
+        }
+        TorrentCmd::GetVerifiedV2 { reply } => {
+            let _ = reply.send(None);
         }
         TorrentCmd::GetRuntimeStats { reply } => {
             let _ = reply.send(Default::default());
@@ -3940,6 +3950,9 @@ impl TorrentTask {
                         TorrentCmd::GetWebseeds { reply } => {
                             let _ = reply.send(self.webseed_snapshots());
                         }
+                        TorrentCmd::GetVerifiedV2 { reply } => {
+                            let _ = reply.send(None);
+                        }
                         TorrentCmd::GetRuntimeStats { reply } => {
                             let _ = reply.send(self.runtime_stats());
                         }
@@ -5789,6 +5802,9 @@ impl TorrentTask {
                 }
                 Ok(TorrentCmd::GetWebseeds { reply }) => {
                     let _ = reply.send(self.webseed_snapshots());
+                }
+                Ok(TorrentCmd::GetVerifiedV2 { reply }) => {
+                    let _ = reply.send(None);
                 }
                 Ok(TorrentCmd::GetRuntimeStats { reply }) => {
                     let _ = reply.send(self.runtime_stats());

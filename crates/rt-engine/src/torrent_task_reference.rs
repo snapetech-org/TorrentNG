@@ -647,6 +647,9 @@ fn reject_torrent_command_during_shutdown(command: TorrentCmd) {
         TorrentCmd::GetWebseeds { reply } => {
             let _ = reply.send(Vec::new());
         }
+        TorrentCmd::GetVerifiedV2 { reply } => {
+            let _ = reply.send(None);
+        }
         TorrentCmd::GetRuntimeStats { reply } => {
             let _ = reply.send(Default::default());
         }
@@ -3091,6 +3094,9 @@ impl TorrentTask {
                         TorrentCmd::GetWebseeds { reply } => {
                             let _ = reply.send(self.webseed_snapshots());
                         }
+                        TorrentCmd::GetVerifiedV2 { reply } => {
+                            let _ = reply.send(None);
+                        }
                         TorrentCmd::GetRuntimeStats { reply } => {
                             let _ = reply.send(self.runtime_stats());
                         }
@@ -4830,6 +4836,9 @@ impl TorrentTask {
                 }
                 Ok(TorrentCmd::GetWebseeds { reply }) => {
                     let _ = reply.send(self.webseed_snapshots());
+                }
+                Ok(TorrentCmd::GetVerifiedV2 { reply }) => {
+                    let _ = reply.send(None);
                 }
                 Ok(TorrentCmd::GetRuntimeStats { reply }) => {
                     let _ = reply.send(self.runtime_stats());

@@ -1672,6 +1672,10 @@ impl V2TorrentTask {
                 let _ = reply.send(Vec::<EngineWebseedSnapshot>::new());
                 false
             }
+            TorrentCmd::GetVerifiedV2 { reply } => {
+                let _ = reply.send(None);
+                false
+            }
             TorrentCmd::GetRuntimeStats { reply } => {
                 let _ = reply.send(self.runtime_stats());
                 false
@@ -3269,6 +3273,9 @@ fn reject_v2_command(command: TorrentCmd) {
         }
         TorrentCmd::GetWebseeds { reply } => {
             let _ = reply.send(Vec::new());
+        }
+        TorrentCmd::GetVerifiedV2 { reply } => {
+            let _ = reply.send(None);
         }
         TorrentCmd::GetRuntimeStats { reply } => {
             let _ = reply.send(TorrentRuntimeStats::default());

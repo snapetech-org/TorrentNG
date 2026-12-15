@@ -294,6 +294,16 @@ struct V2Bitmap {
     words: Vec<u64>,
 }
 
+/// Read-only view for bounded API projections. No second bitmap allocation.
+#[derive(Debug)]
+pub struct VerifiedV2Pieces(Arc<V2Bitmap>);
+
+impl VerifiedV2Pieces {
+    pub(crate) fn has_piece(&self, piece: usize) -> bool {
+        self.0.get(piece)
+    }
+}
+
 impl V2Bitmap {
     fn memory_bytes_for_len(len: usize) -> u64 {
         v2_bitmap_memory_bytes(len) as u64
@@ -3731,6 +3741,10 @@ impl V2TorrentTask {
                 let _ = reply.send(self.webseed_snapshots());
                 false
             }
+            TorrentCmd::GetVerifiedV2 { reply } => {
+                let _ = reply.send(Some(VerifiedV2Pieces(self.local_have.read().await.clone())));
+                false
+            }
             TorrentCmd::GetRuntimeStats { reply } => {
                 let _ = reply.send(self.runtime_stats());
                 false
@@ -4694,6 +4708,20 @@ impl V2TorrentTask {
             let row = crate::engine::row_from_v2_meta(&entry, &self.meta);
             (previous, row)
         };
+        // Checkpoint only lifecycle changes, never the periodic stats flush.
+        // A partial file is left unverified when the live map goes away.
+        let invalid = target_state.map(|_| {
+            self.meta
+                .files
+                .iter()
+                .filter(|file| {
+                    let start = file.piece_offset / self.meta.piece_length;
+                    let count = file.length.div_ceil(self.meta.piece_length);
+                    !file.pad && (start..start + count).any(|piece| !have.get(piece as usize))
+                })
+                .map(|file| i64::from(file.index))
+                .collect::<Vec<_>>()
+        });
         let persistence = self
             .db
             .run_batched("persist_v2_torrent_runtime", move |tx| {
@@ -4704,6 +4732,9 @@ impl V2TorrentTask {
                         "torrent {} is missing from the database",
                         row.info_hash
                     ));
+                }
+                if let Some(invalid) = invalid {
+                    crate::engine::checkpoint_v2_files(tx, &row.info_hash, &invalid)?;
                 }
                 Ok(())
             })
@@ -5634,6 +5665,9 @@ fn reject_v2_command(command: TorrentCmd) {
         }
         TorrentCmd::GetWebseeds { reply } => {
             let _ = reply.send(Vec::new());
+        }
+        TorrentCmd::GetVerifiedV2 { reply } => {
+            let _ = reply.send(None);
         }
         TorrentCmd::GetRuntimeStats { reply } => {
             let _ = reply.send(TorrentRuntimeStats::default());

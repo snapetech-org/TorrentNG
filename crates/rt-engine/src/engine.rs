@@ -3636,9 +3636,10 @@ impl Engine {
                 let config = Arc::clone(&self.config);
                 let db = self.db_executor();
                 let resources = self.services.resources.clone();
+                let live = self.runtime.torrent_chans.get(&info_hash).cloned();
                 spawn_engine_query(
                     reply,
-                    load_torrent_metadata_bounded(config, db, resources, info_hash),
+                    load_torrent_metadata_bounded(config, db, resources, info_hash, live),
                 );
             }
 
@@ -4430,7 +4431,7 @@ impl Engine {
                     let db = self.db_executor();
                     let resources = self.services.resources.clone();
                     spawn_engine_query(reply, async move {
-                        load_torrent_metadata_bounded(config, db, resources, info_hash)
+                        load_torrent_metadata_bounded(config, db, resources, info_hash, None)
                             .await
                             .map(|metadata| {
                                 metadata
@@ -5372,6 +5373,7 @@ impl Engine {
                     "file {file_id} not found for torrent {info_hash_owned}"
                 ));
             };
+            file.completed_bytes = 0;
             file.path = new_path;
             validate_file_path_projection(files.iter().map(|file| &file.path))?;
             let tx = db.transaction().map_err(|e| e.to_string())?;
@@ -5414,10 +5416,12 @@ impl Engine {
             let mut touched = 0usize;
             for file in &mut files {
                 if file.path == old_path {
+                    file.completed_bytes = 0;
                     file.path = new_path.clone();
                     touched += 1;
                 } else if let Some(rest) = file.path.strip_prefix(&old_prefix) {
                     file.path = format!("{new_path}/{rest}");
+                    file.completed_bytes = 0;
                     touched += 1;
                 }
             }
@@ -10720,11 +10724,28 @@ async fn load_torrent_metadata_bounded(
     db: DbExecutor,
     resources: ResourceGovernor,
     info_hash: String,
+    live: Option<mpsc::Sender<TorrentCmd>>,
 ) -> CmdResult<EngineTorrentMetadata> {
     let admission_permit = try_acquire_metadata_load_admission(torrent_metadata_load_admission())?;
     let budget = torrent_metadata_load_budget();
     let Some(active_permit) = budget.acquire_owned().await.ok() else {
         return Err("torrent metadata load budget is closed".to_owned());
+    };
+    // A running v2 transfer keeps its pieces in the actor, not in v1
+    // fastresume. If it is busy checking storage, use the last checkpoint.
+    let live_pieces = if let Some(tx) = live.filter(|_| info_hash.len() == 64) {
+        let (reply, rx) = oneshot::channel();
+        if tx.try_send(TorrentCmd::GetVerifiedV2 { reply }).is_ok() {
+            timeout(Duration::from_millis(250), rx)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+        } else {
+            None
+        }
+    } else {
+        None
     };
     let worker = tokio::task::spawn_blocking(move || {
         // Keep both permits in the blocking closure. Cancelling the async
@@ -10732,7 +10753,18 @@ async fn load_torrent_metadata_bounded(
         // parse is still reading and expanding metadata.
         let _admission_permit = admission_permit;
         let _active_permit = active_permit;
-        load_torrent_metadata_from_sources(&config, &db, &resources, &info_hash)
+        let mut metadata =
+            load_torrent_metadata_from_sources(&config, &db, &resources, &info_hash)?;
+        if let Some(have) = live_pieces {
+            for (i, piece) in metadata.piece_states.iter_mut().enumerate() {
+                *piece = if have.has_piece(i) {
+                    EnginePieceState::Complete
+                } else {
+                    EnginePieceState::Missing
+                };
+            }
+        }
+        Ok::<_, anyhow::Error>(metadata)
     });
     match worker.await {
         Ok(result) => result.map_err(|error| error.to_string()),
@@ -10946,12 +10978,30 @@ fn load_torrent_metadata_from_sources(
                         file.file_index
                     )
                 })?;
-                Ok::<_, anyhow::Error>((index, (file.path, file.priority, file.wanted)))
+                Ok::<_, anyhow::Error>((
+                    index,
+                    (file.path, file.priority, file.wanted, file.completed_bytes),
+                ))
             })
             .collect::<anyhow::Result<HashMap<_, _>>>()?;
         for file in &mut metadata.files {
-            if let Some((path, priority, wanted)) = policy.get(&file.index) {
+            if let Some((path, priority, wanted, completed)) = policy.get(&file.index) {
                 let is_padding = meta_file_is_padding(&meta, file.index);
+                // Only complete files can reconstruct piece identity from a
+                // byte count. V2 alignment means these ranges never overlap.
+                if matches!(&meta, TorrentMeta::V2(_))
+                    && file.length != 0
+                    && (is_padding || u64::try_from(*completed).ok() == Some(file.length))
+                {
+                    let start = (file.piece_offset / metadata.piece_length) as usize;
+                    let count = file.length.div_ceil(metadata.piece_length) as usize;
+                    if let Some(span) = metadata
+                        .piece_states
+                        .get_mut(start..start.saturating_add(count))
+                    {
+                        span.fill(EnginePieceState::Complete);
+                    }
+                }
                 file.path = path.clone();
                 file.priority = if is_padding { 0 } else { *priority };
                 file.wanted = *wanted && !is_padding;
@@ -10960,6 +11010,10 @@ fn load_torrent_metadata_from_sources(
     }
     if !persisted_trackers.is_empty() {
         metadata.trackers = persisted_trackers;
+    }
+    if matches!(&meta, TorrentMeta::V2(_)) {
+        // A stale imported fastresume bitfield must not override root checks.
+        return Ok(metadata);
     }
     if let Ok(hash) = decode_info_hash_bytes(info_hash) {
         if let Ok(state) = FastresumeStore::new(fastresume_dir(config)).load(info_hash) {
@@ -10998,6 +11052,28 @@ fn load_torrent_metadata_from_sources(
     Ok(metadata)
 }
 
+/// Persist whole-file evidence alongside the lifecycle transition. This
+/// projection is display-only. The v2 actor still verifies payloads on start.
+pub(crate) fn checkpoint_v2_files(
+    tx: &rusqlite::Transaction<'_>,
+    hash: &str,
+    invalid: &[i64],
+) -> Result<(), String> {
+    tx.execute("UPDATE torrent_files SET completed_bytes = length WHERE info_hash = ?1 AND completed_bytes != length", [hash])
+        .map_err(|e| e.to_string())?;
+    if !invalid.is_empty() {
+        let mut clear = tx.prepare_cached(
+            "UPDATE torrent_files SET completed_bytes = 0 WHERE info_hash = ?1 AND file_index = ?2"
+        ).map_err(|e| e.to_string())?;
+        for index in invalid {
+            clear
+                .execute(rusqlite::params![hash, index])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 struct PureV2RecheckOutput {
     total_length: u64,
     total_files: i64,
@@ -11008,6 +11084,7 @@ struct PureV2RecheckOutput {
 
 async fn execute_pure_v2_recheck(
     config: Arc<Config>,
+    db: DbExecutor,
     resources: ResourceGovernor,
     authority: ServerStorageRoots,
     save_root: PathBuf,
@@ -11031,7 +11108,25 @@ async fn execute_pure_v2_recheck(
         match parse_torrent_with_memory_lease(&raw, &mut parse_memory_lease)
             .map_err(|error| error.to_string())?
         {
-            TorrentMeta::V2(meta) => Ok((meta, parse_memory_lease)),
+            TorrentMeta::V2(mut meta) => {
+                let rows = db.run_blocking("v2_recheck_paths", move |db| {
+                    rt_db::list_torrent_files(db, &info_hash).map_err(|e| e.to_string())
+                })?;
+                for row in rows {
+                    let file = meta
+                        .files
+                        .get_mut(row.file_index as usize)
+                        .filter(|file| {
+                            i64::from(file.index) == row.file_index
+                                && u64::try_from(row.length).ok() == Some(file.length)
+                        })
+                        .ok_or_else(|| "invalid v2 file projection".to_owned())?;
+                    file.path =
+                        rt_path::SafeRelPath::from_slash_separated(&row.path, cfg!(windows))
+                            .map_err(|e| e.to_string())?;
+                }
+                Ok((meta, parse_memory_lease))
+            }
             _ => Err("pure v2 recheck received non-v2 metadata".to_owned()),
         }
     })
@@ -11066,9 +11161,15 @@ async fn execute_pure_v2_recheck(
     let results = V2FileVerifier::new(&save_root, &scheduler, &files)
         .verify_all()
         .await;
+    if results.len() != files.len() {
+        return Err("v2 verifier did not return all file results".to_owned());
+    }
     let mut invalid_files = Vec::new();
     let mut amount_left = 0u64;
     for ((file_index, result), file) in results.iter().zip(files.iter()) {
+        if *file_index != file.file_index {
+            return Err("v2 verifier file index mismatch".to_owned());
+        }
         if !matches!(result, VerifyResult::Valid) {
             invalid_files.push(i64::from(*file_index));
             amount_left = amount_left.saturating_add(file.length);
@@ -14957,7 +15058,7 @@ mod tests {
         std::fs::write(save_root.join("data.bin"), &content).unwrap();
         std::fs::write(torrent_blob_path(&config, &info_hash), &raw).unwrap();
 
-        let conn = Connection::open_in_memory().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
         rt_db::migrate(&conn).unwrap();
         register_configured_storage(&conn, &config).unwrap();
         let mut entry = TorrentEntry::new(
@@ -14969,6 +15070,7 @@ mod tests {
         entry.amount_left = content.len() as u64;
         entry.state = TorrentState::Seeding;
         rt_db::upsert(&conn, &row_from_entry(&entry, &meta)).unwrap();
+        persist_torrent_files(&mut conn, &info_hash, &meta).unwrap();
         let registry = Arc::new(RwLock::new(SessionRegistry::new()));
         registry.write().await.add(entry).unwrap();
         let (cmd_tx, rx) = mpsc::channel(1);
@@ -15026,6 +15128,11 @@ mod tests {
         };
         assert!(engine.handle_cmd(completion).await);
 
+        let checked = engine.load_torrent_metadata(&info_hash).unwrap();
+        assert_eq!(
+            checked.files[0].verified_bytes(checked.piece_length, &checked.piece_states),
+            Some(content.len() as u64)
+        );
         let reg = registry.read().await;
         let entry = reg.get(&info_hash).unwrap();
         assert_eq!(entry.state, TorrentState::Seeding);
@@ -15091,6 +15198,11 @@ mod tests {
             other => panic!("unexpected invalid pure v2 completion: {other:?}"),
         }
         assert!(engine.handle_cmd(invalid_completion).await);
+        let checked = engine.load_torrent_metadata(&info_hash).unwrap();
+        assert_eq!(
+            checked.files[0].verified_bytes(checked.piece_length, &checked.piece_states),
+            Some(0)
+        );
         let reg = registry.read().await;
         let entry = reg.get(&info_hash).unwrap();
         assert_eq!(entry.state, TorrentState::Paused);

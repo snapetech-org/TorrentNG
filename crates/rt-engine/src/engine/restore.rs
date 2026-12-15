@@ -1669,15 +1669,22 @@ impl Engine {
             }
         }
 
+        let db = self.db_executor();
         let config = Arc::clone(&self.config);
         let resources = self.services.resources.clone();
         let cmd_tx = self.cmd_tx.clone();
         let info_hash = info_hash.to_owned();
         tokio::spawn(async move {
             let _recheck_guard = recheck_guard;
-            let result =
-                execute_pure_v2_recheck(config, resources, authority, save_root, info_hash.clone())
-                    .await;
+            let result = execute_pure_v2_recheck(
+                config,
+                db,
+                resources,
+                authority,
+                save_root,
+                info_hash.clone(),
+            )
+            .await;
             let command = match result {
                 Ok(result) => EngineCmd::PureV2RecheckFinished {
                     info_hash,
@@ -1929,33 +1936,24 @@ impl Engine {
                 "invalid_files": invalid_files_projection,
             }),
         );
-        let state_result = if let Some(restore_state) = restore_state {
-            self.set_registry_state_with_verified_progress(
-                &info_hash,
-                restore_state,
-                total_length,
-                amount_left,
-                Some(event),
-            )
-            .await
-        } else if invalid_files.is_empty() {
-            self.set_registry_state_with_event(
-                &info_hash,
-                TorrentState::Seeding,
-                Some(total_length),
-                Some(event),
-            )
-            .await
+        // The job/event lists can be truncated. Use the worker's complete
+        // result while it is still available, within the progress transaction.
+        let complete = restore_state.is_none() && invalid_files.is_empty();
+        let target = restore_state.unwrap_or(if complete {
+            TorrentState::Seeding
         } else {
-            self.set_registry_state_with_verified_progress(
+            TorrentState::Paused
+        });
+        let state_result = self
+            .set_registry_state_with_event_and_progress(
                 &info_hash,
-                TorrentState::Paused,
-                total_length,
-                amount_left,
+                target,
+                complete.then_some(total_length),
+                (!complete).then_some((total_length, amount_left)),
                 Some(event),
+                Some(invalid_files),
             )
-            .await
-        };
+            .await;
         if let Err(error) = state_result {
             self.fail_pure_v2_recheck_finalization(&info_hash, job_id.as_deref(), &error)
                 .await;
@@ -2065,28 +2063,7 @@ impl Engine {
             completed_length,
             None,
             event,
-        )
-        .await
-    }
-
-    /// Persist a state transition together with the payload progress observed
-    /// by an off-task verifier. Unlike `completed_length`, this does not mark
-    /// the torrent complete or set `completed_at`; it only replaces the
-    /// authoritative total and remaining lengths from the verification pass.
-    pub(super) async fn set_registry_state_with_verified_progress(
-        &self,
-        info_hash: &str,
-        state: TorrentState,
-        total_length: u64,
-        amount_left: u64,
-        event: Option<rt_db::SessionEventRow>,
-    ) -> CmdResult<()> {
-        self.set_registry_state_with_event_and_progress(
-            info_hash,
-            state,
             None,
-            Some((total_length, amount_left)),
-            event,
         )
         .await
     }
@@ -2098,6 +2075,7 @@ impl Engine {
         completed_length: Option<u64>,
         verified_progress: Option<(u64, u64)>,
         event: Option<rt_db::SessionEventRow>,
+        v2_invalid_files: Option<Vec<i64>>,
     ) -> CmdResult<()> {
         self.ensure_torrent_not_deleting(info_hash)?;
         let (previous, was_dormant, completed_at_for_db, total_length_for_db, amount_left_for_db) = {
@@ -2146,6 +2124,9 @@ impl Engine {
                     return Err(format!(
                         "torrent {info_hash_for_db} is missing from the database"
                     ));
+                }
+                if let Some(invalid) = v2_invalid_files {
+                    checkpoint_v2_files(&tx, &info_hash_for_db, &invalid)?;
                 }
                 if let Some(event) = event.as_ref() {
                     rt_db::append_session_event_in_tx(&tx, event)

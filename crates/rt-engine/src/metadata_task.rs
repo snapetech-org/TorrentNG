@@ -627,6 +627,9 @@ pub async fn run_metadata_task(
                     TorrentCmd::GetWebseeds { reply } => {
                         let _ = reply.send(Vec::new());
                     }
+                    TorrentCmd::GetVerifiedV2 { reply } => {
+                        let _ = reply.send(None);
+                    }
                     TorrentCmd::GetRuntimeStats { reply } => {
                         let _ = reply.send(Default::default());
                     }
@@ -892,6 +895,9 @@ fn reject_metadata_command_during_shutdown(command: TorrentCmd) {
         TorrentCmd::GetWebseeds { reply } => {
             let _ = reply.send(Vec::new());
         }
+        TorrentCmd::GetVerifiedV2 { reply } => {
+            let _ = reply.send(None);
+        }
         TorrentCmd::GetRuntimeStats { reply } => {
             let _ = reply.send(Default::default());
         }
@@ -972,6 +978,9 @@ async fn wait_for_metadata_completion(cmd_rx: &mut mpsc::Receiver<TorrentCmd>, m
             }
             TorrentCmd::GetWebseeds { reply } => {
                 let _ = reply.send(Vec::new());
+            }
+            TorrentCmd::GetVerifiedV2 { reply } => {
+                let _ = reply.send(None);
             }
             TorrentCmd::GetRuntimeStats { reply } => {
                 let _ = reply.send(Default::default());
