@@ -439,6 +439,8 @@ export interface BulkResult {
   matched?: string[]
   matched_total?: number
   applied_total?: number
+  pending_total?: number
+  pending_jobs?: string[]
   errors_total?: number
 }
 
@@ -900,6 +902,8 @@ export interface WorkflowRun {
   matched_total?: number
   applied: string[]
   applied_total?: number
+  pending_total?: number
+  pending_jobs?: string[]
   errors: string[]
   errors_total?: number
   started_at: number

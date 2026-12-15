@@ -1175,7 +1175,7 @@ export function App() {
             onThemeMode={setThemeMode}
             regionalFormat={regionalFormat}
             onRegionalFormat={changeRegionalFormat}
-            onSelectTracker={goToTrackerTorrents}
+            native={Boolean(health?.native_engine)} onSelectTracker={goToTrackerTorrents}
           />
         )}
 
@@ -1381,7 +1381,7 @@ function StandbyScreen({ onTakeOver }: { onTakeOver: () => void }) {
   )
 }
 
-function SettingsView({ section, onSection, mediaInference, onMediaInference, themeId, themeMode, onTheme, onThemeMode, regionalFormat, onRegionalFormat, onSelectTracker }: {
+function SettingsView({ native, section, onSection, mediaInference, onMediaInference, themeId, themeMode, onTheme, onThemeMode, regionalFormat, onRegionalFormat, onSelectTracker }: {
   section: SettingsSection
   onSection: (section: SettingsSection) => void
   mediaInference: MediaInferenceMode
@@ -1389,6 +1389,7 @@ function SettingsView({ section, onSection, mediaInference, onMediaInference, th
   themeId: string
   themeMode: ThemeMode
   onTheme: (id: string) => void
+  native: boolean
   onSelectTracker: (tracker: string) => void
   onThemeMode: (mode: ThemeMode) => void
   regionalFormat: string
@@ -1494,7 +1495,7 @@ function SettingsView({ section, onSection, mediaInference, onMediaInference, th
         {section === 'automation' && (<section id="settings-panel-automation" role="tabpanel" aria-labelledby="settings-tab-automation" tabIndex={0}>
           <PanelTitle title={localized('Automation')} subtitle={localized('Ratio groups, workflows, and RSS rules')} />
           <PanelFrame><RatioGroupsPanel /></PanelFrame>
-          <PanelFrame><WorkflowsPanel /></PanelFrame>
+          <PanelFrame><WorkflowsPanel native={native} /></PanelFrame>
           <PanelFrame><RssRulesPanel /></PanelFrame>
         </section>)}
         {section === 'security' && (<section id="settings-panel-security" role="tabpanel" aria-labelledby="settings-tab-security" tabIndex={0}>

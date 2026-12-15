@@ -1463,6 +1463,7 @@ pub async fn get_torrent(
                     .files
                     .into_iter()
                     .map(|file| FileInfo {
+                        verified_bytes: file.verified_bytes(meta.piece_length, &meta.piece_states),
                         file_index: file.index,
                         path: file.path,
                         length: torrentng_i64(file.length),
@@ -2896,6 +2897,7 @@ pub async fn list_torrent_files(
                 .files
                 .into_iter()
                 .map(|file| FileInfo {
+                    verified_bytes: file.verified_bytes(meta.piece_length, &meta.piece_states),
                     file_index: file.index,
                     path: file.path,
                     length: torrentng_i64(file.length),
@@ -3349,6 +3351,8 @@ struct WorkflowRunResponse {
     matched_total: usize,
     applied: Vec<String>,
     applied_total: usize,
+    pending_jobs: Vec<String>,
+    pending_total: usize,
     errors: Vec<String>,
     errors_total: usize,
     dry_run: bool,
@@ -3372,6 +3376,8 @@ impl WorkflowRunResponse {
 struct NativeWorkflowActionResult {
     applied: Vec<String>,
     applied_total: usize,
+    pending_jobs: Vec<String>,
+    pending_total: usize,
     errors: Vec<String>,
     errors_total: usize,
 }
@@ -3776,6 +3782,18 @@ fn validate_native_workflow_rule(rule: &serde_json::Value, key: &str) -> Result<
         .get("action")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("set_category");
+    if !matches!(action, "set_category" | "set_location") {
+        return Err(format!("Unsupported native workflow action {action:?}. Use Bridge for webhook or script actions."));
+    }
+    if action == "set_location"
+        && rule
+            .get("target_path")
+            .or_else(|| rule.get("save_path"))
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|target| target.trim().is_empty())
+    {
+        return Err(format!("workflow {key:?} requires a target path"));
+    }
     if action == "set_category"
         && rule
             .get("target_category")
@@ -4325,6 +4343,8 @@ pub async fn run_json_workflow<S: JsonStore>(
         matched_total,
         applied: outcome.applied,
         applied_total: outcome.applied_total,
+        pending_jobs: outcome.pending_jobs,
+        pending_total: outcome.pending_total,
         errors: outcome.errors,
         errors_total: outcome.errors_total,
         dry_run,
@@ -4340,6 +4360,8 @@ pub async fn run_json_workflow<S: JsonStore>(
         "matched_total": response.matched_total,
         "applied": response.applied.clone(),
         "applied_total": response.applied_total,
+        "pending_jobs":response.pending_jobs.clone(),
+        "pending_total":response.pending_total,
         "errors": response.errors.clone(),
         "errors_total": response.errors_total,
         "started_at": started_at,
@@ -4447,6 +4469,8 @@ pub async fn apply_rss_rules(
         matched_total,
         applied: outcome.applied,
         applied_total: outcome.applied_total,
+        pending_jobs: outcome.pending_jobs,
+        pending_total: outcome.pending_total,
         errors: outcome.errors,
         errors_total: outcome.errors_total,
         dry_run,
@@ -4924,6 +4948,36 @@ pub async fn bulk_action(
         )
             .into_response();
     }
+    if action == "set-location" {
+        if let (Some(engine), Some(path)) = (&state.engine, req.save_path.clone()) {
+            let roots = match engine.configured_storage_roots().await {
+                Ok(r) => r,
+                Err(e) => return api_bad_request(e),
+            };
+            let check = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let authority = rt_engine::ServerStorageRoots::from_configured_paths(roots)
+                    .map_err(|e| e.to_string())?;
+                authority.authorize_path(&path).map_err(|e| e.to_string())?;
+                for parent in path.ancestors() {
+                    match std::fs::metadata(parent) {
+                        Ok(info) if info.is_dir() => return Ok(()),
+                        Ok(_) => {
+                            return Err("The destination or one of its parents is a file".into())
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                Err("Destination is not available".into())
+            })
+            .await;
+            match check {
+                Ok(Ok(())) => (),
+                Ok(Err(e)) => return api_bad_request(e),
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
+    }
     if action == "set-tags" && req.tags.is_none() {
         return (
             StatusCode::BAD_REQUEST,
@@ -4959,6 +5013,29 @@ pub async fn bulk_action(
             }),
         )
             .into_response();
+    }
+
+    if action == "set-location" {
+        if let Some(engine) = &state.engine {
+            let mut applied = Vec::new();
+            let mut pending = Vec::new();
+            for hash in hashes {
+                match engine
+                    .update_torrent_fields_with_job(hash.clone(), None, req.save_path.clone())
+                    .await
+                {
+                    Ok(None) => applied.push(hash),
+                    Ok(Some(job)) => pending.push(job),
+                    Err(e) => errors.push(format!("{hash}: {e}")),
+                }
+            }
+            let status = if pending.is_empty() {
+                StatusCode::OK
+            } else {
+                StatusCode::ACCEPTED
+            };
+            return (status,Json(serde_json::json!({"applied":applied,"pending_jobs":pending,"pending_total":pending.len(),"errors":errors,"dry_run":false}))).into_response();
+        }
     }
 
     // Start and reannounce have multi-step or fallback semantics whose order
@@ -6013,6 +6090,15 @@ pub async fn storage_execute_plan(
 }
 
 /// `GET /api/v1/jobs` — list active durable engine jobs.
+pub async fn get_job(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some(engine) = &state.engine else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match engine.get_job(id).await {
+        Ok(job) => Json(JobView::from(job)).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
 pub async fn list_jobs(State(state): State<AppState>) -> impl IntoResponse {
     let Some(engine) = &state.engine else {
         return (
@@ -9474,6 +9560,17 @@ enum WorkflowMatchError {
     Internal(String),
 }
 
+fn workflow_entry_eligible(entry: &rt_session::TorrentEntry, rule: &serde_json::Value) -> bool {
+    rule.get("event").and_then(serde_json::Value::as_str) != Some("completed")
+        || (entry.total_length > 0
+            && entry.amount_left == 0
+            && !entry.finalizing
+            && !matches!(
+                entry.state,
+                TorrentState::Checking | TorrentState::Error | TorrentState::MetadataPending
+            ))
+}
+
 async fn matching_hashes_for_json_rule(
     state: &AppState,
     rule: &serde_json::Value,
@@ -9494,6 +9591,7 @@ async fn matching_hashes_for_json_rule(
     let reg = state.registry.read().await;
     let matched = reg
         .iter()
+        .filter(|entry| workflow_entry_eligible(entry, rule))
         .filter(|entry| {
             category
                 .map(|category| entry.category.as_deref() == Some(category))
@@ -9634,7 +9732,18 @@ async fn apply_json_rule_action(
         outcome.record_error(None, "target_path is required");
         return outcome;
     }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     for hash in hashes {
+        if !state
+            .registry
+            .read()
+            .await
+            .get(hash)
+            .is_some_and(|entry| workflow_entry_eligible(&entry, rule))
+        {
+            outcome.record_error(Some(hash), "Torrent is no longer eligible");
+            continue;
+        }
         let result = match action {
             "set_category" => {
                 engine
@@ -9647,9 +9756,44 @@ async fn apply_json_rule_action(
                     .await
             }
             "set_location" => {
-                engine
-                    .update_torrent_fields(hash.clone(), None, save_path.clone())
+                match engine
+                    .update_torrent_fields_with_job(hash.clone(), None, save_path.clone())
                     .await
+                {
+                    Err(error) => Err(error),
+                    Ok(None) => Ok(()),
+                    Ok(Some(id)) => {
+                        // Submission only means queued. Bound the wait across the entire
+                        // run and expose durable IDs for moves still in progress.
+                        let settled = tokio::time::timeout_at(deadline, async {
+                            loop {
+                                let job = engine.get_job(id.clone()).await.ok()?;
+                                match job.state.as_str() {
+                                    "completed" => return Some(Ok(())),
+                                    "failed" | "cancelled" => {
+                                        return Some(Err(job.error.unwrap_or(job.state)))
+                                    }
+                                    _ => {
+                                        tokio::time::sleep(std::time::Duration::from_millis(75))
+                                            .await
+                                    }
+                                }
+                            }
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if let Some(result) = settled {
+                            result
+                        } else {
+                            outcome.pending_total += 1;
+                            if outcome.pending_jobs.len() < MAX_NATIVE_WORKFLOW_RUN_SAMPLE_ITEMS {
+                                outcome.pending_jobs.push(id);
+                            }
+                            continue;
+                        }
+                    }
+                }
             }
             _ => unreachable!("workflow action was checked above"),
         };
@@ -13855,6 +13999,29 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[test]
+    fn completion_workflows_skip_unfinished_entries_and_invalid_targets() {
+        let mut entry = TorrentEntry::new("a".repeat(40), "test".into(), "/data".into());
+        let rule = serde_json::json!({"event":"completed","action":"set_category","target_category":"Done"});
+        assert!(!workflow_entry_eligible(&entry, &rule));
+        entry.total_length = 48;
+        entry.amount_left = 16;
+        entry.state = TorrentState::Paused;
+        assert!(!workflow_entry_eligible(&entry, &rule));
+        entry.amount_left = 0;
+        entry.finalizing = true;
+        assert!(!workflow_entry_eligible(&entry, &rule));
+        entry.finalizing = false;
+        assert!(workflow_entry_eligible(&entry, &rule));
+        entry.state = TorrentState::Checking;
+        assert!(!workflow_entry_eligible(&entry, &rule));
+        for action in ["webhook", "script", "set_location", "other"] {
+            assert!(
+                validate_native_workflow_rule(&serde_json::json!({"action":action}), "x").is_err()
+            );
+        }
     }
 
     #[tokio::test]

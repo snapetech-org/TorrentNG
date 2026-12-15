@@ -424,6 +424,16 @@ impl EngineHandle {
         await_engine_reply(rx).await
     }
 
+    pub async fn get_job(&self, job_id: String) -> CmdResult<EngineJob> {
+        if job_id.is_empty() || job_id.len() > 256 {
+            return Err("invalid job id".into());
+        }
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send_command(EngineCmd::GetJob { job_id, reply })
+            .await?;
+        await_engine_reply(rx).await
+    }
+
     pub async fn list_jobs(&self) -> CmdResult<Vec<EngineJob>> {
         let (reply, rx) = tokio::sync::oneshot::channel();
         self.send_command(EngineCmd::ListJobs { reply }).await?;

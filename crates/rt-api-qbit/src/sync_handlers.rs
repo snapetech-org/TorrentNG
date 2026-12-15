@@ -9,7 +9,7 @@ pub struct MaindataQuery {
 }
 
 #[derive(Debug, Serialize)]
-struct SyncMaindataResponse {
+pub(super) struct SyncMaindataResponse {
     rid: i64,
     full_update: bool,
     torrents: SyncTorrentMap,
@@ -105,7 +105,7 @@ pub async fn handle_sync_maindata(
     let torrent_count = entries.len();
     let include_live = torrent_count <= QBIT_LIVE_PROJECTION_MAX_ENTRIES;
     let estimate = estimate_qbit_torrent_info_page_bytes(entries.iter(), include_live);
-    let _lease = if state.engine.is_some() {
+    let _lease = if include_live && state.engine.is_some() {
         match reserve_qbit_api_snapshot(&state, estimate).await {
             Ok(Some(lease)) => Some(lease),
             Ok(None) => return qbit_api_snapshot_budget_exhausted(),
@@ -119,22 +119,15 @@ pub async fn handle_sync_maindata(
     } else {
         active_recheck_hashes(&state).await
     };
-    let mut infos = Vec::with_capacity(entries.len());
-    if include_live {
+    let infos = if include_live {
         let live_entries = entries.iter().cloned().collect();
-        infos = match load_qbit_live_projections(&state, live_entries, active_rechecks).await {
+        match load_qbit_live_projections(&state, live_entries, Arc::clone(&active_rechecks)).await {
             Ok(infos) => infos,
             Err(error) => return qbit_backend_unavailable(&error),
-        };
-    } else {
-        for entry in entries.iter() {
-            let info = match qbit_torrent_info(&state, entry, &active_rechecks, false, None).await {
-                Ok(info) => info,
-                Err(error) => return qbit_backend_unavailable(&error),
-            };
-            infos.push(info);
         }
-    }
+    } else {
+        Vec::new()
+    };
     state.api_metrics.record_estimated_response_bytes(estimate);
     let rid = qbit_registry_rid(revision);
     let (alltime_dl, alltime_ul, session_rates, connected_peers, queued_io_jobs) =
@@ -154,10 +147,10 @@ pub async fn handle_sync_maindata(
                 Err(error) => return qbit_backend_unavailable(&error),
             }
         } else {
-            let (alltime_dl, alltime_ul) = infos.iter().fold((0_i64, 0_i64), |(dl, ul), info| {
+            let (alltime_dl, alltime_ul) = entries.iter().fold((0_i64, 0_i64), |(dl, ul), info| {
                 (
-                    dl.saturating_add(info.downloaded),
-                    ul.saturating_add(info.uploaded),
+                    dl.saturating_add(qbit_i64(info.stats.downloaded)),
+                    ul.saturating_add(qbit_i64(info.stats.uploaded)),
                 )
             });
             (
@@ -227,5 +220,103 @@ pub async fn handle_sync_maindata(
             write_cache_overload: "0".into(),
         },
     };
+    if !include_live {
+        return stream_catalogue(state, entries, active_rechecks, None, Some(resp)).await;
+    }
     (StatusCode::OK, Json(resp)).into_response()
+}
+
+// Large catalogues never need live per-torrent RPCs. Serialize directly from
+// the immutable snapshot, keeping one bounded output batch and the reservation
+// alive until the body is consumed or the HTTP client goes away.
+pub(super) async fn stream_catalogue(
+    state: AppState,
+    entries: Arc<ChunkedVec<rt_session::TorrentEntry>>,
+    rechecks: Arc<HashSet<String>>,
+    order: Option<Vec<usize>>,
+    envelope: Option<SyncMaindataResponse>,
+) -> Response {
+    let count = order.as_ref().map_or(entries.len(), Vec::len);
+    let at = |pos: usize| {
+        entries
+            .get(order.as_ref().map_or(pos, |v| v[pos]))
+            .expect("immutable snapshot index")
+    };
+    let mut peak = 0u64;
+    let batch = 32;
+    for start in (0..count).step_by(batch) {
+        let end = count.min(start + batch);
+        peak = peak.max(estimate_qbit_torrent_info_page_bytes(
+            (start..end).map(at),
+            false,
+        ));
+    }
+    let index_bytes = order.as_ref().map_or(0, |v| {
+        v.capacity().saturating_mul(std::mem::size_of::<usize>())
+    }) as u64;
+    let budget = peak
+        .saturating_mul(2)
+        .saturating_add(index_bytes)
+        .saturating_add(64 * 1024);
+    let lease = match reserve_qbit_api_snapshot(&state, budget).await {
+        Ok(None) if state.engine.is_some() => return qbit_api_snapshot_budget_exhausted(),
+        Ok(value) => value,
+        Err(error) => return qbit_backend_unavailable(&error),
+    };
+    let keyed = envelope.is_some();
+    let mut prefix = if let Some(resp) = envelope {
+        let Ok(serde_json::Value::Object(mut fields)) = serde_json::to_value(resp) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        fields.remove("torrents");
+        let mut out = serde_json::to_vec(&fields).expect("server state is JSON");
+        out.pop();
+        out.extend_from_slice(br#","torrents":{"#);
+        out
+    } else {
+        vec![b'[']
+    };
+    let body = futures::stream::try_unfold((0usize, lease), move |(pos, lease)| {
+        let entries = Arc::clone(&entries);
+        let state = state.clone();
+        let rechecks = Arc::clone(&rechecks);
+        let mut buf = std::mem::take(&mut prefix);
+        let end = count.min(pos + batch);
+        let mut indices = [0usize; 32];
+        for i in pos..end {
+            indices[i - pos] = order.as_ref().map_or(i, |v| v[i]);
+        }
+        async move {
+            if pos >= count {
+                return Ok::<_, std::io::Error>(None);
+            }
+            for (offset, index) in indices.iter().take(end - pos).enumerate() {
+                let entry = entries.get(*index).expect("immutable snapshot index");
+                let info = qbit_torrent_info(&state, entry, &rechecks, false, None)
+                    .await
+                    .map_err(std::io::Error::other)?;
+                if pos + offset != 0 {
+                    buf.push(b',');
+                }
+                if keyed {
+                    serde_json::to_writer(&mut buf, &info.hash)?;
+                    buf.push(b':');
+                }
+                serde_json::to_writer(&mut buf, &info)?;
+            }
+            if end == count {
+                if keyed {
+                    buf.extend_from_slice(b"}}");
+                } else {
+                    buf.push(b']');
+                }
+            }
+            Ok(Some((buf, (end, lease))))
+        }
+    });
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        axum::body::Body::from_stream(body),
+    )
+        .into_response()
 }

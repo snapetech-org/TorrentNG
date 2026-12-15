@@ -4168,6 +4168,17 @@ impl Engine {
                 )
                 .await;
             }
+            EngineCmd::GetJob { job_id, reply } => {
+                let db = self.db_executor();
+                spawn_engine_query(reply, async move {
+                    db.run("get_job", move |conn| {
+                        rt_db::get_job(conn, &job_id)
+                            .map(EngineJob::from)
+                            .map_err(|e| e.to_string())
+                    })
+                    .await
+                });
+            }
             EngineCmd::ListJobs { reply } => {
                 let db = self.db_executor();
                 spawn_engine_query(reply, async move {

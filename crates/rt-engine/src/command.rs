@@ -213,6 +213,52 @@ pub enum EnginePieceState {
     Complete,
 }
 
+impl EngineTorrentFile {
+    /// Intersect verified pieces with this file, accounting for shared
+    /// boundaries and the alignment gap between two pure-v2 files.
+    pub fn verified_bytes(&self, piece_length: u64, states: &[EnginePieceState]) -> Option<u64> {
+        if self.length == 0 {
+            return Some(0);
+        }
+        let end = self.piece_offset.checked_add(self.length)?;
+        let first = self.piece_offset.checked_div(piece_length)?;
+        let last = (end - 1) / piece_length;
+        let span = states.get(usize::try_from(first).ok()?..=usize::try_from(last).ok()?)?;
+        let mut bytes = 0;
+        for (index, state) in span.iter().enumerate() {
+            if *state == EnginePieceState::Complete {
+                let begin = (first + index as u64) * piece_length;
+                bytes += end.min(begin.saturating_add(piece_length)) - begin.max(self.piece_offset);
+            }
+        }
+        Some(bytes)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn file_progress_counts_verified_overlaps_only() {
+    use EnginePieceState::{Complete, Missing, Partial};
+    let file = EngineTorrentFile {
+        index: 1,
+        path: "data".into(),
+        length: 155,
+        offset: 13,
+        piece_offset: 75,
+        priority: 1,
+        wanted: true,
+    };
+    assert_eq!(
+        file.verified_bytes(100, &[Complete, Partial, Complete]),
+        Some(55)
+    );
+    assert_eq!(
+        file.verified_bytes(100, &[Missing, Complete, Missing]),
+        Some(100)
+    );
+    assert_eq!(file.verified_bytes(100, &[]), None);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineTorrentMetadata {
     pub piece_length: u64,
@@ -1718,6 +1764,10 @@ pub(crate) enum EngineCmd {
         invalid_files: Vec<i64>,
         amount_left: u64,
         error: Option<String>,
+    },
+    GetJob {
+        job_id: String,
+        reply: oneshot::Sender<CmdResult<EngineJob>>,
     },
     /// List active durable jobs.
     ListJobs {

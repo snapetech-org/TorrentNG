@@ -12,7 +12,7 @@ const EMPTY: WorkflowRule = {
   name: '',
   enabled: true,
   event: 'completed',
-  action: 'webhook',
+  action: 'set_category',
   category: null,
   target_category: null,
   tracker: null,
@@ -21,7 +21,7 @@ const EMPTY: WorkflowRule = {
   target_path: null,
 }
 
-export function WorkflowsPanel() {
+export function WorkflowsPanel({ native = false }: { native?: boolean }) {
   const qc = useQueryClient()
   const [draft, setDraft] = useState<WorkflowRule>(EMPTY)
   const [error, setError] = useState<string | { source: string; parameters?: Record<string, string | number> } | null>(null)
@@ -89,6 +89,8 @@ export function WorkflowsPanel() {
       const errorCount = result.errors_total ?? result.errors.length
       if (dryRun) {
         setPreview({ name: rule.name, count: appliedCount })
+      } else if (result.pending_total && !errorCount) {
+        setError({source: '{count} moves pending. Check Jobs for the final result.', parameters: {count: result.pending_total}})
       } else if (errorCount > 0) {
         setError({
           source: errorCount === 1 ? '{count} error running {name}' : '{count} errors running {name}',
@@ -126,7 +128,7 @@ export function WorkflowsPanel() {
           <div style={{ display: 'grid', gridTemplateColumns: '150px 120px 120px 150px minmax(240px, 1fr) auto', gap: 8, minWidth: 860, maxWidth: 1080 }}>
             <Field label="Name"><Input value={draft.name} placeholder={translateInterface("notify complete")} onChange={name => setDraft({ ...draft, name })} /></Field>
             <Field label="Event"><Select value={draft.event} onChange={event => setDraft({ ...draft, event: event as WorkflowRule['event'] })} options={['completed', 'added', 'category_changed']} /></Field>
-            <Field label="Action"><Select value={draft.action} onChange={action => setDraft({ ...draft, action: action as WorkflowRule['action'] })} options={['webhook', 'script', 'set_category', 'set_location']} /></Field>
+            <Field label="Action"><Select value={draft.action} onChange={action => setDraft({ ...draft, action: action as WorkflowRule['action'] })} options={native ? ['set_category', 'set_location'] : ['webhook', 'script', 'set_category', 'set_location']} /></Field>
             <Field label="Category filter"><Input value={draft.category ?? ''} placeholder={translateInterface("any category")} onChange={category => setDraft({ ...draft, category })} /></Field>
             <Field label={draft.action === 'set_category' ? 'Target category' : 'Target'}><Input value={
               draft.action === 'webhook' ? draft.url ?? '' :

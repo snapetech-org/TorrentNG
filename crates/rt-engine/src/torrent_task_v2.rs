@@ -3765,7 +3765,6 @@ impl V2TorrentTask {
                 false
             }
             TorrentCmd::Reannounce => {
-                self.tracker_event = TrackerEvent::Empty;
                 self.schedule_active_tracker_tier_now();
                 false
             }
@@ -4116,7 +4115,7 @@ impl V2TorrentTask {
             None
         };
         self.active_tracker_tier = self.private_tracker_key.map_or(0, |(tier, _)| tier);
-        self.tracker_event = TrackerEvent::Empty;
+        self.tracker_event = TrackerEvent::Started;
         self._tracker_state_memory_lease = tracker_state_memory_lease;
         self.schedule_trackers_now();
         {

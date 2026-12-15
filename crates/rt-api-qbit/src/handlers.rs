@@ -45,11 +45,6 @@ use crate::{
 // commands. Keep those projections for interactive pages, but do not turn a
 // full-list response into one actor round-trip per dormant torrent.
 const QBIT_LIVE_PROJECTION_MAX_ENTRIES: usize = 200;
-/// qBittorrent leaves `limit` optional, but returning an unbounded response
-/// makes one legacy request capable of allocating and projecting the entire
-/// session.  Clients that need more data can use explicit offset/limit pages
-/// and the TorrentNG snapshot header.
-const QBIT_DEFAULT_PAGE_SIZE: usize = 200;
 const MAX_TORRENT_LIST_OFFSET: usize = 1_000_000;
 const QBIT_LIST_INITIAL_CAPACITY: usize = 256;
 const QBIT_LIMIT_PROJECTION_CONCURRENCY: usize = 64;
@@ -673,6 +668,22 @@ fn qbit_engine_error_status(error: impl std::fmt::Display) -> StatusCode {
     }
 }
 
+// Some qBit settings are opaque UI preferences. Never accept a toggle for a
+// missing service and then tell the user the service is running.
+fn unsupported_runtime_toggle(key: &str) -> bool {
+    matches!(
+        key,
+        "upnp"
+            | "web_ui_upnp"
+            | "ip_filter_enabled"
+            | "ip_filter_trackers"
+            | "scheduler_enabled"
+            | "anonymous_mode"
+            | "proxy_peer_connections"
+            | "lsd"
+    )
+}
+
 pub async fn app_preferences(State(state): State<AppState>) -> Response {
     let stored_preferences = match load_qbit_preferences(&state).await {
         Ok(preferences) => preferences,
@@ -758,12 +769,20 @@ pub async fn app_preferences(State(state): State<AppState>) -> Response {
             // DHT/PEX are read from the engine above. Do not let a stale
             // compatibility override mask the authoritative runtime value.
             if matches!(key.as_str(), "dht" | "pex")
-                || (state.engine.is_some() && key == "listen_port")
+                || matches!(key.as_str(), "dl_limit" | "up_limit")
+                || (state.engine.is_some()
+                    && (key == "listen_port" || unsupported_runtime_toggle(key)))
             {
                 continue;
             }
             map.insert(key.clone(), value.clone());
         }
+        let limits = match global_limits_result(&state).await {
+            Ok(limits) => limits,
+            Err(error) => return qbit_backend_error(error),
+        };
+        map.insert("dl_limit".to_owned(), limits.download_limit.into());
+        map.insert("up_limit".to_owned(), limits.upload_limit.into());
     }
     (StatusCode::OK, Json(preferences)).into_response()
 }
@@ -777,6 +796,23 @@ pub async fn app_set_preferences(State(state): State<AppState>, body: String) ->
                 .any(|(_, value)| !value.is_boolean())
             {
                 return StatusCode::BAD_REQUEST.into_response();
+            }
+            if updates.iter().any(|(key, val)| {
+                matches!(key.as_str(), "dl_limit" | "up_limit")
+                    && val.as_i64().is_none_or(|limit| limit < 0)
+            }) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            if state.engine.is_some()
+                && updates.iter().any(|(key, val)| {
+                    unsupported_runtime_toggle(key) && val.as_bool() != Some(false)
+                })
+            {
+                return (
+                    StatusCode::NOT_IMPLEMENTED,
+                    "Unsupported TorrentNG network or scheduler setting",
+                )
+                    .into_response();
             }
             if updates.get("listen_port").is_some_and(|value| {
                 value
@@ -816,7 +852,27 @@ pub async fn app_set_preferences(State(state): State<AppState>, body: String) ->
                     }
                 }
             }
+            if updates.contains_key("dl_limit") || updates.contains_key("up_limit") {
+                let mut limits = match global_limits_result(&state).await {
+                    Ok(limits) => limits,
+                    Err(error) => return qbit_backend_error(error),
+                };
+                if let Some(value) = updates.get("dl_limit").and_then(serde_json::Value::as_i64) {
+                    limits.download_limit = value;
+                }
+                if let Some(value) = updates.get("up_limit").and_then(serde_json::Value::as_i64) {
+                    limits.upload_limit = value;
+                }
+                if let Some(engine) = &state.engine {
+                    if let Err(error) = engine.update_global_limits(limits.clone()).await {
+                        return qbit_backend_error(error);
+                    }
+                }
+                *state.global_limits.write().await = limits;
+            }
             let mut stored_updates = updates;
+            stored_updates.remove("dl_limit");
+            stored_updates.remove("up_limit");
             if state.engine.is_some() {
                 // These two keys are applied to and read back from the TorrentNG
                 // engine. Keeping a second facade copy would create split
@@ -1251,7 +1307,9 @@ pub async fn torrents_info(
         q.tag.as_deref(),
     );
     let offset = q.offset.unwrap_or(0);
-    let limit = q.limit.unwrap_or(QBIT_DEFAULT_PAGE_SIZE).clamp(1, 5_000);
+    // qBit's omitted/zero limit requests all matches. Stream large lists
+    // from the stable snapshot so pagination is never silently imposed.
+    let limit = q.limit.filter(|n| *n > 0).unwrap_or(snapshot.entries.len());
     let descending = q.reverse.unwrap_or(false);
     let mut skipped = 0;
     // Keep the initial allocation independent of the caller's page size. The
@@ -1296,6 +1354,24 @@ pub async fn torrents_info(
         }),
         include_live,
     );
+    if !include_live {
+        state.api_metrics.record_estimated_response_bytes(estimate);
+        let mut response = sync_handlers::stream_catalogue(
+            state,
+            Arc::clone(&snapshot.entries),
+            active_rechecks,
+            Some(selected),
+            None,
+        )
+        .await;
+        if let Ok(value) = HeaderValue::from_str(&snapshot.revision.to_string()) {
+            response.headers_mut().insert(
+                header::HeaderName::from_static("x-torrentng-snapshot"),
+                value,
+            );
+        }
+        return response;
+    }
     let _lease = if state.engine.is_some() {
         match reserve_qbit_api_snapshot(&state, estimate).await {
             Ok(Some(lease)) => Some(lease),
@@ -1305,7 +1381,7 @@ pub async fn torrents_info(
     } else {
         None
     };
-    let infos = if include_live {
+    let infos = {
         let entries = selected
             .iter()
             .map(|index| {
@@ -1320,27 +1396,6 @@ pub async fn torrents_info(
             Ok(infos) => infos,
             Err(error) => return qbit_backend_unavailable(&error),
         }
-    } else {
-        let mut infos = Vec::with_capacity(selected.len());
-        for index in selected {
-            let info = match qbit_torrent_info(
-                &state,
-                snapshot
-                    .entries
-                    .get(index)
-                    .expect("snapshot index is valid"),
-                &active_rechecks,
-                false,
-                None,
-            )
-            .await
-            {
-                Ok(info) => info,
-                Err(error) => return qbit_backend_unavailable(&error),
-            };
-            infos.push(info);
-        }
-        infos
     };
     state.api_metrics.record_estimated_response_bytes(estimate);
 
@@ -4884,7 +4939,11 @@ fn qbit_file_infos(
             name: file.path.clone(),
             size: qbit_i64(file.length),
             priority: qbit_api_file_priority(file.priority),
-            progress: qbit_file_progress(file, completed),
+            progress: qbit_file_progress(
+                file,
+                file.verified_bytes(meta.piece_length, &meta.piece_states)
+                    .unwrap_or(completed),
+            ),
         })
         .collect()
 }
@@ -5052,6 +5111,7 @@ async fn update_limit_field(
 }
 
 async fn update_global_limit(state: &AppState, body: &str, field: LimitField) -> StatusCode {
+    let _write = state.preference_write.lock().await;
     let params = parse_form_body(body);
     let limit = match params
         .get("limit")
@@ -7128,6 +7188,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn speed_preferences_share_transfer_limits_and_validate_both_before_writing() {
+        let state = AppState::new();
+        let response = app_set_preferences(
+            State(state.clone()),
+            r#"{"dl_limit":1024,"up_limit":2048}"#.into(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app_set_preferences(
+            State(state.clone()),
+            r#"{"dl_limit":42,"up_limit":-1}"#.into(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(state.global_limits.read().await.download_limit, 1024);
+        assert_eq!(
+            update_global_limit(&state, "limit=3072", LimitField::Download).await,
+            StatusCode::OK
+        );
+        let response = app_preferences(State(state)).await;
+        let body = axum::body::to_bytes(response.into_body(), 16384)
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["dl_limit"], 3072);
+        assert_eq!(result["up_limit"], 2048);
+    }
+
+    #[tokio::test]
     async fn app_set_preferences_persists_form_and_json_updates() {
         let app = build_qbit_router(AppState::new());
         let resp = app
@@ -7497,11 +7586,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn torrents_info_default_page_is_bounded() {
+    async fn torrents_info_streams_all_matches_without_an_explicit_limit() {
         let state = AppState::new();
         {
             let mut registry = state.registry.write().await;
-            for index in 0..=QBIT_DEFAULT_PAGE_SIZE {
+            for index in 0..=QBIT_LIVE_PROJECTION_MAX_ENTRIES {
                 registry
                     .add(TorrentEntry::new(
                         format!("{index:040x}"),
@@ -7527,7 +7616,10 @@ mod tests {
             .await
             .unwrap();
         let torrents: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(torrents.as_array().unwrap().len(), QBIT_DEFAULT_PAGE_SIZE);
+        assert_eq!(
+            torrents.as_array().unwrap().len(),
+            QBIT_LIVE_PROJECTION_MAX_ENTRIES + 1
+        );
     }
 
     #[tokio::test]

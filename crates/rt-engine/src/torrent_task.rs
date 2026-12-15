@@ -3999,7 +3999,6 @@ impl TorrentTask {
                         }
                         TorrentCmd::CancelJob { .. } => {}
                         TorrentCmd::Reannounce => {
-                            self.tracker_event = TrackerEvent::Empty;
                             self.schedule_active_tracker_tier_now();
                         }
                         TorrentCmd::ReloadFilePolicy { reply } => {
@@ -4765,7 +4764,7 @@ impl TorrentTask {
             None
         };
         self.active_tracker_tier = self.private_tracker_key.map_or(0, |(tier, _)| tier);
-        self.tracker_event = TrackerEvent::Empty;
+        self.tracker_event = TrackerEvent::Started;
         self.schedule_trackers_now();
 
         {

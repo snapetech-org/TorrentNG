@@ -222,6 +222,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/events", get(stream_events))
         .route("/api/v1/session-events", get(list_session_events))
         .route("/api/v1/jobs", get(crate::handlers::list_jobs))
+        .route("/api/v1/jobs/:id", get(crate::handlers::get_job))
         .route("/api/v1/jobs/:id/pause", post(pause_job))
         .route("/api/v1/jobs/:id/resume", post(resume_job))
         .route("/api/v1/jobs/:id/cancel", post(cancel_job))

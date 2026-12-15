@@ -1518,6 +1518,7 @@ name = "rt-api-qbit"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures",
  "hex",
  "rand 0.10.2",
  "reqwest",
