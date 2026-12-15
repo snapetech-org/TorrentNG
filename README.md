@@ -17,6 +17,7 @@ may lack features added since their tag.
 
 | Task | Guide |
 |---|---|
+| Check what works and what needs testing | [Client readiness and remaining work](docs/CLIENT_READINESS.md) |
 | Protect a library before moving or upgrading | [Encrypted backup and restore](docs/BACKUP_RESTORE.md) |
 | Create torrents or find existing data | [Creation and migration rehearsal](docs/LIBRARY_TOOLS.md) |
 | Check an integration, run a watch folder or schedule quiet hours | [Operator jobs](docs/OPERATOR_JOBS.md) |
