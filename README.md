@@ -20,12 +20,15 @@ may lack features added since their tag.
 | Try a download without finding a torrent | [Desktop practice download](docs/DESKTOP.md#try-it-before-adding-your-own-files) |
 | Find a finished file or change a transfer | [Desktop controls](docs/DESKTOP.md#find-finished-downloads) |
 | Install, verify or roll back a Linux bundle | [Portable upgrades and signatures](docs/DESKTOP.md#portable-linux-upgrades) |
+| Verify a Windows, macOS or Linux package | [Desktop signatures and build attestations](packaging/desktop/SIGNING.md#verify-downloaded-files) |
 | Check what works and what needs testing | [Client readiness and remaining work](docs/CLIENT_READINESS.md) |
 | Protect a library before moving or upgrading | [Encrypted backup and restore](docs/BACKUP_RESTORE.md) |
 | Create torrents, seed existing files or recover data | [Creation and migration rehearsal](docs/LIBRARY_TOOLS.md) |
-| Check an integration, run a watch folder or schedule quiet hours | [Operator jobs](docs/OPERATOR_JOBS.md) |
+| Try a migration while keeping the old session | [Staged import and rollback](docs/LIBRARY_TOOLS.md#stage-a-reversible-native-migration) |
+| Schedule watch folders, feeds, rules or quiet hours | [Built-in daemon schedules](docs/OPERATOR_JOBS.md#run-schedules-in-torrentngd) |
+| Require a VPN or recover after a share goes offline | [Protected Linux service](docs/GUARDED_SERVICE.md) |
 | Assign API roles or require a specific disk | [Server access and resource checks](docs/SERVER_GUARDS.md) |
-| Test an automated download and import | [qBittorrent client rehearsal](docs/OPERATOR_JOBS.md#rehearse-a-qbittorrent-import) |
+| Test an automated download and import | [Sonarr and Radarr](docs/OPERATOR_JOBS.md#test-sonarr-and-radarr-imports-locally) or [qBittorrent API](docs/OPERATOR_JOBS.md#rehearse-a-qbittorrent-import) |
 | Test downloads during a recheck, move and media read | [Mixed storage workload](docs/MIXED_WORKLOAD.md) |
 | Check TCP and µTP with libtorrent | [Independent client test](docs/PRACTICE.md#independent-client-check) |
 

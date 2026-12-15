@@ -1,8 +1,8 @@
 # TorrentNG client readiness
 
-**14 December 2026 · source on main · Linux x86-64 development builds**
+**15 December 2026 · source on main · Linux x86-64 development builds**
 
-Of 66 assessment items, **13 are fixed and 53 are partial**.
+Of 66 assessment items, **14 are fixed and 52 are partial**.
 All six previously open areas have some implementation or local evidence.
 The partial items include outstanding product work and external qualification.
 This count includes 12 feature ideas. It measures the scope of the original
@@ -19,7 +19,10 @@ application that will use the API before switching a production library.
 The Tools window brings backup, creation, handoff, support and recurring
 jobs into the desktop app. These helpers require Python 3.11 or newer.
 Ordinary downloads and seeding run without Python.
-The optional interface guard is insufficient for a VPN kill switch.
+For VPN enforcement, run the [protected Linux service](GUARDED_SERVICE.md).
+The standalone interface check only monitors network state. The daemon
+can [run schedules](OPERATOR_JOBS.md#run-schedules-in-torrentngd) without
+Desktop or Python.
 
 For a new user, start with [a local practice transfer](PRACTICE.md) and the
 [desktop setup guide](DESKTOP.md). For an existing library, take an
@@ -28,49 +31,51 @@ and keep the previous client stopped during cutover. On a server, read the
 [access and storage controls](SERVER_GUARDS.md) and
 [operator commands](OPERATOR_JOBS.md) before enabling jobs.
 
-## What changed in this revision
+## What changed on 15 December
 
-- **Starting a download** now includes an optional local practice run on
-  Desktop. The browser can recover a paused batch review after a tab reload.
-- **Protecting files** starts with a removal preview in both interfaces.
-  Removing a library entry while keeping data allows eight seconds to undo.
-  Permanent file deletion has no undo.
-- **Sharing existing data** checks the intended files and the daemon's
-  own verification before starting. Independent client tests caught and
-  corrected transfer stalls in µTP and an incorrect pure v2 handshake check.
-- **Running automation** includes separate active and idle seeding limits,
-  live revocation of scoped native access, and qBittorrent form queries and
-  uploads. The client rehearsal checks the downloaded path and removal.
-
-The changes apply to new builds. No release tag or downloadable package
-was published as part of these checks.
+- **Servers** can restrict traffic to a dedicated Linux VPN device, pin
+  mounted shares and resume after the correct writable volume returns.
+- **Unattended jobs** now run inside the daemon. They include watch folders,
+  magnet feeds, named workflows and quiet hours. A ledger survives restarts.
+- **Migration** can start in a separate paused session. Explicit download
+  roots keep the imported torrents visible after the daemon restarts.
+- **Integration tests** run Sonarr and Radarr against real transfers with
+  generated media. Each uses its own path mapping and import history.
+- **Desktop** enables Linux accessibility by default. Packaging now includes
+  a Windows installer and checks for trusted signing and Mac notarization.
+  No release was signed with production credentials or published in this run.
 
 ## Local verification
 
-Linux development runs passed 785 engine tests, 59 peer-wire tests,
-67 µTP tests and 453 database, API and daemon tests. One manual benchmark
-and a subprocess entry point are ignored during ordinary runs. Desktop
-passed 49 unit tests and a live engine round trip. The opt-in Linux
-AccessKit configuration compiled.
+The 15 December runs passed 1,238 Rust tests across the engine, database,
+native and qBittorrent APIs, migration library and daemon. One subprocess
+entry point was ignored. Eight separate migration integration tests passed,
+including the 15,000-item dry run. Desktop passed 50 unit tests and one engine
+round trip. Chromium passed all 35 applicable checks with 11 viewport
+skips. Another 85 checks covered workflows, release notes, packaging and
+the Linux supervisor. The live Python run passed 14 tests covering
+automation, migration, both media managers and API behavior.
 
-The WebUI passed 110 unit tests and all 35 applicable Chromium checks. Eleven
-viewport-specific cases were skipped. The 51 Python tests passed, covering
-live transfers, server controls, operators, package fixtures and mixed storage
-workloads. The release-note and workflow policy suites passed 75 checks.
-These counts refer to the respective development runs. The catalogue tests
-below were run separately.
+The earlier 14 December runs also covered 59 peer-wire tests, 67 µTP
+tests, 110 WebUI unit tests and a wider set of operator and storage tests.
+The runs overlap. Catalogue benchmarks below identify their own revisions.
 
 | Scope | Evidence and limits |
 |---|---|
 | Transfer lifecycle | Two native processes and a local tracker transferred 48 KiB. The first 32 KiB completed while the other file stayed absent. Selecting the other 16 KiB after a restart produced one completion with zero left. A conflicting deletion was rejected. The [practice test](PRACTICE.md) covers torrent files and magnets. |
 | Cross-client transfers | The [independent client tests](PRACTICE.md#independent-client-check) checked both TCP and µTP in both directions, down to the short final piece. Separate transfers verified generated v1, hybrid and pure v2 data using libtorrent 2.1.3. All peers used local IPv4. |
+| VPN enforcement | In an isolated Linux 6.12 guest a real WireGuard pair carried IPv4, IPv6 and DNS. New default routes through a second device were blocked on TCP and UDP ports 53, 443 and 6881. An unprivileged host relay carried authenticated requests and rejected a bad token. The service stopped and came back with the tunnel. No external provider was used. |
+| Migration | Stopped sessions from qBittorrent-nox 5.1.0 and Transmission 4.1.0-beta.2 loaded twice with original hash, tags, destination and tested limits. [Staging tests](../scripts/test_tng_stage.py) check the API after restart, reject unapproved storage and guard the original session against replacement. |
+| Native jobs | A [daemon restart test](../scripts/test_tng_automation.py) checked watch and feed receipts, an invalid file, restoration after restart and manual bandwidth changes. |
+| Desktop accessibility | The [live Linux check](../scripts/desktop_atspi.py) used Xvfb, AT-SPI and keyboard input for local and remote setup. Orca 48.1 logged the remote option, URL and password prompts during paced navigation. The synthetic token remained masked. Fast tabbing skipped some announcements. No human listening test was performed. |
+| Media managers | [Sonarr 4.0.20.3014 and Radarr 7.0.3.10918](OPERATOR_JOBS.md#test-sonarr-and-radarr-imports-locally) imported local video from two real daemon processes. Both renamed the file through a mapped path and recorded the matching hash in history. After removal through the API, both data copies matched the source. The test used a fictional catalogue record and no indexer. |
 | Import workflow | The [Python client test](../scripts/test_tng_qbit_client.py) used qbittorrent-api 2026.11.0, a temporary daemon and a simulated importer. It checked the reported path, original data, imported copy and both current and pinned results after removal. |
 | Verification | Local v1, hybrid and pure-v2 rechecks reported the two file lengths correctly. The v2 regression test also restarts, changes a stored path and checks rejection of a same-size replacement. See [native controls tests](../scripts/test_tng_controls.py). |
 | Catalogue | A local development daemon built from [d45a3f1](https://github.com/snapetech-org/TorrentNG/commit/d45a3f1) reconciled 50,000 **paused** private entries. Peak resident memory was 239,488 KiB after full sync, 374,128 KiB after a slow reader overlapped changes and 228,048 KiB in the restarted process. These are per-process high-water marks. They do not predict memory with 50,000 active transfers. |
 | Catalogue after the removal fix | With the updated snapshot logic, a separate 10,000-entry run passed full and empty sync, concurrent change while a slow reader held an older snapshot, removal and restart. The three peak resident readings were 106,020 KiB, 130,960 KiB and 85,836 KiB. Do not compare the two library sizes as a before-and-after speed test. |
 | Mixed storage | The [workload replay](MIXED_WORKLOAD.md) verified 16 MiB transfers in both orders on a virtual volume, alone and during a simultaneous read stream, recheck and move. A separate 12 MiB pair requested per-file cache eviction. These debug runs are correctness evidence only. |
-| Packaging | Local Linux builds verified the tarball and Debian package against a temporary key. Each unpacked daemon transferred the practice files using its bundled helper. Upgrade, rollback, modified-file protection and uninstall also passed fixture tests. No production credentials were used. |
-| Media inbox | [Publication tests](../scripts/test_tng_publish.py) checked same-device and cross-device copies on Linux, a simulated sync failure, insufficient reserve, altered payload and destination collision. Neither a physical disk failure nor a live media manager was involved. |
+| Packaging | Local Linux builds verified the tarball and Debian package against a temporary key. Each unpacked daemon transferred the practice files using its bundled helper. Upgrade, rollback, modified-file protection and uninstall also passed fixture tests. An NSIS package built with fixture payloads accepted a temporary Authenticode signature and failed verification after modification. No production credentials were used. |
+| Media inbox | [Publication tests](../scripts/test_tng_publish.py) checked same-device and cross-device copies on Linux, a simulated sync failure, insufficient reserve, altered payload and destination collision. This separate copy test used a local importer. The real managers above used the qBittorrent API. |
 | Browser | Chromium exercised the desktop and phone WebUI with mocked API data, including automatic accessibility checks, screenshot comparisons, large-list navigation and narrow controls. Separately, a 390-pixel browser connected to a real local daemon, switched between two search results, opened speed controls and cleared filters. Manual assistive-technology testing and real devices remain outstanding. |
 
 For a local rerun, use a disposable test host, install the optional
@@ -83,7 +88,7 @@ workflows and long-duration soak results must be checked separately.
 
 ```sh
 cargo build --locked -p torrentngd
-cargo test --locked -p rt-engine -p rt-peer-wire -p rt-utp -p rt-db -p rt-api-native -p rt-api-qbit -p rt-api-transmission -p rt-api-deluge -p torrentngd --lib --bins
+cargo test --locked -p rt-engine -p rt-peer-wire -p rt-utp -p rt-db -p rt-api-native -p rt-api-qbit -p rt-api-transmission -p rt-api-deluge -p rt-migrate -p torrentngd --lib --bins
 TORRENTNGD_BIN="$PWD/target/debug/torrentngd" cargo test --locked --manifest-path crates/torrentng-desktop/Cargo.toml
 TORRENTNGD_BIN="$PWD/target/debug/torrentngd" python3 -m unittest discover -s scripts -p 'test_tng_*.py'
 python3 -m unittest scripts.test_workflow_runner_policy scripts.test_workflow_security scripts.test_release_notes
@@ -141,15 +146,15 @@ command-line tool does not count as a finished graphical workflow.
 | 20 | Partial | **Choose contents before payload transfer**<br>WebUI supports mixed batch review, nested folder and filtered selection, available space, paused staging, a confirmed discard that keeps data and metadata-only magnet retrieval. Desktop reviews files on the local engine or a native server. | Resolve payload collisions before starting. Test very large trees and add nested batch selection to Desktop. |
 | 21 | Partial | **Finish the download journey**<br>[Desktop](DESKTOP.md#find-finished-downloads) offers folder access, path copying, opt-in alerts and a completion window using the latest 200 stored state changes. It excludes resumed or rechecked seeds. | Test real OS delivery and remote handoff. Add persistent cursors for gaps beyond the retained window and Windows notification centre integration. |
 | 22 | Partial | **Give closing the window a clear meaning**<br>Desktop distinguishes minimizing from quitting and local from remote operation. | Verify suspend, logout and graceful Windows exit. Add tray behavior. |
-| 23 | Partial | **Ship an obvious, trusted install and upgrade**<br>The [packager](../packaging/desktop/SIGNING.md) supports optional signing and verification. Linux portable upgrades, rollback, uninstall and wrong-key rejection were exercised locally. | Configure trusted release credentials, qualify signed platform packages, notarization and update recovery. No production artifact was signed or published. |
+| 23 | Partial | **Ship an obvious, trusted install and upgrade**<br>The [packaging workflow](../packaging/desktop/SIGNING.md) builds a per-user Windows installer, Linux archive and Debian package, and a Mac disk image. Trusted Mac builds add a signed installer package. The manual workflow checks signatures, notarization, extracted Mac payloads and provenance. | Provision production identities and exercise real platform installs, upgrades and rollback with those signatures. |
 | 24 | Partial | **Explain why a torrent is waiting**<br>Opening transfer status in WebUI ranks disk availability, lifecycle, outstanding jobs, peer and tracker evidence and configured limits. It explains a safe next action and can refresh the evidence. | Apply the same ranking on Desktop. Test mixed failures, localized guidance and changes while the panel is open. |
 | 25 | Partial | **Put speed and queue controls within reach**<br>Both clients expose speed and queue controls. Transfer details show whether a shared ceiling or a per-torrent cap is lower. Desktop can repeat quiet-hours schedules. | Test actual enforcement with multiple competing peers. Add one-off expiry and explicit force-start semantics. |
 | 26 | Fixed | **Give a first-time user a useful empty screen**<br>An empty WebUI offers a first download. An empty search offers a reset. Desktop offers an add action. | Observe new users completing the journey on real installations. |
-| 27 | Partial | **Offer a verifiable network policy**<br>A required Linux interface can be checked in an isolated namespace at startup and during operation. | This is a process guard. It does not bind every socket or prevent leakage. Prove DNS, IPv6, route changes, proxy behavior and reconnection before promising VPN enforcement. |
+| 27 | Partial | **Offer a verifiable network policy**<br>The [Linux supervisor](GUARDED_SERVICE.md) restricts network traffic by interface index in a dedicated namespace, isolates DNS, stops on changes and restarts after stable recovery. | Qualify external providers and TUN devices. Local Windows, Mac and ordinary desktop sessions lack this protection. |
 | 28 | Partial | **Make tracker identity explicit and portable**<br>Settings show app build, HTTP user agent and peer ID family. An isolated test confirmed distinct per-install suffixes, restart persistence and omission of the suffix from the settings response. | Verify identity portability across platforms and tracker-specific acceptance. A restored session must never run concurrently with its original. |
-| 29 | Partial | **Stop work when the intended disk is missing**<br>An optional volume marker rejects startup or shuts down the whole daemon after detected loss. | Per-device suspension, race-free write protection, NAS remount and recovery on the correct device remain open. Polling has a detection interval. |
+| 29 | Partial | **Stop work when the intended disk is missing**<br>The Linux supervisor pins the mount view and checks mount identity, the marker, writable state and sync probes. It waits for a stable return and exclusive session ownership before restarting. | Recovery stops the entire service. The host must restore the mount. Exercise a stalled server and per-pool isolation on hardware. |
 | 30 | Partial | **Turn backup and restore into a user feature**<br>Desktop Tools can inspect a local session, create keys, encrypt a backup, verify it and restore to a separate folder. The [backup guide](BACKUP_RESTORE.md) explains key custody. Downloaded files are excluded. | Automate payload reconciliation and a transactional, reversible cutover. Losing the private key prevents decryption. |
-| 31 | Partial | **Build a guided migration with an exit path**<br>Desktop Tools and [library commands](LIBRARY_TOOLS.md) scan source metadata and verify existing pieces without modifying the source. | Import source-client labels, priorities, counters and limits with a per-field comparison and a rollback transaction. |
+| 31 | Partial | **Build a guided migration with an exit path**<br>The [staged import](LIBRARY_TOOLS.md#stage-a-reversible-native-migration) compares source and target settings, checks approved storage, imports paused and leaves the previous session available. | Add the staged cutover to Desktop and compare more client versions, renamed layouts and inherited settings. Rolling back a session cannot revert payload writes. |
 | 32 | Partial | **Make remote setup recoverable**<br>Server profiles, capacity checks and verified paused submissions are available through Desktop Tools and the CLI. Scope tokens can be revoked on the server while running. | Add device pairing, credential vaults, native profile editing and Bridge-specific setup diagnostics. |
 | 33 | Partial | **Test the release people actually replace their client with**<br>Both the Linux tarball and the extracted Debian package ran the packaged helper and bundled daemon through a two-session magnet transfer, restart and shared-file protection. Local development signatures were verified with a disposable key. | Exercise clean installs and upgrades of final signed release binaries on supported operating systems and architectures. |
 
@@ -160,17 +165,17 @@ command-line tool does not count as a finished graphical workflow.
 | 34 | Fixed | **Expose the controls people use every day**<br>Desktop reads server capabilities and exposes categories, tag edits, display names, moves, tracker edits, queue order, speed, file priority and diagnostics. Edits recheck reviewed metadata. Tracker paths and query parameters stay hidden. | Qualify Bridge compatibility separately. Test competing edits, very large moves and tracker tier ordering. The native round trip covers a single torrent. |
 | 35 | Partial | **Keep large selections safe across filters**<br>WebUI shows hidden selections, tracks identities across pages and refuses incomplete selection fetches. | Test concurrent collection changes, expiration and bulk operations under churn. |
 | 36 | Partial | **Design a phone layout around current transfers**<br>Phone rows show progress, state, speed and remaining time. Users can switch to the table. A bottom toolbar and secondary controls were exercised at 320, 390 and 430 CSS pixels. | Test the full journey with large text, RTL, assistive technology and real touch devices. |
-| 37 | Partial | **Bring desktop accessibility and languages closer to WebUI**<br>[Desktop settings](DESKTOP.md#language-and-accessibility) offer English, French, German and Spanish labels for common tasks and scaling to 200%. Linux has an optional AccessKit build. Local and remote connection forms render at large scale in each language. | Translate advanced operations and remaining messages. Qualify screen readers, RTL layout, fonts and long content on actual operating systems. |
+| 37 | Partial | **Bring desktop accessibility and languages closer to WebUI**<br>[Desktop](DESKTOP.md#language-and-accessibility) enables AccessKit by default and tests setup in four languages. The live Linux test checks field labels, keyboard navigation, masked text and Orca speech prompts. | Check rapid navigation, audible speech and full workflows in Orca, VoiceOver and NVDA. Check RTL, fonts, long strings and advanced translations. |
 | 38 | Partial | **Explain connectivity without guesswork**<br>Settings can watch for new parsed TCP and µTP greetings over 60 seconds, by IPv4 or IPv6. A live loopback check verified TCP evidence and restart reset. The result does not claim internet or VPN reachability. | Test external inbound reachability from a separately controlled host, mapping expiry, router controls, CGNAT, VPN and IPv6 routes. |
 | 39 | Partial | **Close protocol gaps by measured demand**<br>Direct µTP and TCP transfers in both directions passed on IPv4 loopback with libtorrent. Direct v2 connections accept the expected truncated digest even when the optional hybrid upgrade flag is absent. See the [transport checks](PRACTICE.md#independent-client-check). | Qualify IPv6 listeners, packet loss, NAT traversal, proxies, mixed transports and additional clients. Private outgoing peers still use TCP. |
 | 40 | Partial | **Turn tracker editing into a private-library workflow**<br>Desktop checks advertised capability, hides private tracker paths, confirms tracker changes and protects the final private tracker. WebUI also supports tracker patches. | Add tier-preserving bulk review, passkey rotation and site-specific validation across clients. |
 | 41 | Partial | **Put private tracker rules in one place**<br>[Commitment checks](OPERATOR_JOBS.md) compare supplied site policy, local progress and recorded credit from Desktop or CLI. | Obtain tracker-specific freshness information and handle mixed policy conflicts without treating local upload as tracker credit. |
-| 42 | Partial | **Complete the feed and watch-folder journey**<br>Desktop and CLI preview and apply folder and feed jobs. Atomic receipts prevent concurrent workers from claiming the same item. Ambiguous submissions require reconciliation. | Add graphical per-item recovery, a feed-result inbox and remote credential rotation. Recurrence from Desktop stops at quit. |
-| 43 | Partial | **Make recurring rules inspectable**<br>The rule preview can replay retained event evidence from Desktop and CLI. Watch and feed jobs record durable claims and interrupted results. | Extend receipts to each workflow action. Add loop prevention, ordered multi-event replay and targeted retries. |
-| 44 | Partial | **Offer household and server scheduling**<br>[Quiet hours](OPERATOR_JOBS.md#time-zones-and-network-conditions) supports named time zones, daylight-saving changes, next transitions, optional playback, battery and metered markers and repeated desktop runs. Manual changes stop automatic restoration. | Add a calendar editor, platform condition detection and unattended daemon execution. Current limits may remain when Desktop quits. |
-| 45 | Partial | **Manage incomplete data and handoff to media tools**<br>Desktop and CLI can publish a verified copy to a Linux media inbox through separate staging without replacing an existing destination. | Exercise the full lifecycle with media managers and qualify cross-volume interruption and native incomplete-folder handling. |
-| 46 | Partial | **Prove recovery on real storage**<br>Local tests cover restart, shared deletion and lost volume markers. | Qualify network mounts, read-only media, power loss and interrupted storage work on actual devices and filesystems. |
-| 47 | Partial | **Publish working integration recipes**<br>An [import rehearsal](OPERATOR_JOBS.md#rehearse-a-qbittorrent-import) uses the Python qBittorrent client for login, category, paused add, start, completion, file listing and removal. The test importer checks the copy and retains the download. | Run supported versions of real media managers with their own path translations, naming rules, history and cleanup. |
+| 42 | Partial | **Complete the feed and watch-folder journey**<br>Desktop and CLI preview jobs. The daemon can run watch folders and magnet feeds unattended and records durable receipts. Ambiguous submissions require review. | Add graphical per-item recovery, a feed-result inbox and remote credential rotation. |
+| 43 | Partial | **Make recurring rules inspectable**<br>Native jobs retain attempts across restarts. The CLI inspects the ledger and can release individual unconfirmed submissions after review. | Add action-level receipts, loop detection for interacting rules and ordered multi-event replay. |
+| 44 | Partial | **Offer household and server scheduling**<br>[Native schedules](OPERATOR_JOBS.md#run-schedules-in-torrentngd) continue after Desktop quits. They support weekday and overnight windows, time zones, condition markers and manual changes. | Add a calendar editor and native playback, power and network condition detection. |
+| 45 | Partial | **Manage incomplete data and handoff to media tools**<br>Desktop and CLI can publish a verified copy to a Linux inbox. Both real managers also completed mapped imports through the qBittorrent API. | Test interrupted cross-volume handoff and native incomplete-folder handling. |
+| 46 | Partial | **Prove recovery on real storage**<br>The [storage test](GUARDED_SERVICE.md#reproduce-the-checks) used actual NFSv4.2 and SMB 3.1.1 mounts with client and server in one Linux VM per protocol. It checked missing, incorrect and read-only volumes, restored verified progress and detected same-size corruption before verifying the repair. | Test physical NAS power loss, network partitions, hung I/O and interrupted moves on separate machines. |
+| 47 | Fixed | **Publish working integration recipes**<br>The [reproducible integration test](OPERATOR_JOBS.md#test-sonarr-and-radarr-imports-locally) runs real Sonarr and Radarr builds through download-client validation, queue matching, import, rename, history and removal with data retained. | This covers completed download handling. Live indexer grabs, manager-initiated deletion and separate NAS hosts are outside the tested recipe. |
 | 48 | Partial | **Separate remote users and automation privileges**<br>Viewer, operator and fixed-folder inbox bearer tokens have separate native privileges. The running server reloads the scope file and denies scoped access on missing or invalid configurations. Uploads recheck the token before committing. | Add per-user browser sessions and scoped Bridge and compatibility access. Exercise established streams under revocation. |
 | 49 | Partial | **Measure performance by workload and release**<br>A [Linux workload runner](MIXED_WORKLOAD.md) records executable digest, payload throughput, per-process CPU seconds per GiB, peak memory, service latency and read percentiles. Local development trials verified the data. | Publish repeated matched hardware and release results, comparisons and power measurements. |
 | 50 | Partial | **Make release quality legible**<br>Build IDs, a linked readiness register, package signature checks, mixed workload reports and platform-specific setup guides distinguish development evidence from releases. | Qualify each published asset and surface current hosted workflow results, signatures and support limits at release time. |
@@ -186,12 +191,12 @@ command-line tool does not count as a finished graphical workflow.
 | 55 | Partial | **Show a transfer timeline that answers “What changed?”**<br>WebUI gives event-specific explanations, timestamps and state transitions. It distinguishes completed data and renewed download demand from transitions that have no recorded cause. | Persist explicit actor, reason and correlation IDs for workflow and operator actions. Never infer causality from event order. |
 | 56 | Partial | **Show the space a removal would actually free**<br>Both main clients show the removal impact across a selection. Estimates use allocated blocks where available and exclude hardlinks and unmeasured files. Shared files block payload deletion. | Measure on snapshot, reflink, network and Windows filesystems. Exact post-deletion space is filesystem dependent. |
 | 57 | Partial | **Find existing bytes before downloading again**<br>Desktop and CLI find and verify renamed data. They can stage a new copy, or adopt a complete original layout in place after preview and a native recheck. | Add direct adoption of incomplete or remapped trees with a comparison of network bytes avoided and safe conflict resolution. |
-| 58 | Partial | **Rehearse a migration while the old client keeps working**<br>The desktop migration rehearsal reads metainfo and candidate storage, checks pieces and leaves the old session untouched. | Compare importable policy fields, concurrent changes and reversible cutover without overlapping writers. |
+| 58 | Partial | **Rehearse a migration while the old client keeps working**<br>Read-only previews compare importable policies and file selection. Staging checks source torrent hashes and trackers again and makes a new paused session. | Stop the old writer for cutover. Add a consistent snapshot of changing resume metadata and a guided desktop rollback. |
 | 59 | Partial | **Replay a proposed rule against last week**<br>Desktop Tools and CLI can replay proposed rules against retained history, report conflicts and flag missing evidence. Preview executes no real actions. | Cover ordered event chains, path-specific results and loop prevention. |
 | 60 | Partial | **Offer “Finish this first” with a realistic window**<br>Desktop and CLI expose a timed priority boost with rate-based estimates, explicit restoration and a recovery ledger. Manual priority changes are preserved. | Move expiry into the server for client disconnection. Include source availability in predicted finish times. |
 | 61 | Partial | **Give active media playback priority over maintenance**<br>Playback markers can reduce rates. A mixed workload measures read service latency during verification, moves and transfers. | Integrate playback-aware disk maintenance, starvation bounds and realistic media-server tests. |
 | 62 | Partial | **Schedule seeding by scarcity and commitments**<br>Desktop and CLI present seeding advice using observed connections, ratios and supplied site commitments without automatically stopping torrents. | Test freshness and tracker-specific allowances before automatic scheduling. Connected seeds do not measure total copies. |
 | 63 | Partial | **Send a download to the right machine**<br>Desktop Tools and CLI compare named native servers, check for duplicate data and free space, and send a torrent paused to a chosen profile. | Add pairing, a profile editor, WebUI routing and Bridge support. Profile definitions currently use a local file. |
 | 64 | Partial | **Offer a built-in practice download**<br>Desktop offers a first-run practice download with a progress log, temporary sessions and automatic cleanup. Both Linux bundles completed this transfer with Python installed. | Package or replace the Python dependency for a one-click experience on clean machines. Check real screen readers and macOS and Windows installers. |
-| 65 | Partial | **Give integrations a self-test before migration**<br>Desktop and CLI compare native and qBittorrent catalogues without changing either client. A separate [disposable integration test](OPERATOR_JOBS.md#rehearse-a-qbittorrent-import) checks writes using an independent API client. | Add a guided application-specific test with actual media managers, their import histories and a separate path map per host. |
+| 65 | Partial | **Give integrations a self-test before migration**<br>Desktop and CLI compare API catalogues. A disposable application-specific test adds real Sonarr and Radarr imports with mapped paths and matching history. | Add a guided check of the operator’s own manager profiles and host-specific paths. |
 | 66 | Partial | **Support search without making it a prerequisite**<br>Ctrl or Command plus K searches the connected server beyond the loaded page and opens common actions. Choosing a result cancels older pending search text. | Add saved feed results and optional approved external sources with an explicit privacy choice. |

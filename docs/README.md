@@ -44,6 +44,16 @@ Supported features vary by client; the compatibility guides list the limits.
 
 ## Deploy And Operate
 
+- [Installation and verification](../packaging/desktop/SIGNING.md) covers
+  signatures, attestation and the release workflow.
+- [Linux VPN and storage recovery](GUARDED_SERVICE.md) covers a dedicated
+  network namespace, protected mounts and checks before restarting.
+- [Trial migration](LIBRARY_TOOLS.md#stage-a-reversible-native-migration)
+  prepares a paused session with explicit download folders.
+- [Native automation](OPERATOR_JOBS.md#run-schedules-in-torrentngd) and
+  [media manager tests](OPERATOR_JOBS.md#test-sonarr-and-radarr-imports-locally)
+  cover unattended jobs and completed downloads.
+- [Client readiness](CLIENT_READINESS.md) lists the tested scope and gaps.
 - [TorrentNG client deployment guide](NATIVE_DEPLOYMENT.md) - production
   `torrentngd` deployment with Compose, systemd, Kubernetes, metrics, and certification.
 - [DEPLOYMENT.md](DEPLOYMENT.md) - compatible-client WebUI/API deployment.
