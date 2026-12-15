@@ -1236,6 +1236,57 @@ pub fn get_torrent_limits(conn: &Connection, info_hash: &str) -> Result<TorrentL
     })
 }
 
+/// Restore temporary priority at startup and while the engine owns live boosts.
+/// A normal priority edit deletes its timer in the same transaction.
+pub fn expire_file_boosts(
+    db: &mut Connection,
+    now: i64,
+    retention: usize,
+) -> Result<(bool, Vec<String>), DbError> {
+    // Reserve the WAL writer before reading. The crash log can commit
+    // concurrently and would invalidate a deferred read snapshot.
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let due = {
+        let mut stmt = tx.prepare(
+            "SELECT b.info_hash,b.file_index,b.expires FROM file_boosts b
+          LEFT JOIN torrents t ON t.info_hash=b.info_hash
+          LEFT JOIN torrent_files f ON f.info_hash=b.info_hash AND f.file_index=b.file_index
+          WHERE b.expires<=?1 OR t.state IS NULL OR t.state != 'downloading'
+           OR f.priority IS NULL OR f.priority != 2 OR f.wanted=0 OR f.completed_bytes>=f.length",
+        )?;
+        let rows = stmt.query_map([now], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut changed = std::collections::BTreeSet::new();
+    for (hash, index, expires) in due {
+        tx.execute(
+            "DELETE FROM file_boosts WHERE info_hash=?1 AND file_index=?2",
+            params![hash, index],
+        )?;
+        if tx.execute("UPDATE torrent_files SET priority=1 WHERE info_hash=?1 AND file_index=?2 AND priority=2 AND wanted=1",params![hash,index])?==1 {
+            crate::append_session_event_in_tx(&tx,&crate::SessionEventRow{
+                event_id:None,occurred_at:now,info_hash:Some(hash.clone()),kind:"file_priorities_updated".into(),message:Some("temporary priority restored".into()),
+                payload:serde_json::json!({"file_ids":[index],"priority":1,"actor":"daemon","reason":if expires<=now{"expired"}else{"inactive_or_complete"}}).to_string()
+            })?;
+            changed.insert(hash);
+        }
+    }
+    if !changed.is_empty() {
+        crate::prune_session_events_in_tx(&tx, retention)?;
+    }
+    let active = tx.query_row("SELECT EXISTS(SELECT 1 FROM file_boosts)", [], |r| {
+        r.get::<_, bool>(0)
+    })?;
+    tx.commit()?;
+    Ok((active, changed.into_iter().collect()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -189,7 +189,7 @@ space is reserved on the server by this preflight.
 
 ## Give one file temporary priority
 
-`scripts/tng_finish.py` runs in the foreground for a bounded time. Choose
+`scripts/tng_finish.py` sets a timer on the daemon. Choose
 the native torrent hash and original `file_index` from the files API. Its
 index can differ from the displayed row when a torrent contains padding.
 Preview first, then repeat with `--apply` to raise the priority from normal
@@ -202,16 +202,20 @@ python3 scripts/tng_finish.py "$HASH" 3 --token-file /private/tng.token --ledger
 
 The command operates on an active download and leaves skipped, paused and
 already high-priority files alone. It leaves the rest of the queue and
-sequential mode unchanged. Every five seconds it reads the selected file's
+sequential mode unchanged. The daemon stores the priority and deadline in
+one transaction. It checks for expiry, inactivity and completion about every
+five seconds and at startup. An explicit priority edit cancels the timer,
+including another High. Disconnecting the client does not cancel the boost.
+
+Add `--watch` with `--apply` to follow progress. Every five seconds it reads the selected file's
 verified bytes. After at least three consecutive intervals of positive
-progress it reports a range based on the observed rates. Unknown, stalled,
+progress with connected sources it reports a range based on the observed rates. Unknown, stalled,
 widely varying or stale observations suppress the estimate. This is a
 recent trend. It cannot predict whether a peer will stay connected.
 
-Completion, expiry, pausing, Ctrl+C and normal termination restore the
-original priority if the entry still matches and remains high. The command
-preserves a manual change to normal or skipped priority. Avoid running
-competing priority rules. A service outage, force kill or power loss can
+Older daemons require explicit `--foreground`. Only in that mode the helper
+restores priority on completion, expiry, pause or normal interruption.
+Avoid competing edits during a foreground run. A service outage, force kill or power loss can
 leave high priority set. Inspect the same server and use the same URL,
 hash, index and ledger to reconcile the interrupted job.
 

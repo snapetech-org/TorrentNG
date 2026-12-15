@@ -3028,6 +3028,37 @@ pub async fn list_torrent_files(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoostRequest {
+    pub index: u32,
+    pub seconds: u32,
+}
+
+pub async fn boost_torrent_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(hash): Path<String>,
+    Json(req): Json<BoostRequest>,
+) -> Response {
+    if let Some(r) = require_mutation_auth(&state, &headers) {
+        return r;
+    }
+    if let Err(e) = validate_native_info_hash(&hash) {
+        return api_bad_request(e);
+    }
+    let Some(engine) = &state.engine else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match engine.boost_file(hash, req.index, req.seconds).await {
+        Ok(()) => {
+            Json(serde_json::json!({"index":req.index,"seconds":req.seconds,"managed_by":"daemon"}))
+                .into_response()
+        }
+        Err(e) => api_bad_request(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
 pub struct FilePriorityPatchItem {
     pub index: u32,
     pub priority: Option<i64>,

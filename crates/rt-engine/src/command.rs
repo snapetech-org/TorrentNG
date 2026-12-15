@@ -1822,6 +1822,7 @@ pub(crate) enum EngineCmd {
         reply: oneshot::Sender<CmdResult<rt_db::TransferOwner>>,
     },
     UpdateFilePriorities {
+        boost_seconds: Option<u32>,
         info_hash: String,
         file_ids: Vec<u32>,
         priority: i64,

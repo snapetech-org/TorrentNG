@@ -29,6 +29,7 @@ use crate::torrent_task::TorrentCmd;
 use rt_metrics::ResourceGovernor;
 
 pub(super) struct EngineRuntimeState {
+    pub(super) has_file_boosts: bool,
     pub(super) torrent_chans: RuntimeTorrentMap<mpsc::Sender<TorrentCmd>>,
     pub(super) torrent_tasks: RuntimeTorrentMap<JoinHandle<()>>,
     pub(super) tier_controller: TierController<String>,
@@ -360,6 +361,7 @@ where
 impl EngineRuntimeState {
     pub(super) fn new(tier_controller: TierController<String>) -> Self {
         Self {
+            has_file_boosts: true,
             torrent_chans: RuntimeTorrentMap::new(),
             torrent_tasks: RuntimeTorrentMap::new(),
             tier_controller,

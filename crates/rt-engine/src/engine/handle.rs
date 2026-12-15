@@ -817,9 +817,24 @@ impl EngineHandle {
         let info_hash = canonical_info_hash_checked(info_hash)?;
         let (reply, rx) = tokio::sync::oneshot::channel();
         self.send_command(EngineCmd::UpdateFilePriorities {
+            boost_seconds: None,
             info_hash,
             file_ids,
             priority,
+            reply,
+        })
+        .await?;
+        await_engine_reply(rx).await
+    }
+
+    /// Only elevate one already-wanted normal file. Expiry belongs to the daemon.
+    pub async fn boost_file(&self, info_hash: String, index: u32, seconds: u32) -> CmdResult<()> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send_command(EngineCmd::UpdateFilePriorities {
+            info_hash: canonical_info_hash_checked(info_hash)?,
+            file_ids: vec![index],
+            priority: 2,
+            boost_seconds: Some(seconds),
             reply,
         })
         .await?;

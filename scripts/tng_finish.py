@@ -1,17 +1,17 @@
-#!/usr/bin/env python3
 """Temporarily prioritize a wanted file in one TorrentNG download."""
 import argparse
+import itertools
 import json
 import math
-from pathlib import Path
 import re
 import signal
 import sqlite3
 import sys
 import time
+from pathlib import Path
 from urllib import error
 
-from tng_ops import connection_args, connect, Ledger, V1
+from tng_ops import V1, Ledger, connect, connection_args
 
 
 def estimate(samples, length):
@@ -19,7 +19,7 @@ def estimate(samples, length):
     if len(samples) < 4:
         return None
     rates = []
-    for (t0, b0), (t1, b1) in zip(samples, samples[1:]):
+    for (t0, b0), (t1, b1) in itertools.pairwise(samples):
         if b0 is None or b1 is None or b1 <= b0 or not 2 <= t1 - t0 <= 30:
             return None
         rates.append((b1 - b0) / (t1 - t0))
@@ -37,6 +37,7 @@ def observe(api, key, index):
     if not file:
         raise ValueError('File unavailable')
     return {'added_at': data['added_at'], 'length': file['length'], 'priority': file['priority'],
+            'sources': max(data.get('num_peers', 0), data.get('num_seeds', 0)),
             'verified': file.get('verified_bytes'), 'state': data['state']}
 
 
@@ -111,6 +112,31 @@ def run(api, ledger, key, index, seconds, apply=False, emit=print, interrupted=l
     return {'status': reason, 'cleanup': cleanup}
 
 
+def managed(api, ledger, key, index, seconds, apply=False, watch=False, emit=print):
+    preview = run(api, ledger, key, index, seconds)
+    if not apply or preview['status'] != 'would_prioritize':
+        return preview
+    receipt = api(V1 + '/torrents/' + key + '/boost', 'POST', {'index': index, 'seconds': seconds})
+    if receipt.get('managed_by') != 'daemon':
+        raise ValueError('Server did not confirm a timer')
+    outcome = {'status': 'prioritized', **receipt}
+    if not watch:
+        return outcome
+    emit(outcome)
+    deadline = time.monotonic() + seconds
+    samples = []
+    while time.monotonic() < deadline:
+        current = observe(api, key, index)
+        if (current['added_at'] != preview['added_at'] or current['priority'] != 2
+                or current['state'] != 'downloading' or current['verified'] == current['length']):
+            break
+        samples = (samples + [(time.monotonic(), current['verified'])])[-7:] if current['sources'] else []
+        emit({'status': 'watching', 'verified_bytes': current['verified'], 'sources': current['sources'],
+              'eta_seconds_range': estimate(samples, current['length'])})
+        time.sleep(max(0, min(5, deadline - time.monotonic())))
+    return {'status': 'watch_ended', 'managed_by': 'daemon'}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('hash', help='Native info hash')
@@ -118,11 +144,15 @@ def main():
     connection_args(parser)
     parser.add_argument('--ledger', required=True, type=Path)
     parser.add_argument('--minutes', type=int, default=30)
+    parser.add_argument('--watch', action='store_true', help='Monitor verified progress after setting a timer')
+    parser.add_argument('--foreground', action='store_true', help='Legacy client-managed timer for old daemons')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--apply', action='store_true')
     mode.add_argument('--restore', action='store_true', help='Undo an interrupted run using its ledger')
     args = parser.parse_args()
     key = args.hash.lower()
+    if args.watch and (args.foreground or not args.apply):
+        parser.error('--watch requires --apply with a daemon-managed timer')
     if not re.fullmatch(r'[a-f0-9]{40}(?:[a-f0-9]{24})?', key) or args.index < 0 or not 1 <= args.minutes <= 1440:
         parser.error('Use a 40 or 64 digit hash, nonnegative index and 1 to 1440 minutes')
     api = connect(args)
@@ -137,9 +167,12 @@ def main():
         if args.restore:
             emit({'cleanup': restore(api, ledger, key, args.index)})
         else:
-            signal.signal(signal.SIGINT, cancel)
-            signal.signal(signal.SIGTERM, cancel)
-            outcome = run(api, ledger, key, args.index, args.minutes * 60, args.apply, emit, lambda: cancelled)
+            if args.foreground:
+                signal.signal(signal.SIGINT, cancel)
+                signal.signal(signal.SIGTERM, cancel)
+                outcome = run(api, ledger, key, args.index, args.minutes * 60, args.apply, emit, lambda: cancelled)
+            else:
+                outcome = managed(api, ledger, key, args.index, args.minutes * 60, args.apply, args.watch, emit)
             emit(outcome)
             if outcome['status'] in ('restore_pending', 'needs_an_active_normal_priority_file_with_known_progress'):
                 return 2
@@ -152,4 +185,4 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except (error.HTTPError, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-        sys.exit('Could not confirm file priority. Check the same server, then use --restore with this ledger.')
+        sys.exit('Could not confirm file priority. Check the same server. Use --restore only for a legacy foreground job.')

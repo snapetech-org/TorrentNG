@@ -13,13 +13,13 @@ use axum::{
 use crate::{
     handlers::{
         add_torrent, add_torrent_peers, add_torrent_tags, apply_rss_rules, auth_login, auth_logout,
-        auth_settings, bulk_action, cancel_job, categories, create_tag, cross_seed,
-        delete_category, delete_saved_json, delete_tag, delete_torrent, describe_crash_safety_path,
-        diagnose_torrent, engine_commands, engine_diagnostics, get_crash_safety, get_torrent,
-        get_user_agent, health, list_json_map, list_session_events, list_torrent_files,
-        list_torrent_trackers, list_torrents, list_workflow_runs, live_torrent_stats, logs,
-        metrics, patch_torrent_files, patch_torrent_trackers, pause_job, pause_torrent,
-        put_crash_safety, reannounce_torrent, recheck_torrent, remove_torrent_tags,
+        auth_settings, boost_torrent_file, bulk_action, cancel_job, categories, create_tag,
+        cross_seed, delete_category, delete_saved_json, delete_tag, delete_torrent,
+        describe_crash_safety_path, diagnose_torrent, engine_commands, engine_diagnostics,
+        get_crash_safety, get_torrent, get_user_agent, health, list_json_map, list_session_events,
+        list_torrent_files, list_torrent_trackers, list_torrents, list_workflow_runs,
+        live_torrent_stats, logs, metrics, patch_torrent_files, patch_torrent_trackers, pause_job,
+        pause_torrent, put_crash_safety, reannounce_torrent, recheck_torrent, remove_torrent_tags,
         reset_auth_settings, reset_crash_safety, restart_engine, resume_job, resume_torrent,
         rtorrent_settings, run_json_workflow, save_rtorrent_settings, session_features,
         session_settings, set_torrent_category, set_transfer_owner, set_user_agent, sidebar_facets,
@@ -208,6 +208,9 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/settings/crash-safety/path",
             get(describe_crash_safety_path),
+        )
+        .route(
+            "/api/v1/torrents/:hash/boost",post(boost_torrent_file),
         )
         .route(
             "/api/v1/torrents/:hash/files",

@@ -2302,6 +2302,11 @@ impl Engine {
                 }),
             );
         }
+        startup_try!(engine
+            .reap_file_boosts()
+            .await
+            .map_err(anyhow::Error::msg)
+            .context("recovering temporary file priorities"));
         startup_try!(engine.load_persisted_torrents().await);
         startup_try!(engine.resume_recovered_recheck_jobs().await);
         startup_try!(engine.resume_recovered_storage_jobs().await);
@@ -2471,6 +2476,11 @@ impl Engine {
                     }
                 }
                 _ = tier_tick.tick() => {
+                    if self.runtime.has_file_boosts {
+                        if let Err(error) = self.reap_file_boosts().await {
+                            warn!(%error, "file priority restoration will retry");
+                        }
+                    }
                     if self.config.runtime.torrent_tiers_enabled {
                         self.promote_due_tracker_torrents(Instant::now()).await;
                         self.reconcile_activity_tiers().await;
@@ -4241,10 +4251,12 @@ impl Engine {
                 info_hash,
                 file_ids,
                 priority,
+                boost_seconds,
                 reply,
             } => {
+                self.runtime.has_file_boosts |= boost_seconds.is_some();
                 match self
-                    .update_file_priorities_inner(&info_hash, file_ids, priority)
+                    .update_file_priorities_inner(&info_hash, file_ids, priority, boost_seconds)
                     .await
                 {
                     // A restored seed usually has no task to receive ReloadFilePolicy.
@@ -5113,11 +5125,29 @@ impl Engine {
         Ok(())
     }
 
+    async fn reap_file_boosts(&mut self) -> CmdResult<()> {
+        let retention = self.config.logging.event_retention;
+        let (active, changed) = self
+            .run_db("expire_file_boosts", move |db| {
+                rt_db::detail_row::expire_file_boosts(db, unix_now_i64(), retention)
+                    .map_err(|e| e.to_string())
+            })
+            .await?;
+        self.runtime.has_file_boosts = active;
+        for hash in changed {
+            if let Err(error) = self.reload_torrent_file_policy(&hash).await {
+                warn!(%error,"priority restored on disk but actor refresh failed");
+            }
+        }
+        Ok(())
+    }
+
     async fn update_file_priorities_inner(
         &self,
         info_hash: &str,
         file_ids: Vec<u32>,
         priority: i64,
+        boost_seconds: Option<u32>,
     ) -> CmdResult<bool> {
         self.ensure_torrent_jobs_idle(info_hash).await?;
         let state = self
@@ -5127,6 +5157,20 @@ impl Engine {
             .get(info_hash)
             .ok_or_else(|| format!("torrent {info_hash} not found"))?
             .state;
+        let expires = if let Some(seconds) = boost_seconds {
+            if !(1..=86400).contains(&seconds)
+                || priority != 2
+                || file_ids.len() != 1
+                || state != TorrentState::Downloading
+            {
+                return Err(
+                    "Boost needs an active download and a duration from 1 to 86400 seconds".into(),
+                );
+            }
+            Some(unix_now_i64().saturating_add(i64::from(seconds)))
+        } else {
+            None
+        };
         let priority = priority.clamp(0, 2);
         let wanted = priority > 0;
         let ids = file_ids
@@ -5140,6 +5184,8 @@ impl Engine {
             Some("torrent file priorities updated"),
             serde_json::json!({
                 "file_ids": event_file_ids,
+                "expires": expires,
+                "reason": if expires.is_some() {"timed_boost"} else {"selection_edit"},
                 "priority": priority,
                 "wanted": wanted,
             }),
@@ -5162,6 +5208,15 @@ impl Engine {
                             .ok()
                             .is_some_and(|file_id| ids.contains(&file_id))
                     {
+                        if expires.is_some()
+                            && (!file.wanted
+                                || file.priority != 1
+                                || file.length <= file.completed_bytes)
+                        {
+                            return Err(
+                                "Boost requires a wanted incomplete file at normal priority".into(),
+                            );
+                        }
                         expanded |= wanted && !file.wanted;
                         file.priority = priority;
                         file.wanted = wanted;
@@ -5172,6 +5227,30 @@ impl Engine {
                     return Err(format!("no matching files for torrent {info_hash_owned}"));
                 }
                 let tx = db.transaction().map_err(|e| e.to_string())?;
+                // An explicit edit, even another High, supersedes the timer.
+                if apply_all {
+                    tx.execute(
+                        "DELETE FROM file_boosts WHERE info_hash=?1",
+                        [&info_hash_owned],
+                    )
+                    .map_err(|e| e.to_string())?;
+                } else {
+                    for id in ids {
+                        if let Some(until) = expires {
+                            tx.execute(
+                                "INSERT INTO file_boosts VALUES (?1,?2,?3)",
+                                rusqlite::params![&info_hash_owned, id, until],
+                            )
+                            .map_err(|e| e.to_string())?;
+                        } else {
+                            tx.execute(
+                                "DELETE FROM file_boosts WHERE info_hash=?1 AND file_index=?2",
+                                rusqlite::params![&info_hash_owned, id],
+                            )
+                            .map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
                 rt_db::replace_torrent_files_in_tx(&tx, &info_hash_owned, &files)
                     .map_err(|e| e.to_string())?;
                 rt_db::append_session_event_in_tx(&tx, &priorities_event)
@@ -13115,6 +13194,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::from([(info_hash.clone(), task_tx)]),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -13189,6 +13269,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -13371,6 +13452,7 @@ mod tests {
             cmd_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -13507,6 +13589,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -13594,6 +13677,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -13753,6 +13837,7 @@ mod tests {
             cmd_rx: engine_rx,
             cmd_tx: engine_tx.clone(),
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::from([(
                     info_hash.clone(),
                     torrent_tx,
@@ -13921,6 +14006,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -14078,6 +14164,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(8).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -14162,6 +14249,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -14244,6 +14332,7 @@ mod tests {
             cmd_rx: engine_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::from([(
                     info_hash.clone(),
                     torrent_tx,
@@ -14387,6 +14476,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -14488,6 +14578,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -14991,6 +15082,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -15098,6 +15190,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -15557,6 +15650,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -15635,6 +15729,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -15731,6 +15826,7 @@ mod tests {
             cmd_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -15794,6 +15890,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -15985,6 +16082,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -16072,7 +16170,7 @@ mod tests {
             .await
             .unwrap();
         engine
-            .update_file_priorities_inner(&hash, vec![0], 0)
+            .update_file_priorities_inner(&hash, vec![0], 0, None)
             .await
             .unwrap();
         engine
@@ -16220,6 +16318,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -16308,6 +16407,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -16387,6 +16487,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -16585,6 +16686,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -16744,6 +16846,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::from([(
                     info_hash.clone(),
                     task_tx.clone(),
@@ -16992,6 +17095,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17041,6 +17145,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17096,6 +17201,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17237,6 +17343,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17299,6 +17406,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17377,6 +17485,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17478,6 +17587,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17522,6 +17632,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17578,6 +17689,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17622,6 +17734,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17673,6 +17786,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17731,6 +17845,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17814,6 +17929,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -17910,6 +18026,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::from([(
                     info_hash.clone(),
                     reload_tx,
@@ -18009,6 +18126,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -18093,6 +18211,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -18181,6 +18300,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -18254,6 +18374,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -18329,6 +18450,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks,
                 tier_controller: TierController::new(TierPolicy::default()),
@@ -18391,6 +18513,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks,
                 tier_controller: TierController::new(TierPolicy::default()),
@@ -18464,6 +18587,7 @@ mod tests {
             cmd_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks,
                 tier_controller: TierController::new(TierPolicy::default()),
@@ -18540,6 +18664,7 @@ mod tests {
             cmd_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -18684,6 +18809,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -18861,6 +18987,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -18910,6 +19037,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -19246,6 +19374,7 @@ mod tests {
             cmd_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::from([(
                     info_hash.clone(),
                     torrent_tx.clone(),
@@ -19478,6 +19607,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -19620,6 +19750,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -19713,6 +19844,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -19762,6 +19894,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -19903,6 +20036,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -20030,6 +20164,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::from([(
                     info_hash.clone(),
                     torrent_tx,
@@ -20157,6 +20292,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -20267,6 +20403,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -20423,6 +20560,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -20530,6 +20668,7 @@ mod tests {
             cmd_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -20614,6 +20753,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -20764,6 +20904,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -20905,6 +21046,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -21142,6 +21284,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -21285,6 +21428,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -21453,6 +21597,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -21572,6 +21717,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -21661,6 +21807,7 @@ mod tests {
             cmd_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -21810,6 +21957,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -21911,6 +22059,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -22014,6 +22163,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -22168,6 +22318,7 @@ mod tests {
             cmd_rx,
             cmd_tx,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -22318,6 +22469,7 @@ mod tests {
             cmd_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -22422,6 +22574,7 @@ mod tests {
             cmd_rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans,
                 torrent_tasks,
                 tier_controller: TierController::new(TierPolicy::default()),
@@ -22522,6 +22675,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),
@@ -22603,6 +22757,7 @@ mod tests {
             cmd_rx: rx,
             cmd_tx: mpsc::channel(1).0,
             runtime: subsystems::EngineRuntimeState {
+                has_file_boosts: false,
                 torrent_chans: subsystems::RuntimeTorrentMap::new(),
                 torrent_tasks: subsystems::RuntimeTorrentMap::new(),
                 task_exits: Default::default(),

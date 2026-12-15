@@ -55,8 +55,8 @@ static TOOLS: &[Tool] = &[
     tool("Replay rules","Test proposed changes against retained events. Reports conflicts and missing evidence. No rule is executed.","tng_ops","@api replay $event --days $days ?rules",None),
     tool("Seeding advice","Review upload ratios and connected seed counts. These are local observations. This will never pause or delete anything.","tng_ops","@api seeds --ratio $ratio",None),
     tool("Check tracker rules","Compare policy and credit reports before stopping, removing or comparing a torrent. Copy the hash from the correct server.","tng_ops","@api commitments $policy $hash $action",None),
-    tool("Finish this file first","Choose a wanted file by its original index. Keep this job running. The helper restores priority on completion, pause or expiry. Use Restore priority after interruption.","tng_finish","@api $hash $index --ledger $ledger --minutes $minutes",Some(("Boost priority","--apply"))),
-    tool("Restore priority","Use the same server, ledger, torrent and file index as the interrupted boost. A manual priority change is preserved.","tng_finish","@api $hash $index --ledger $ledger",Some(("Restore priority","--restore"))),
+    tool("Finish this file first","Choose a wanted file by its original index. The daemon restores priority on completion, pause or expiry even if you close Desktop. Set a priority manually to cancel the timer.","tng_finish","@api $hash $index --ledger $ledger --minutes $minutes",Some(("Boost priority","--apply"))),
+    tool("Restore priority","Use the same server, ledger, torrent and file index as the interrupted legacy foreground boost. A manual priority change is preserved.","tng_finish","@api $hash $index --ledger $ledger",Some(("Restore priority","--restore"))),
     tool("Publish a media copy","Linux only. Verify the whole transfer, stage a separate copy, recheck it and publish without replacing an existing destination. Use a staging folder on the inbox filesystem.","tng_publish","@api $torrent --source $root --staging $staging --inbox $inbox",Some(("Publish verified copy","--apply"))),
 ];
 

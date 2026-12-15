@@ -1,7 +1,7 @@
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 from practice_download import Session, encode, wait_for
 from tng_finish import estimate, observe, restore, run
@@ -87,3 +87,50 @@ class Finish(unittest.TestCase):
             self.assertEqual(result, {'status': 'expired', 'cleanup': 'restored'})
             self.assertEqual(samples[0]['status'], 'high')
             self.assertEqual(observe(api, key, 0)['priority'], 1)
+
+    @unittest.skipUnless(os.environ.get('TORRENTNGD_BIN'), 'Requires a native daemon')
+    def test_daemon_expiry_crash_and_manual_override(self):
+        import time
+        from urllib.error import HTTPError
+
+        from tng_finish import change, managed
+        session = Session(Path(self.root.name) / 'clock')
+        engine = Path(os.environ['TORRENTNGD_BIN']).resolve(strict=True)
+        raw = encode({'info': {'length': 16384, 'name': 'sample.bin', 'piece length': 16384,
+                               'pieces': bytes(20), 'private': 1}})
+        with session.run(engine) as proc:
+            key = session.add(raw)
+            uri = '/api/v1/torrents/' + key
+
+            def boost(seconds):
+                return session.call(uri + '/boost', 'POST', {'index': 0, 'seconds': seconds})
+
+            def priority():
+                return observe(session.call, key, 0)['priority']
+
+            with self.assertRaises(HTTPError):
+                boost(2)
+            session.call(uri + '/start', 'POST')
+            wait_for(lambda: observe(session.call, key, 0)['state'] == 'downloading', 'running', 6)
+            with self.assertRaises(HTTPError):
+                boost(86401)
+            result = managed(session.call, self.state, key, 0, 2, apply=True)
+            self.assertEqual(result['managed_by'], 'daemon')
+            self.assertIsNone(self.state.get('boost'))
+            self.assertEqual(priority(), 2)
+            with self.assertRaises(HTTPError):
+                boost(100)
+            proc.kill()
+            proc.wait(timeout=10)
+        time.sleep(2.1)
+        with session.run(engine):
+            self.assertEqual(priority(), 1)
+            session.call(uri + '/start', 'POST')
+            wait_for(lambda: observe(session.call, key, 0)['state'] == 'downloading', 'running', 6)
+            boost(1)
+            wait_for(lambda: priority() == 1, 'expiry without client cleanup', 9)
+            boost(2)
+            change(session.call, key, 0, 2)
+        time.sleep(2.1)
+        with session.run(engine):
+            self.assertEqual(priority(), 2)

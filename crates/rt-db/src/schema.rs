@@ -66,6 +66,13 @@ pub fn migrate(conn: &Connection) -> Result<(), DbError> {
         );
         CREATE INDEX IF NOT EXISTS idx_transfer_cutovers_phase
             ON transfer_cutovers(phase, updated_at);
+        CREATE TABLE IF NOT EXISTS file_boosts (
+            info_hash TEXT NOT NULL REFERENCES torrents(info_hash) ON DELETE CASCADE,
+            file_index INTEGER NOT NULL,
+            expires INTEGER NOT NULL,
+            PRIMARY KEY (info_hash,file_index)
+        );
+        CREATE INDEX IF NOT EXISTS idx_file_boost_expiry ON file_boosts(expires);
         CREATE TABLE IF NOT EXISTS torrent_seed_clock (
             info_hash TEXT PRIMARY KEY NOT NULL REFERENCES torrents(info_hash) ON DELETE CASCADE,
             limit_minutes INTEGER,
