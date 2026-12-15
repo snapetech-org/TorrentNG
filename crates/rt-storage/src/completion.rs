@@ -15,11 +15,15 @@ use crate::StorageError;
 
 pub(crate) trait PreparedWork: Send + 'static {
     type Output: Send + 'static;
+    fn is_peer_scatter(&self) -> bool {
+        false
+    }
     fn execute(self) -> Result<Self::Output, StorageError>;
 }
 
 pub(crate) trait Runnable: Send + Sync {
     fn run(self: Arc<Self>, generation: u64);
+    fn reject(self: Arc<Self>, generation: u64, error: StorageError);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -74,6 +78,7 @@ impl<W: PreparedWork> CompletionPool<W> {
     }
 
     pub(crate) fn prepare(&self, work: W) -> (Arc<dyn Runnable>, u64, Completion<W>) {
+        let scatter = work.is_peer_scatter();
         let recycled = lock(&self.0.free).pop();
         if recycled.is_some() {
             self.0.reuses.fetch_add(1, Ordering::Relaxed);
@@ -108,7 +113,15 @@ impl<W: PreparedWork> CompletionPool<W> {
             state.recycled = false;
             state.generation
         };
-        (slot.clone(), generation, Completion { slot, generation })
+        (
+            slot.clone(),
+            generation,
+            Completion {
+                slot,
+                generation,
+                scatter,
+            },
+        )
     }
 }
 
@@ -150,6 +163,24 @@ impl<W: PreparedWork> Slot<W> {
 }
 
 impl<W: PreparedWork> Runnable for Slot<W> {
+    fn reject(self: Arc<Self>, generation: u64, error: StorageError) {
+        let (work, waker) = {
+            let mut state = lock(&self.state);
+            if state.generation != generation || !state.attached || state.running {
+                return;
+            }
+            let Some(work) = state.work.take() else {
+                return;
+            };
+            state.result = Some(Err(error));
+            (work, state.waker.take())
+        };
+        drop(work);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
     fn run(self: Arc<Self>, generation: u64) {
         let started = Instant::now();
         let pool = self.pool.upgrade();
@@ -206,6 +237,7 @@ impl<W: PreparedWork> Runnable for Slot<W> {
 }
 
 pub(crate) struct Completion<W: PreparedWork> {
+    pub(crate) scatter: bool,
     slot: Arc<Slot<W>>,
     generation: u64,
 }
@@ -218,12 +250,14 @@ impl<W: PreparedWork> Future for Completion<W> {
         if let Some(result) = state.result.take() {
             return Poll::Ready(result);
         }
-        if !state
-            .waker
-            .as_ref()
-            .is_some_and(|w| w.will_wake(cx.waker()))
-        {
-            state.waker = Some(cx.waker().clone());
+        let shared = if self.scatter {
+            crate::backend::peer_turn::completion_waker(cx.waker())
+        } else {
+            None
+        };
+        let waker = shared.as_ref().unwrap_or_else(|| cx.waker());
+        if !state.waker.as_ref().is_some_and(|w| w.will_wake(waker)) {
+            state.waker = Some(shared.unwrap_or_else(|| cx.waker().clone()));
         }
         Poll::Pending
     }

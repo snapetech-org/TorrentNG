@@ -11,6 +11,9 @@
 //! so disk I/O can neither starve nor be starved by unrelated
 //! `spawn_blocking` work.
 
+pub(crate) mod peer_turn;
+pub use peer_turn::PeerReadTurns;
+
 use std::any::Any;
 #[cfg(target_os = "linux")]
 use std::collections::HashMap;
@@ -307,6 +310,9 @@ impl SelectedDiskBackend {
             return Err(StorageError::Cancelled);
         };
         let (job, generation, completion) = pool.prepare(work);
+        if completion.scatter && peer_turn::stage(&backend.tx, &job, generation) {
+            return completion.await;
+        }
         match backend.tx.try_send(Job::Reusable(job, generation)) {
             Ok(()) => completion.await,
             Err(mpsc::TrySendError::Full(_)) => Err(StorageError::QueueFull {

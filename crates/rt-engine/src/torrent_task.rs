@@ -2442,6 +2442,7 @@ struct UploadReadSlot<T> {
 }
 
 struct UploadReadTasks<T> {
+    disk_turns: Option<Box<rt_storage::backend::PeerReadTurns>>,
     slots: smallvec::SmallVec<[UploadReadSlot<T>; 2]>,
     deferred: Option<Box<T>>,
     pending_requests: usize,
@@ -2453,6 +2454,7 @@ struct UploadReadTasks<T> {
 impl<T> Default for UploadReadTasks<T> {
     fn default() -> Self {
         Self {
+            disk_turns: None,
             slots: smallvec::SmallVec::new(),
             deferred: None,
             pending_requests: 0,
@@ -2534,6 +2536,20 @@ impl<T> UploadReadTasks<T> {
     }
 
     fn poll_group(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        ready_only: bool,
+    ) -> std::task::Poll<Option<T>> {
+        if let Some(mut turns) = self.disk_turns.take() {
+            let parent = cx.waker().clone();
+            let poll = turns.during_poll(&parent, || self.poll_slots(cx, ready_only));
+            self.disk_turns = Some(turns);
+            return poll;
+        }
+        self.poll_slots(cx, ready_only)
+    }
+
+    fn poll_slots(
         &mut self,
         cx: &mut std::task::Context<'_>,
         ready_only: bool,
@@ -9240,8 +9256,11 @@ where
         // prevents it from processing choke/shutdown/input messages. Keep their
         // futures in the select loop instead of spawning a Tokio task per block.
         let mut upload_reads = UploadReadTasks::<UploadBatchCompletion>::default();
-        let mut drain =
-            UploadDrain::new(upload.plane == Plane::V1 && matches!(&peer_io, PeerIo::Tcp(_)));
+        let plain_upload = upload.plane == Plane::V1 && matches!(&peer_io, PeerIo::Tcp(_));
+        if plain_upload {
+            upload_reads.disk_turns = rt_storage::backend::PeerReadTurns::configured();
+        }
+        let mut drain = UploadDrain::new(plain_upload);
         let mut upload_dispatch_pending = false;
         let mut upload_intake_messages = 0usize;
         let mut upload_pipeline_width = 1usize;
@@ -10995,7 +11014,11 @@ fn upload_geometry_reprobes_after_a_tight_rate_window() {
 }
 
 fn abort_upload_reads<F>(upload_reads: &mut UploadReadTasks<F>) {
-    *upload_reads = UploadReadTasks::default();
+    let disk_turns = upload_reads.disk_turns.take();
+    *upload_reads = UploadReadTasks {
+        disk_turns,
+        ..UploadReadTasks::default()
+    };
 }
 
 fn validate_bitfield_shape(bits: &[u8], piece_count: usize) -> anyhow::Result<()> {

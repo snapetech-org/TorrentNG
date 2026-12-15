@@ -2319,6 +2319,10 @@ enum PreparedReadJob {
 
 impl crate::completion::PreparedWork for PreparedReadJob {
     type Output = PreadPreparation;
+    fn is_peer_scatter(&self) -> bool {
+        matches!(self, Self::Scatter(_))
+    }
+
     fn execute(self) -> Result<Self::Output, StorageError> {
         match self {
             Self::Scatter(read) => read.execute().map(PreadPreparation::Complete),
