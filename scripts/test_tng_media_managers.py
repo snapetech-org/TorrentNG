@@ -258,6 +258,18 @@ class MediaIntegration(unittest.TestCase):
                 "remotepathmapping",
                 {"host": "127.0.0.1", "remotePath": str(target) + "/", "localPath": str(alias) + "/"},
             )
+            from tng_ops import API
+            from tng_targets import manager_check, manager_reader
+
+            manager_get = manager_reader(f"http://127.0.0.1:{manager.port}", manager.key)
+            torrent_api = API(f"http://127.0.0.1:{receiver.api_port}", receiver.token)
+            diagnostic = manager_check(torrent_api, manager_get, "TorrentNG")
+            self.assertEqual(diagnostic["status"], "ok", diagnostic)
+            self.assertTrue(diagnostic["mapped"] and diagnostic["manager_sees_folder"])
+            self.assertNotIn(str(root), str(diagnostic))
+            self.assertNotIn(manager.key, str(diagnostic))
+            self.assertNotIn(receiver.token, str(diagnostic))
+            self.assertEqual(manager_check(torrent_api, manager_get, "Missing")["status"], "review")
             config = manager.api("config/naming")
             config["renameEpisodes" if tv else "renameMovies"] = True
             manager.api("config/naming/" + str(config["id"]), config, "PUT")

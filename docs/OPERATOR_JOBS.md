@@ -187,6 +187,25 @@ state and path and never switches destinations. If the result is
 `unconfirmed_check_target`, inspect that server before retrying. No file
 space is reserved on the server by this preflight.
 
+### Check an existing media manager
+
+Use **Tools → Check Sonarr or Radarr** with the server profile, manager base
+URL, a file containing its API key and the exact name of its download client.
+If the manager addresses TorrentNG by another host name, enter that name
+as the optional alias. An alias declares the expected name. The check still
+contacts only the two configured servers. Use HTTPS outside loopback.
+
+```sh
+python3 scripts/tng_targets.py /private/targets.toml manager nas https://manager.example.org/sonarr /private/sonarr.key TorrentNG --alias torrentng
+```
+
+The check uses read-only requests. It compares address, TLS, port and URL
+base, verifies the category against TorrentNG, checks space and read-only
+status, maps the download folder for that host and checks whether the manager
+can list it. Overlapping mappings and library roots require review.
+It omits file names, paths and credentials from the result. Seeing a directory
+does not prove that an import will succeed. Test with a small download.
+
 ## Give one file temporary priority
 
 `scripts/tng_finish.py` sets a timer on the daemon. Choose

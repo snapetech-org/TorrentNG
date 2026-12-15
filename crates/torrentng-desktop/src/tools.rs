@@ -50,6 +50,7 @@ static TOOLS: &[Tool] = &[
     tool("Roll back library","Stop the engine. Choose the original configuration. The next launch uses the original library. Changes to downloaded files are shared and cannot be undone here.","tng_state","rollback $config",Some(("Select original library","--confirm @review"))),
     tool("Compare servers","Read each named server's capacity and destination from a local profiles file. Tokens stay in their own files.","tng_targets","$profiles list",None),
     tool("Send to a server","Check for duplicates, space and the destination on the named server. The new entry will stay paused.","tng_targets","$profiles send $server $torrent",Some(("Send paused","--apply"))),
+    tool("Check Sonarr or Radarr","Read a manager profile and the corresponding TorrentNG server. Check the client address, category, storage, library separation and path visibility without changing either service. The optional alias is the host name used inside the manager.","tng_targets","$profiles manager $server $manager_url $manager_key $client_name ?alias",None),
     tool("Test integration","Compare native and qBittorrent catalogues, paths, labels and identities on one server. This is read only.","tng_targets","$profiles compare $server",None),
     tool("Support report","Review local diagnostic counts and timings. Select the sections to copy. No report is transmitted.","tng_ops","@api doctor",None),
     tool("Watch a folder","Preview stable .torrent files. Each run imports eligible files paused and records receipts for this server. Repeat manually or use a timer.","tng_ops","@api watch $root --ledger $ledger --destination $destination",Some(("Import paused","--apply"))),
@@ -84,6 +85,10 @@ fn label(key: &str) -> &str {
         "recipient" => "Public recipient (age1…)",
         "archive" => "Encrypted archive",
         "profiles" => "Server profiles",
+        "manager_url" => "Sonarr or Radarr URL",
+        "manager_key" => "Manager API key file",
+        "client_name" => "Download client name",
+        "alias" => "Optional internal host name",
         "server" => "Server name",
         "url" => "Server address",
         "token" => "API token file",
@@ -626,7 +631,7 @@ impl Toolbox {
                                 ui.add(egui::TextEdit::singleline(val).desired_width(250.0)).labelled_by(title.id);
                                 let folder=matches!(key,"root"|"staging"|"inbox");
                                 let save=matches!(key,"newkey"|"newarchive"|"output"|"target"|"ledger");
-                                let text=matches!(key,"remap"|"url"|"recipient"|"server"|"hash"|"index"|"minutes"|"ratio"|"days"|"event"|"destination");
+                                let text=matches!(key,"manager_url"|"client_name"|"alias"|"remap"|"url"|"recipient"|"server"|"hash"|"index"|"minutes"|"ratio"|"days"|"event"|"destination");
                                 if !text && ui.button(if folder{"Folder…"}else if save{"Choose…"}else{"File…"}).clicked(){self.pick(key,folder,save,ctx)}
                                 if key=="source" && ui.button("Folder…").clicked(){self.pick(key,true,false,ctx)}
                             }
