@@ -33,7 +33,7 @@ def children(node):
 TOKEN_FIXTURE = "tngprivate438"
 
 
-def exercise(binary, screen_reader=False):
+def exercise(binary, screen_reader=False, large_text=False):
     for prop in ("IsEnabled", "ScreenReaderEnabled"):
         subprocess.run(
             [
@@ -56,12 +56,15 @@ def exercise(binary, screen_reader=False):
         env = {
             **os.environ,
             "HOME": home,
+            "TORRENTNG_DESKTOP_CONFIG_DIR": home,
             "XDG_CONFIG_HOME": home,
             "XDG_DATA_HOME": home,
             "XDG_STATE_HOME": home,
             "LANG": "C.UTF-8",
             "LIBGL_ALWAYS_SOFTWARE": "1",
         }
+        if large_text:
+            (Path(home) / "config.toml").write_text("zoom_percent = 200\n", encoding="utf-8")
         process = subprocess.Popen([binary], env=env)
         try:
 
@@ -102,7 +105,25 @@ def exercise(binary, screen_reader=False):
                 ],
                 text=True,
             ).splitlines()[0]
+            if large_text:
+                subprocess.run(["xdotool", "windowsize", window, "760", "420"], check=True, timeout=15)
+                subprocess.run(["xdotool", "windowmove", window, "0", "0"], check=True, timeout=15)
             subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True, timeout=15)
+
+            def check_visible(role, label):
+                if not large_text:
+                    return
+
+                def in_view():
+                    item = find(role, label)
+                    if not item or not item.getState().contains(atspi.STATE_FOCUSED):
+                        return False
+                    rect = item.queryComponent().getExtents(atspi.DESKTOP_COORDS)
+                    return (rect.width > 0 and rect.height > 0 and rect.x >= 0 and rect.y >= 0
+                            and rect.x + rect.width <= 761 and rect.y + rect.height <= 421)
+
+                wait_for(in_view, "entire focused control at 200%: " + label, 15)
+                print("PASS 200% zoom, visible " + label, flush=True)
 
             def press(key):
                 subprocess.run(["xdotool", "key", "--clearmodifiers", key], check=True)
@@ -138,7 +159,9 @@ def exercise(binary, screen_reader=False):
             wait_for(lambda: find("password text", "API token"), "protected token")
             print("PASS keyboard navigation, remote server and password roles", flush=True)
             tab_to("Server URL")
+            check_visible("entry", "Server URL")
             tab_to("API token")
+            check_visible("password text", "API token")
             fixture = TOKEN_FIXTURE
             subprocess.run(
                 ["xdotool", "type", "--clearmodifiers", "--delay", "90", fixture],
@@ -190,7 +213,9 @@ def exercise(binary, screen_reader=False):
                 raise RuntimeError("Credential lost or exposed during rapid focus changes")
             print("PASS rapid navigation and password protection after refocus", flush=True)
             tab_to("Try a practice download…")
+            check_visible("button", "Try a practice download…")
             tab_to("Continue")
+            check_visible("button", "Continue")
             print("PASS keyboard access to practice and Continue", flush=True)
             if screen_reader:
                 time.sleep(3)
@@ -203,7 +228,7 @@ def exercise(binary, screen_reader=False):
                 process.wait()
 
 
-def run_orca(binary):
+def run_orca(binary, large_text=False):
     # Use only on an isolated Xvfb and D-Bus session. Orca logs UI activity.
     with tempfile.TemporaryDirectory() as profile:
         log = Path(profile) / "speech.log"
@@ -219,7 +244,7 @@ def run_orca(binary):
 
         try:
             wait_for(ready, "Orca speech startup", 60)
-            exercise(binary, screen_reader=True)
+            exercise(binary, screen_reader=True, large_text=large_text)
             if reader.poll() is not None:
                 raise RuntimeError("Orca exited during the setup check")
         finally:
@@ -251,9 +276,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--orca", action="store_true", help="run Orca in this isolated test session")
+    parser.add_argument("--large-text", action="store_true", help="exercise a 760×420 window at 200% zoom")
     args = parser.parse_args()
     program = args.binary.resolve(strict=True)
     if args.orca:
-        run_orca(program)
+        run_orca(program, args.large_text)
     else:
-        exercise(program)
+        exercise(program, large_text=args.large_text)

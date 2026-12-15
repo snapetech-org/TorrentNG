@@ -13,6 +13,14 @@ use crate::theme::{self, Palette, ThemeChoice};
 
 const ROW_HEIGHT: f32 = 36.0;
 
+// Keep keyboard navigation visible when the scaled form exceeds the viewport.
+fn follow_focus(response: egui::Response) -> egui::Response {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    response
+}
+
 // Placeholder text vanishes on input. Keep the accessible name stable even
 // for password fields, compact checkboxes and filtered virtual lists.
 fn named(response: egui::Response, label: &str) -> egui::Response {
@@ -30,7 +38,7 @@ fn named(response: egui::Response, label: &str) -> egui::Response {
         target_os = "windows"
     )))]
     let _ = label;
-    response
+    follow_focus(response)
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
@@ -1254,6 +1262,7 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(480.0)
+        .max_width((ctx.content_rect().width() - 28.0).max(180.0))
         .show(ctx, |ui| {
             ui.label(format!("TorrentNG Desktop {}", rt_api_model::BUILD_VERSION));
             connection_form(ui, &mut draft.cfg, true);
@@ -1279,7 +1288,7 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
                 }
             });
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(lang.text("Theme"));
                 for c in ThemeChoice::ALL {
                     if ui
@@ -1291,11 +1300,11 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
                 }
             });
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(lang.text("Apply")).clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if follow_focus(ui.button(lang.text("Apply"))).clicked() {
                     flow = Flow::Submit;
                 }
-                if ui.button(lang.text("Cancel")).clicked() {
+                if follow_focus(ui.button(lang.text("Cancel"))).clicked() {
                     flow = Flow::Cancel;
                 }
             });
@@ -1330,25 +1339,37 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
 
 /// Connection fields shared by first-run setup and Settings.
 fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced: bool) {
-    egui::ComboBox::from_label(cfg.language.text("Language"))
+    let language_choice = egui::ComboBox::from_label(cfg.language.text("Language"))
         .selected_text(cfg.language.name())
         .show_ui(ui, |ui| {
             for language in crate::locale::Language::ALL {
                 ui.selectable_value(&mut cfg.language, language, language.name());
             }
         });
+    follow_focus(language_choice.response);
     let lang = cfg.language;
+    // Grid columns otherwise retain the widest translation even after
+    // a resize. Use separate sizing state for each layout.
+    let available = ui.available_width();
+    let stacked = available < 480.;
+    let field_width = (available - 16.).clamp(96., 280.);
+    let label = |ui: &mut egui::Ui, text: &str| {
+        ui.label(text);
+        if stacked {
+            ui.end_row();
+        }
+    };
     ui.label(RichText::new(lang.text("Backend")).strong());
-    ui.radio_value(
+    follow_focus(ui.radio_value(
         &mut cfg.mode,
         BackendMode::Local,
         lang.text("This computer — run the bundled TorrentNG engine"),
-    );
-    ui.radio_value(
+    ));
+    follow_focus(ui.radio_value(
         &mut cfg.mode,
         BackendMode::Remote,
         lang.text("Another machine — connect to a TorrentNG server"),
-    );
+    ));
     ui.add_space(6.0);
     match cfg.mode {
         BackendMode::Local => {
@@ -1364,24 +1385,25 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                     .color(ui.visuals().weak_text_color()),
                 );
             }
-            egui::Grid::new("local")
-                .num_columns(2)
+            egui::Grid::new(("local", stacked))
+                .num_columns(if stacked { 1 } else { 2 })
+                .max_col_width(available)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label(lang.text("Download folder"));
+                    label(ui, lang.text("Download folder"));
                     named(
                         ui.add(
                             egui::TextEdit::singleline(&mut cfg.local.download_dir)
                                 .hint_text(
                                     crate::config::default_download_dir().display().to_string(),
                                 )
-                                .desired_width(280.0),
+                                .desired_width(field_width),
                         ),
                         lang.text("Download folder"),
                     );
                     ui.end_row();
                     if advanced {
-                        ui.label(lang.text("Peer port"));
+                        label(ui, lang.text("Peer port"));
                         named(
                             ui.add(
                                 egui::DragValue::new(&mut cfg.local.listen_port).range(1..=65535),
@@ -1389,7 +1411,7 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                             lang.text("Peer port"),
                         );
                         ui.end_row();
-                        ui.label(lang.text("Engine memory cap (MB)"));
+                        label(ui, lang.text("Engine memory cap (MB)"));
                         named(
                             ui.add(
                                 egui::DragValue::new(&mut cfg.local.memory_cap_mb)
@@ -1398,12 +1420,12 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                             lang.text("Engine memory cap (MB)"),
                         );
                         ui.end_row();
-                        ui.label(lang.text("Engine binary"));
+                        label(ui, lang.text("Engine binary"));
                         named(
                             ui.add(
                                 egui::TextEdit::singleline(&mut cfg.local.binary)
                                     .hint_text(lang.text("auto-detect"))
-                                    .desired_width(280.0),
+                                    .desired_width(field_width),
                             ),
                             lang.text("Engine binary"),
                         );
@@ -1439,26 +1461,27 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                 }
                 return;
             }
-            egui::Grid::new("remote")
-                .num_columns(2)
+            egui::Grid::new(("remote", stacked))
+                .num_columns(if stacked { 1 } else { 2 })
+                .max_col_width(available)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label(lang.text("Server URL"));
+                    label(ui, lang.text("Server URL"));
                     named(
                         ui.add(
                             egui::TextEdit::singleline(&mut cfg.remote.url)
                                 .hint_text("https://nas:8080")
-                                .desired_width(280.0),
+                                .desired_width(field_width),
                         ),
                         lang.text("Server URL"),
                     );
                     ui.end_row();
-                    ui.label(lang.text("API token"));
+                    label(ui, lang.text("API token"));
                     named(
                         ui.add(
                             egui::TextEdit::singleline(&mut cfg.remote.token)
                                 .password(true)
-                                .desired_width(280.0),
+                                .desired_width(field_width),
                         ),
                         lang.text("API token"),
                     );
@@ -1468,17 +1491,42 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
     }
 }
 
+enum SetupAction {
+    Practice,
+    Continue,
+}
+
 fn setup_card(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
-    let lang = app.cfg.language;
+    match setup_contents(&mut app.cfg, ui, p) {
+        Some(SetupAction::Practice) => app.tools.practice(&app.cfg, ui.ctx()),
+        Some(SetupAction::Continue) => {
+            app.cfg.setup_done = true;
+            app.save_config();
+            app.connect(ui.ctx());
+        }
+        None => {}
+    }
+}
+
+fn setup_contents(
+    cfg: &mut crate::config::Config,
+    ui: &mut egui::Ui,
+    p: &Palette,
+) -> Option<SetupAction> {
+    let lang = cfg.language;
+    let mut action = None;
+    let narrow = ui.available_width() < 580.;
+    let margin = if narrow { 10 } else { 24 };
+    let width = (ui.available_width() - f32::from(margin) * 2. - 6.).clamp(150., 520.);
     ui.vertical_centered(|ui| {
-        ui.add_space(ui.available_height() * 0.12);
+        ui.add_space(if narrow || ui.available_height() < 480. {6.} else {ui.available_height()*0.12});
         Frame::new()
             .fill(p.panel)
             .stroke(Stroke::new(1.0_f32, p.border))
             .corner_radius(10)
-            .inner_margin(Margin::same(24))
+            .inner_margin(Margin::same(margin))
             .show(ui, |ui| {
-                ui.set_max_width(520.0);
+                ui.set_max_width(width);
                 ui.label(
                     RichText::new(lang.text("Welcome to TorrentNG"))
                         .heading()
@@ -1487,27 +1535,21 @@ fn setup_card(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 ui.label(RichText::new(lang.text("Choose whether this app runs its bundled engine or connects to a TorrentNG server.")).color(p.faint));
                 ui.add_space(12.0);
                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                    let mut cfg = app.cfg.clone();
-                    connection_form(ui, &mut cfg, false);
-                    if ui.button(lang.text("Try a practice download…")).clicked(){
-                        app.tools.practice(&cfg,ui.ctx());
+                    connection_form(ui,cfg,false);
+                    if follow_focus(ui.button(lang.text("Try a practice download…"))).clicked(){
+                        action=Some(SetupAction::Practice);
                     }
-                    app.cfg = cfg;
                     ui.add_space(12.0);
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(lang.text("Continue")).color(p.accent_text))
-                                .fill(p.accent_soft),
-                        )
-                        .clicked()
-                    {
-                        app.cfg.setup_done = true;
-                        app.save_config();
-                        app.connect(ui.ctx());
+                    if follow_focus(ui.add(
+                        egui::Button::new(RichText::new(lang.text("Continue")).color(p.accent_text))
+                            .fill(p.accent_soft),
+                    )).clicked() {
+                        action=Some(SetupAction::Continue);
                     }
                 });
             });
     });
+    action
 }
 
 fn connection_failure(app: &mut App, ui: &mut egui::Ui, p: &Palette, detail: &str) {
@@ -1923,6 +1965,86 @@ mod language_tests {
                         }
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn first_run_fits_narrow_screens_and_reveals_continue_with_tab() {
+        for language in crate::locale::Language::ALL {
+            for mode in [BackendMode::Local, BackendMode::Remote] {
+                let ctx = egui::Context::default();
+                let mut config = crate::config::Config {
+                    language,
+                    mode,
+                    ..Default::default()
+                };
+                let mut frame = |key: Option<egui::Key>| {
+                    let mut result = None;
+                    let events = key
+                        .map(|key| egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Default::default(),
+                        })
+                        .into_iter()
+                        .collect();
+                    let _ = ctx.run(
+                        egui::RawInput {
+                            focused: true,
+                            events,
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(320., 210.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            ctx.style_mut(|style| {
+                                style.scroll_animation = egui::style::ScrollAnimation::none()
+                            });
+                            let p = theme::palette(ctx);
+                            egui::CentralPanel::default()
+                                .frame(Frame::new())
+                                .show(ctx, |ui| {
+                                    let panel = egui::ScrollArea::vertical()
+                                        .show(ui, |ui| setup_contents(&mut config, ui, &p));
+                                    result = Some((
+                                        panel.content_size,
+                                        panel.inner_rect,
+                                        panel.state.offset,
+                                        panel.inner,
+                                    ));
+                                });
+                        },
+                    );
+                    result.unwrap()
+                };
+                frame(None);
+                frame(None);
+                // The scroll region can itself participate in focus order.
+                for _ in 0..12 {
+                    frame(Some(egui::Key::Tab));
+                    let (content, clip, offset, _) = frame(None);
+                    if offset.y + clip.height() >= content.y - 16. {
+                        break;
+                    }
+                }
+                let (size, viewport, offset, _) = frame(None);
+                assert!(
+                    size.x <= viewport.width() + 1.,
+                    "{language:?}/{mode:?}: {size:?} vs {viewport:?}"
+                );
+                assert!(
+                    offset.y + viewport.height() >= size.y - 16.,
+                    "{language:?}/{mode:?}: {offset:?} {size:?} {viewport:?}"
+                );
+                assert!(matches!(
+                    frame(Some(egui::Key::Enter)).3,
+                    Some(SetupAction::Continue)
+                ));
             }
         }
     }

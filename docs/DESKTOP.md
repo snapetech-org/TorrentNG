@@ -124,6 +124,9 @@ uses Tab and Space to select a remote server and checks for the URL and
 protected token controls. Use a fresh session because the test sets the
 desktop accessibility flags. The Rust tests also check all four setup
 languages and ensure the token value never enters the accessibility tree.
+At high zoom, setup stacks labels over their fields and follows keyboard
+focus as you tab. The `--large-text` test checks the entire focused URL,
+token, practice and Continue controls fit in a 760 × 420 window at 200% zoom.
 
 The optional Orca run uses a fresh profile and a synthetic token. It pauses
 at each control and checks Orca’s English speech log after shutdown. Use a
@@ -135,7 +138,7 @@ only in an isolated session.
 cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
 xvfb-run -a -s '-screen 0 1280x960x24' dbus-run-session -- \
   /usr/bin/python3 scripts/desktop_atspi.py \
-  crates/torrentng-desktop/target/debug/torrentng-desktop --orca
+  crates/torrentng-desktop/target/debug/torrentng-desktop --orca --large-text
 ```
 
 In the Linux guest, Orca announced the remote option, server address and
