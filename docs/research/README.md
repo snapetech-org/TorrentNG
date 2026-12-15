@@ -6,6 +6,17 @@ No tested configuration has established CPU and RAM parity with rTorrent.
 
 ## December transfer measurements
 
+The [seed memory and latency experiments](seed-residency-20261215.md)
+compare scoped recheck buffers, fresh linker ordering, packed relative
+relocations, glibc arenas and read-ahead budgets. The lowest-memory
+experimental configuration came within 1.1% of rTorrent's median
+paired peak PSS on warm random reads. It used 17.1% more CPU per GiB
+and delivered 12.3% less throughput. With the original vectors,
+ordering and packing reduced peak PSS 38.4% against ordinary linking.
+Keep verification maps opt-in.
+Their p99 latency risk repeated on an independent file, and the CPU
+gain from a smaller cache failed to repeat.
+
 The [scattered-read measurements](seed-scatter-20261215.md) cover
 nonadjacent v1 seed requests. The revised default used 35.4% less
 paired CPU per GiB than the previous build with one uncapped random
