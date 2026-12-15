@@ -1,5 +1,8 @@
 # Signing desktop packages
 
+For signing access and current test needs, start with the
+[administrator handoff](../../docs/SIGNING_AND_QUALIFICATION_HANDOFF.md).
+
 Use the signing environment of the appropriate native build machine. Keep
 private keys outside the checkout and outside the output folder. Set
 `TNG_REQUIRE_SIGNING=1` on a signing build. A missing identity or failed
@@ -108,9 +111,11 @@ select the private daemon under `usr/lib/torrentng-desktop`. On macOS the
 check runs the copy dragged from the disk image and, when present, the
 expanded installer payload. On Windows the check runs the portable ZIP,
 the installed copy and the reinstalled copy before testing uninstallation.
-The Windows check covers a reinstall of the same build. Windows and Mac
-upgrades across versions, rollback and Mac receipt handling still need
-platform trials.
+The Windows release check covers a reinstall of the same build. The
+[development lifecycle check](https://github.com/snapetech-org/TorrentNG/actions/runs/49586536214/job/152691939357)
+also passed upgrade and rollback between two development versions on
+Windows. Upgrades from an earlier production release and publisher trust
+still require their own evidence.
 
 ## Linux upgrades across versions
 

@@ -149,8 +149,8 @@ xvfb-run -a -s '-screen 0 1280x960x24' dbus-run-session -- \
 In the Linux guest, Orca announced the remote option, server address and
 protected token field at a measured pace. Forward and reverse bursts moved
 focus correctly and left the token masked. Rapid tabbing can skip intermediate
-announcements. These checks cover text sent for speech. Listening tests,
-VoiceOver, NVDA and navigation through a complete download remain open.
+announcements. These checks cover text sent for speech. Listening tests and
+navigation through a complete download remain open.
 
 ### NVDA and VoiceOver qualification
 
@@ -161,6 +161,11 @@ or stale output, a missing protected-field announcement, a spoken test
 token, focus leaving the app or an incorrect reverse focus target.
 The test uses a new configuration and stops before connecting. It prints
 the completed checks without recording a transcript.
+
+On 15 December 2026 the [Windows Server 2022 job](https://github.com/snapetech-org/TorrentNG/actions/runs/49583191145/job/152679986688)
+passed all four first-run checks with NVDA. It used a software OpenGL
+renderer on the hosted display. The job drove the native app, checked the
+OS password flag and inspected speech output before and after refocusing.
 
 For a local run use a disposable English test account with a graphical
 session. Build Desktop first. Use Node 24 or newer in `scripts/readers`.

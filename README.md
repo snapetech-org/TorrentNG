@@ -26,7 +26,11 @@ may lack features added since their tag.
 | Create torrents, seed existing files or recover data | [Creation and migration rehearsal](docs/LIBRARY_TOOLS.md) |
 | Try a migration while keeping the old session | [Staged import and rollback](docs/LIBRARY_TOOLS.md#stage-a-reversible-native-migration) |
 | Schedule watch folders, feeds, rules or quiet hours | [Built-in daemon schedules](docs/OPERATOR_JOBS.md#run-schedules-in-torrentngd) |
-| Require a VPN or recover after a share goes offline | [Protected Linux service](docs/GUARDED_SERVICE.md) |
+| Set up production signing, notarization or lab checks | [Signing and qualification handoff](docs/SIGNING_AND_QUALIFICATION_HANDOFF.md) |
+| Require a VPN or recover after a share goes offline | [Protected Linux service](docs/GUARDED_SERVICE.md) or [Windows and Mac VPN setup](docs/NATIVE_VPN.md) |
+| Pair devices, manage a remote schedule or rotate tracker credentials | [Remote controls in Desktop and CLI](docs/REMOTE_CONTROL.md) |
+| Give a Bridge client limited access | [Bridge roles and diagnostics](docs/BRIDGE_GRANTS.md) |
+| Set an incomplete folder or prioritize playback | [Storage settings](docs/STAGING.md) |
 | Assign API roles or require a specific disk | [Server access and resource checks](docs/SERVER_GUARDS.md) |
 | Test an automated download and import | [Sonarr and Radarr](docs/OPERATOR_JOBS.md#test-sonarr-and-radarr-imports-locally) or [qBittorrent API](docs/OPERATOR_JOBS.md#rehearse-a-qbittorrent-import) |
 | Test downloads during a recheck, move and media read | [Mixed storage workload](docs/MIXED_WORKLOAD.md) |
