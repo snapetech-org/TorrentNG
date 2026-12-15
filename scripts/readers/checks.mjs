@@ -43,3 +43,49 @@ export async function exercise(reader, checkFocus, report, settle) {
   await checkFocus(true);
   report('reverse focus and masked token re-entry');
 }
+
+// VoiceOver's first captured phrase can be the previous control or the key
+// itself. Collect distinct post-key phrases and keep explicitly requested
+// descriptions separate from spontaneous announcements. Never use an AX
+// title, application text or a synthetic event as proof of speech.
+export function macSpeech(reader, sample, checkFocus, diagnostic) {
+  let log = [];
+  async function capture(action) {
+    let last = (await sample(false)).at(-1) ?? '';
+    await action();
+    const fresh = [];
+    for (const phrase of await sample(true)) {
+      if (!phrase || phrase === last) continue;
+      last = phrase;
+      fresh.push(phrase);
+    }
+    log.push(...fresh);
+    return fresh;
+  }
+  return {
+    async clearSpokenPhraseLog() { log = []; },
+    async spokenPhraseLog() { return [...log]; },
+    async press(key) {
+      const fresh = await capture(() => reader.press(key, { capture: false }));
+      if (!key.endsWith('Tab')) return;
+      if (/anothermachine|serverurl|apitoken/.test(compact(fresh.join(' ')))) {
+        diagnostic('spontaneous field announcement');
+        return;
+      }
+      // Query the actual keyboard focus when VoiceOver is tracking a
+      // different cursor. The key still has to move focus in the application.
+      await checkFocus(false);
+      const description = await capture(() => reader.perform(
+        reader.keyboardCommands.describeItemWithKeyboardFocus, { capture: false }));
+      diagnostic(description.length ? 'requested focus description' :
+        fresh.length ? 'unrelated announcement' : 'no fresh speech');
+    },
+    async type(text) {
+      for (const ch of text) {
+        await checkFocus(true);
+        const fresh = await capture(() => reader.type(ch, { capture: false }));
+        if (fresh.some(phrase => compact(phrase) === ch)) throw Error('unmasked token');
+      }
+    },
+  };
+}

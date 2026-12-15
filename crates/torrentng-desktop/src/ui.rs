@@ -1360,16 +1360,16 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
         }
     };
     ui.label(RichText::new(lang.text("Backend")).strong());
-    follow_focus(ui.radio_value(
-        &mut cfg.mode,
-        BackendMode::Local,
-        lang.text("This computer — run the bundled TorrentNG engine"),
-    ));
-    follow_focus(ui.radio_value(
-        &mut cfg.mode,
-        BackendMode::Remote,
-        lang.text("Another machine — connect to a TorrentNG server"),
-    ));
+    let local = lang.text("This computer — run the bundled TorrentNG engine");
+    let remote = lang.text("Another machine — connect to a TorrentNG server");
+    named(
+        ui.radio_value(&mut cfg.mode, BackendMode::Local, local),
+        local,
+    );
+    named(
+        ui.radio_value(&mut cfg.mode, BackendMode::Remote, remote),
+        remote,
+    );
     ui.add_space(6.0);
     match cfg.mode {
         BackendMode::Local => {
@@ -1973,6 +1973,19 @@ mod language_tests {
                 render();
                 let tree = render().platform_output.accesskit_update.unwrap();
                 assert!(!format!("{tree:?}").contains("secret-value-fixture"));
+                for label in [
+                    "This computer — run the bundled TorrentNG engine",
+                    "Another machine — connect to a TorrentNG server",
+                ] {
+                    let radio = tree
+                        .nodes
+                        .iter()
+                        .map(|(_, node)| node)
+                        .find(|node| node.label() == Some(language.text(label)))
+                        .expect("setup choice must have a stable accessible name");
+                    assert_eq!(radio.role(), Role::RadioButton);
+                    assert!(radio.supports_action(Action::Focus));
+                }
                 let expected = if mode == BackendMode::Remote {
                     ["Server URL", "API token"]
                 } else {

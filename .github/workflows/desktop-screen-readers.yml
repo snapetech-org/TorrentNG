@@ -62,8 +62,10 @@ jobs:
           npm test
           npx --no-install guidepup setup --ci --macos-ignore-tcc-db
           npx --no-install guidepup install "$READER"
-      - name: Build native accessible client
-        run: cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
+      - name: Build and check native setup names, roles and masking
+        run: |
+          cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
+          cargo test --locked --manifest-path crates/torrentng-desktop/Cargo.toml --lib setup_exposes_named_fields_and_keeps_passwords_private
       - name: Provide software OpenGL on the headless Windows display
         if: runner.os == 'Windows'
         shell: pwsh

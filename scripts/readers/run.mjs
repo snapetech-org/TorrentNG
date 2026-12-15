@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { exercise } from './checks.mjs';
+import { exercise, macSpeech } from './checks.mjs';
 import guidepup from '@guidepup/guidepup';
 
 const run = promisify(execFile);
@@ -44,6 +44,33 @@ async function checkFocus(app, secure, activate = false) {
   });
 }
 
+// The automation library suppresses failures while polling VoiceOver.
+// Ask the native reader directly so a denied read fails with a useful
+// diagnostic. No transcript, window title or arbitrary error is printed.
+async function sampleSpeech(multiple) {
+  const script = `
+    set samples to ""
+    tell application "VoiceOver"
+      repeat ${multiple ? 12 : 1} times
+        with transaction
+          set phraseText to content of last phrase
+        end transaction
+        if phraseText is not missing value then set samples to samples & (phraseText as text) & linefeed
+        ${multiple ? 'delay 0.09' : ''}
+      end repeat
+    end tell
+    return samples`;
+  try {
+    const { stdout } = await run('/usr/bin/osascript', ['-e', script], { timeout: 8000 });
+    return stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  } catch (error) {
+    stage = /-1743|not authorized/i.test(error.stderr ?? '')
+      ? 'VoiceOver automation permission denied'
+      : error.killed ? 'VoiceOver speech read timed out' : 'reading VoiceOver speech';
+    throw Error('speech unavailable');
+  }
+}
+
 async function main() {
   if (!mac && process.platform !== 'win32') throw Error('unsupported platform');
   const binary = await realpath(process.argv[2]);
@@ -80,7 +107,10 @@ async function main() {
         }
         await wait(2500);
         stage = 'locating remote mode';
-        await exercise(reader, secure => checkFocus(app, secure), message => {
+        const focused = secure => checkFocus(app, secure);
+        const speech = mac ? macSpeech(reader, sampleSpeech, focused,
+          result => console.log('VoiceOver focus check', result)) : reader;
+        await exercise(speech, focused, message => {
           console.log(label, 'PASS', message);
           stage = 'after ' + message;
         }, () => wait(450));
