@@ -31,6 +31,9 @@ destination and follows the existing storage journal and recovery procedure.
 Conflicts keep the staged copy. Check the storage jobs and remove the conflict
 or select a different destination. Failed admission is retried after a minute.
 The supervisor admits at most one new completion move per five-second tick.
+If you downloaded only some files, enabling another file after the move
+continues the transfer in the final folder. Changing the selected files
+does not announce full completion to a tracker until all pieces are present.
 
 Create the optional regular marker while playing media and remove it on stop.
 On Linux, setting playback_audio to true also watches ALSA playback. The

@@ -169,6 +169,104 @@ class StagedDownloads(unittest.TestCase):
                 tracker.shutdown()
                 thread.join()
 
+    def test_move_selected_file_then_expand_after_restart(self):
+        with HTTPServer(("127.0.0.1", 0), Tracker) as tracker:
+            seed = Session(self.root / "seed")
+            tracker.peers = {seed.peer: [], self.s.peer: []}
+            parts = [self.payload, os.urandom(16384)]
+            home = seed.data / "Show"
+            home.mkdir()
+            for index, data in enumerate(parts):
+                (home / f"{index}.mkv").write_bytes(data)
+            torrent = encode(
+                {
+                    "announce": f"http://127.0.0.1:{tracker.server_port}/announce",
+                    "info": {
+                        "name": "Show",
+                        "private": 1,
+                        "piece length": 16384,
+                        "files": [
+                            {"length": len(data), "path": [f"{index}.mkv"]}
+                            for index, data in enumerate(parts)
+                        ],
+                        "pieces": b"".join(
+                            hashlib.sha1(data, usedforsecurity=False).digest()
+                            for data in parts
+                        ),
+                    },
+                }
+            )
+            final = self.s.data / "Show"
+            thread = threading.Thread(target=tracker.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with seed.run(self.binary):
+                    key = seed.add(torrent)
+                    uri = "/api/v1/torrents/" + key
+                    seed.call(uri + "/recheck", "POST")
+                    wait_for(lambda: seed.call(uri)["amount_left"] == 0, "seed ready")
+                    seed.call(uri + "/start", "POST")
+                    wait_for(lambda: seed.call(uri)["state"] == "seeding", "seed start")
+                    with self.s.run(self.binary):
+                        self.assertEqual(self.s.add(torrent), key)
+                        staged = Path(self.s.call(uri)["save_path"])
+                        self.assertTrue(staged.is_relative_to(self.stage))
+                        self.s.call(
+                            uri + "/files",
+                            "PATCH",
+                            {"files": [{"index": 1, "priority": 0}]},
+                        )
+                        self.s.call(uri + "/start", "POST")
+                        wait_for(
+                            lambda: self.s.call(uri)["amount_left"] == 0,
+                            "selected download",
+                        )
+                        wait_for(
+                            lambda: Path(self.s.call(uri)["save_path"]) == self.s.data,
+                            "move selected data",
+                            25,
+                        )
+                        self.assertEqual((final / "0.mkv").read_bytes(), parts[0])
+                        self.assertFalse((final / "1.mkv").exists())
+                        self.assertFalse((staged / "Show/0.mkv").exists())
+                        self.assertFalse(
+                            any(e[0] == "completed" for e in tracker.peers[self.s.peer])
+                        )
+                    with self.s.run(self.binary):
+                        self.assertEqual(
+                            Path(self.s.call(uri)["save_path"]), self.s.data
+                        )
+                        self.assertEqual(
+                            [f["priority"] for f in self.s.call(uri + "/files")], [1, 0]
+                        )
+                        self.s.call(
+                            uri + "/files",
+                            "PATCH",
+                            {"files": [{"index": 1, "priority": 1}]},
+                        )
+                        self.s.call(uri + "/start", "POST")
+                        second = final / "1.mkv"
+                        wait_for(
+                            lambda: second.exists() and second.read_bytes() == parts[1],
+                            "expanded download",
+                        )
+                        self.assertEqual((final / "0.mkv").read_bytes(), parts[0])
+                        wait_for(
+                            lambda: any(
+                                e[0] == "completed" for e in tracker.peers[self.s.peer]
+                            ),
+                            "full completion",
+                        )
+                        self.assertEqual(
+                            sum(
+                                e[0] == "completed" for e in tracker.peers[self.s.peer]
+                            ),
+                            1,
+                        )
+            finally:
+                tracker.shutdown()
+                thread.join()
+
     def test_existing_data_uses_final_location(self):
         self.final.write_bytes(self.payload)
         with self.s.run(self.binary):
