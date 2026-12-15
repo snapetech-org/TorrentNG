@@ -28,6 +28,25 @@ use super::Nanos;
 /// services that span multiple torrent ledgers.
 pub type RatePeerId = TransferPeerId;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UploadPacing {
+    Off,
+    Lone,
+    Fair,
+    Auto,
+}
+
+impl UploadPacing {
+    // The default needs a shared global bucket that can pay for a full
+    // group within 1/64 second. Do not take another tree lock on uncapped
+    // links just to size a speculative read.
+    pub(crate) fn auto_candidate(limit: Option<u64>) -> bool {
+        let full = u64::from(rt_piece_picker::MAX_BLOCK_SIZE)
+            * super::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS as u64;
+        limit.is_some_and(|rate| (64 * full..=500 * full).contains(&rate))
+    }
+}
+
 /// A fairness-blocked demand has no clock deadline; it wakes when a peer
 /// makes progress, is removed, or retires its pending demand.
 pub const CHANGE_ONLY_WAKE: Nanos = Nanos::MAX;
@@ -160,6 +179,9 @@ impl Bucket {
 
 struct TorrentNode {
     bucket: Bucket,
+    // Start tag of the most advanced grant. Idle connections can retain a
+    // small scheduling lead, but cannot bank the entire time they sat out.
+    service_start: u128,
     /// Active peer progress, ordered so new peers start near the fair floor.
     peers: BTreeSet<(u128, RatePeerId)>,
     /// Waiting peers ordered by progress then retry deadline.
@@ -273,6 +295,7 @@ impl RateTree {
                 key,
                 TorrentNode {
                     bucket,
+                    service_start: 0,
                     peers,
                     waiting,
                     change_waiters,
@@ -556,6 +579,40 @@ impl RateTree {
         (blocks >= 2).then_some(blocks.min(max))
     }
 
+    pub(crate) fn upload_group_for(&self, peer: RatePeerId, pacing: UploadPacing) -> Option<usize> {
+        match pacing {
+            UploadPacing::Fair => self.upload_turn_size(peer),
+            UploadPacing::Auto
+                if self.peers.len() > 1 && UploadPacing::auto_candidate(self.global.limit) =>
+            {
+                self.upload_turn_size(peer).filter(|&size| {
+                    size == super::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn resume_upload(&mut self, peer: RatePeerId) {
+        // A parked request already participates in the virtual queue.
+        // Preserve its rank and all live reservations. A previously idle
+        // sender only gets the normal bounded lead on re-entry.
+        let Some(node) = self.peers.get(&peer) else {
+            return;
+        };
+        if node.waiting || node.refundable_bytes != 0 {
+            return;
+        }
+        let Some(torrent) = self.torrents.get(&peer.torrent) else {
+            return;
+        };
+        let lead = FAIRNESS_LAG_BYTES * VTIME_SCALE / u128::from(node.weight);
+        let floor = torrent.service_start.saturating_sub(lead);
+        if node.vfinish < floor {
+            self.update_peer_vfinish(peer, floor);
+        }
+    }
+
     /// Probe and retry use the same locked decision. A sleeping turn owns
     /// only a normal, revocable demand. It has neither credit nor buffers.
     pub(crate) fn try_payload_grant(
@@ -565,14 +622,17 @@ impl RateTree {
         requested: u64,
         lengths: &[u32],
         now: Nanos,
-        fair_turns: bool,
+        pacing: UploadPacing,
     ) -> (Grant, Option<u64>, u64) {
         let owner = demand.map_or(WaitOwner::Probe, WaitOwner::Demand);
-        let turn = if fair_turns && !lengths.is_empty() {
-            self.upload_turn_size(peer)
-        } else {
-            None
-        };
+        if lengths.is_empty() {
+            let (grant, id) = self.try_grant_for(peer, requested, now, owner);
+            return (grant, id, requested);
+        }
+        if self.peers.len() > 1 {
+            self.resume_upload(peer);
+        }
+        let turn = self.upload_group_for(peer, pacing);
         let Some(group) = turn else {
             let bytes = self.upload_batch_bytes(peer, requested, lengths, now);
             let (grant, id) = self.try_grant_for(peer, bytes, now, owner);
@@ -853,11 +913,9 @@ impl RateTree {
             .and_then(|torrent| torrent.bucket.limit.map(|_| torrent.bucket.epoch));
         self.clear_waiting_for(peer_id, wait_owner);
         self.global.debit(bytes);
-        self.torrents
-            .get_mut(&torrent_key)
-            .expect("checked above")
-            .bucket
-            .debit(bytes);
+        let torrent = self.torrents.get_mut(&torrent_key).expect("checked above");
+        torrent.bucket.debit(bytes);
+        torrent.service_start = torrent.service_start.max(vfinish);
         let peer = self.peers.get(&peer_id).expect("peer checked above");
         let fairness_cost = u128::from(bytes) * VTIME_SCALE / u128::from(peer.weight);
         let next_vfinish = peer.vfinish.saturating_add(fairness_cost);
@@ -1069,6 +1127,75 @@ mod tests {
     }
 
     #[test]
+    fn a_preconnected_idle_peer_cannot_bank_a_long_catch_up_turn() {
+        let active = peer(1, 0);
+        let idle = peer(1, 1);
+        let lens = [BLOCK as u32; 8];
+        for policy in [UploadPacing::Auto, UploadPacing::Fair, UploadPacing::Off] {
+            let mut tree = RateTree::new(None, 0);
+            tree.add_torrent(active.torrent, None, 0);
+            tree.add_peer(active, 1);
+            tree.add_peer(idle, 1);
+            tree.set_global_limit(Some(8 << 20), 0);
+            let mut sent = [0_u64; 2];
+            // Only one connection asks for data for a full second. Then
+            // both stay backlogged and receive the same refill each tick.
+            let ticks = if policy == UploadPacing::Off { 512 } else { 64 };
+            for step in 1..=ticks * 2 {
+                let now = step * SEC / ticks;
+                for p in [active, idle] {
+                    if p == idle && step <= ticks {
+                        continue;
+                    }
+                    let (grant, id, bytes) = tree.try_payload_grant(
+                        p,
+                        Some(u64::from(p.connection.slot)),
+                        BLOCK * 8,
+                        &lens,
+                        now,
+                        policy,
+                    );
+                    if grant == Grant::Granted {
+                        tree.settle_grant(p, id.unwrap(), bytes);
+                        if step > ticks {
+                            sent[p.connection.slot as usize] += bytes;
+                        }
+                    }
+                }
+                if step == ticks + ticks / 8 {
+                    assert!(sent.iter().all(|&n| n > 0));
+                }
+            }
+            assert!(sent[0].abs_diff(sent[1]) <= 3 * 8 * BLOCK);
+        }
+    }
+
+    #[test]
+    fn reentry_never_retags_a_parked_demand_or_an_unsettled_grant() {
+        let mut tree = RateTree::new(None, 0);
+        let p = peer(1, 1);
+        let q = peer(1, 2);
+        tree.add_torrent(p.torrent, None, 0);
+        tree.add_peer(p, 1);
+        tree.add_peer(q, 1);
+        let (_, id) = tree.try_grant_tracked(p, BLOCK, 0);
+        let tag = tree.peers[&p].vfinish;
+        for _ in 0..32 {
+            assert_eq!(tree.try_grant(q, BLOCK, 0), Grant::Granted);
+        }
+        tree.resume_upload(p);
+        assert_eq!(tree.peers[&p].vfinish, tag);
+        tree.refund_grant(p, id.unwrap(), BLOCK, 0);
+        assert_eq!(tree.peers[&p].vfinish, 0);
+        tree.set_waiting_for(p, WaitOwner::Demand(4), 12);
+        tree.resume_upload(p);
+        assert_eq!(tree.peers[&p].vfinish, 0);
+        tree.retire_demand(p, 4);
+        tree.resume_upload(p);
+        assert_eq!(tree.peers[&p].vfinish, 29 * u128::from(BLOCK) * VTIME_SCALE);
+    }
+
+    #[test]
     fn turn_capacity_is_bounded_by_both_limits_and_shared_scope() {
         let mut tree = RateTree::new(Some(8 << 20), 0);
         let p = peer(1, 0);
@@ -1112,14 +1239,18 @@ mod tests {
         let bytes = 2 * BLOCK + 31;
         let until = ((bytes + BLOCK) * SEC).div_ceil(4 << 20);
         let wait = (Grant::Wait { until }, None, 0);
-        assert_eq!(tree.try_payload_grant(p, None, bytes, &lens, 0, true), wait);
+        assert_eq!(
+            tree.try_payload_grant(p, None, bytes, &lens, 0, UploadPacing::Fair),
+            wait
+        );
         assert_eq!(tree.next_wake(), None);
         assert_eq!(
-            tree.try_payload_grant(p, Some(1), bytes, &lens, until - 1, true),
+            tree.try_payload_grant(p, Some(1), bytes, &lens, until - 1, UploadPacing::Fair),
             wait
         );
         assert_eq!(tree.next_wake(), Some(until));
-        let (grant, id, amount) = tree.try_payload_grant(p, Some(1), bytes, &lens, until, true);
+        let (grant, id, amount) =
+            tree.try_payload_grant(p, Some(1), bytes, &lens, until, UploadPacing::Fair);
         assert_eq!((grant, amount), (Grant::Granted, bytes));
         assert_eq!(tree.available_credit_bytes(p, until), 0);
         assert_eq!(tree.next_wake(), None);
@@ -1143,8 +1274,14 @@ mod tests {
             // in some rounds. The fairness ledger selects the next turn.
             for slot in (0..4).rev() {
                 let p = peer(1, slot);
-                let (grant, id, bytes) =
-                    tree.try_payload_grant(p, Some(slot as u64), 8 * BLOCK, &lens, now, true);
+                let (grant, id, bytes) = tree.try_payload_grant(
+                    p,
+                    Some(slot as u64),
+                    8 * BLOCK,
+                    &lens,
+                    now,
+                    UploadPacing::Fair,
+                );
                 if grant == Grant::Granted {
                     assert_eq!(bytes, 4 * BLOCK);
                     delivered[slot as usize] += bytes;

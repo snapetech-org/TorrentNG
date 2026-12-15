@@ -293,11 +293,19 @@ are recorded in the [validation report](../certification/reports/TorrentNG-owned
 
 ## Rate, storage and window experiments
 
-The standard upload path reads through workers. It checks available credit
-before preparing a group and retains the original cancellation and settlement
-rules for each block. A partial grant reduces speculative work for the next
-bounded group before rechecking. A complete eight-block upload now uses the
-128 KiB pool class. These experiments remain **off by default**.
+The standard upload path uses workers and checks available credit before
+preparing a group. A complete eight-block upload uses the 128 KiB pool
+class. Each grant keeps cancellation, settlement and refund accounting. A
+connection returning from idle gets a bounded lead in virtual service order.
+Queued demands and unsettled grants keep their existing positions.
+
+The default `TNG_UPLOAD_PACED_BATCH=auto` applies funded turns only when
+multiple registered peers share one torrent, the global cap is between 8
+and 62.5 MiB/s inclusive, and both limits allow a full eight-block group
+within the shared time budget. Faster, slower, uncapped, single-peer and
+cross-torrent transfers use ordinary admission. The hint is rechecked under
+the rate-tree lock. Set `TNG_UPLOAD_PACED_BATCH=0` or use `--unpaced` in a
+trace to force ordinary admission. The following alternatives are opt-in.
 
 - `TNG_UPLOAD_PACED_BATCH=fair` lets the least-served waiting connection on a
   torrent accumulate enough credit for a turn. The scheduler checks both
@@ -324,6 +332,16 @@ bounded group before rechecking. A complete eight-block upload now uses the
   16 KiB blocks as fit within 1/64 second, up to eight. Another
   registered peer or a faster rate restores normal read concurrency.
   Short blocks still settle against their actual payload bytes.
+
+- `TNG_STORAGE_PEER_READ_NOWAIT=resident` tries to reuse an immutable slice
+  from the bounded read-ahead cache on eligible local Linux mounts. The
+  original source must still be live. The current non-symlink path, file
+  identity, extent and invalidation generation must agree. Contended
+  admission, a cache miss or unavailable path validation returns to the
+  worker. The mode does not issue a speculative data read. Compare it with
+  `--resident LABEL` in a sweep or `--resident` in a trace. The read-ahead
+  cache hit counter includes these hits. The NOWAIT data-read counter
+  records only actual file reads.
 
 - `TNG_STORAGE_PEER_READ_NOWAIT=auto` tries cache-only reads on supported local
   filesystems with scheduler headroom. A miss, slow operation or unavailable
@@ -510,6 +528,14 @@ the order and including every client exactly once per round. Run
 the labels and count used. It rejects mixed fixtures and incomplete rounds,
 reports the worst peer's p99 per session and counts complete 250 ms intervals
 with at least one idle peer while all peers still need data.
+
+For delayed demand use `--ready-together --mode live --request-lag-ms 750`
+to hold back the final peer's requests after it connects. Keep those runs
+separate from simultaneous reports. For a transition use `--change` with
+a synchronized start. Inspect `observed_rates` for complete 250 ms intervals
+on either side of the API call. A null rate means the phase had no complete
+interval. Global updates also enable speed-limit mode. A per-torrent test
+starts with an unlimited global bucket so an increase can take effect.
 
 Use `--thread-costs` with `scripts/native_seed_sweep.py` for payload intervals
 or `scripts/native_seed_trace.py` for full request sessions on Linux. Both
