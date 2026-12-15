@@ -3,10 +3,13 @@
 import argparse
 import base64
 import hashlib
+import hmac
 import ipaddress
 import secrets
 import socket
+import socketserver
 import ssl
+import struct
 import threading
 import time
 from contextlib import contextmanager
@@ -18,8 +21,8 @@ from practice_download import encode
 from tng_ops import V1, connect, connection_args
 
 
-class Observer(HTTPServer):
-    def __init__(self, address, expected, tls=None):
+class Observations:
+    def __init__(self, address, expected, handler):
         self.expected = {ipaddress.ip_address(ip) for ip in expected}
         self.address_family = (
             socket.AF_INET6
@@ -31,28 +34,21 @@ class Observer(HTTPServer):
             for ip in self.expected
         ):
             raise ValueError("Specify exact expected exit addresses for one family")
-        self.tls = tls
         self.lock = threading.Lock()
         self.routes = {}
         self.phase = "before"
         self.counts = {"before": 0, "down": 0, "after": 0}
         self.unexpected = False
-        super().__init__(address, Handler)
-
-    def get_request(self):
-        sock, address = super().get_request()
-        sock.settimeout(4)
-        if self.tls:
-            try:
-                sock = self.tls.wrap_socket(sock, server_side=True)
-            except OSError:
-                sock.close()
-                raise
-        return sock, address
+        super().__init__(address, handler)
 
     def handle_error(self, request, client_address):
         # Do not record IP addresses, info hashes or request URIs.
         with self.lock:
+            self.unexpected = True
+
+    def check_source(self, peer):
+        # Called under lock. The observer port must be dedicated to this test.
+        if ipaddress.ip_address(peer) not in self.expected or self.phase == "down":
             self.unexpected = True
 
     def observe(self, path, info_hash, peer):
@@ -60,8 +56,7 @@ class Observer(HTTPServer):
             route = self.routes.get(path)
             if not route or route[0] != info_hash:
                 return False
-            if ipaddress.ip_address(peer) not in self.expected or self.phase == "down":
-                self.unexpected = True
+            self.check_source(peer)
             if route[1] == self.phase:
                 self.counts[self.phase] += 1
             return True
@@ -72,6 +67,26 @@ class Observer(HTTPServer):
                 raise RuntimeError("Unexpected source or tracker traffic during outage")
             if require_contact and not self.counts[self.phase]:
                 raise RuntimeError("No fresh announce from expected exit")
+
+
+class Observer(Observations, HTTPServer):
+    def __init__(self, address, expected, tls=None):
+        self.tls = tls
+        super().__init__(address, expected, Handler)
+
+    def get_request(self):
+        sock, address = super().get_request()
+        with self.lock:
+            # Do not miss a new connection that fails before the HTTP request.
+            self.check_source(address[0])
+        sock.settimeout(4)
+        if self.tls:
+            try:
+                sock = self.tls.wrap_socket(sock, server_side=True)
+            except OSError:
+                sock.close()
+                raise
+        return sock, address
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -95,6 +110,60 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+class UDPObserver(Observations, socketserver.UDPServer):
+    """BEP 15 tracker on a dedicated test port, without a peer catalogue."""
+
+    def __init__(self, address, expected):
+        self.secret = secrets.token_bytes(32)
+        super().__init__(address, expected, UDPHandler)
+
+    def cookie(self, client, minute):
+        # Confirm return reachability without keeping per-client state.
+        address = ipaddress.ip_address(client[0]).packed
+        key = address + struct.pack("!Hq", client[1], minute)
+        return hmac.digest(self.secret, key, "sha256")[:8]
+
+    def response(self, data, client):
+        if len(data) < 16:
+            return
+        cookie, action, transaction = struct.unpack_from("!8sII", data)
+        minute = int(time.monotonic()) // 60
+        if (
+            action == 0
+            and len(data) == 16
+            and int.from_bytes(cookie, "big") == 0x41727101980
+        ):
+            with self.lock:
+                # A handshake during the outage fails even when its response
+                # cannot reach the client. Handshakes never count as announces.
+                self.check_source(client[0])
+            return struct.pack("!II8s", 0, transaction, self.cookie(client, minute))
+        if action != 1 or len(data) < 36:
+            return
+        digest = data[16:36]
+        with self.lock:
+            # A route change between connect and announce invalidates the
+            # cookie but can still expose our hash on a forbidden route.
+            if digest not in self.routes:
+                return
+            self.check_source(client[0])
+        if len(data) != 98 or not any(
+            hmac.compare_digest(cookie, self.cookie(client, t))
+            for t in (minute, minute - 1)
+        ):
+            return
+        if self.observe(digest, digest, client[0]):
+            return struct.pack("!IIIII", 1, transaction, 30, 0, 0)
+
+
+class UDPHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        packet, sock = self.request
+        reply = self.server.response(packet, self.client_address)
+        if reply:
+            sock.sendto(reply, self.client_address)
 
 
 @contextmanager
@@ -121,7 +190,9 @@ def submit(api, server, origin, folder, owned):
     }
     expected = hashlib.sha1(encode(info), usedforsecurity=False).digest()
     with server.lock:
-        server.routes[route] = (expected, server.phase)
+        # UDP announces carry the hash without an HTTP request path.
+        key = expected if isinstance(server, UDPObserver) else route
+        server.routes[key] = (expected, server.phase)
     meta = encode({"announce": origin + route, "info": info})
     key = api(
         V1 + "/torrents",
@@ -216,13 +287,13 @@ def main():
     parser.add_argument(
         "--origin",
         required=True,
-        help="HTTPS tracker origin resolving directly to this host",
+        help="HTTPS or UDP tracker origin resolving directly to this host",
     )
     parser.add_argument(
         "--exit-ip", type=ipaddress.ip_address, action="append", required=True
     )
-    parser.add_argument("--cert", required=True)
-    parser.add_argument("--key", required=True)
+    parser.add_argument("--cert", help="HTTPS certificate chain")
+    parser.add_argument("--key", help="HTTPS private key")
     parser.add_argument("--test-folder", required=True)
     parser.add_argument(
         "--expect-stop",
@@ -232,28 +303,40 @@ def main():
     args = parser.parse_args()
     origin = urlsplit(args.origin)
     if (
-        origin.scheme != "https"
+        origin.scheme not in {"https", "udp"}
         or not origin.hostname
         or origin.username is not None
         or origin.path
         or origin.query
         or origin.fragment
-        or (origin.port or 443) != args.port
+        or not 1 <= args.port <= 65535
+        or (origin.port if origin.port is not None or origin.scheme == "udp" else 443)
+        != args.port
     ):
         parser.error(
-            "Use a direct HTTPS origin on the listener port with no path or credentials"
+            "Use a direct HTTPS or UDP origin on the listener port with no path or credentials"
         )
     if any(not ip.is_global or ip.is_multicast for ip in args.exit_ip):
         parser.error("Expected a public provider exit address")
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(args.cert, args.key)
+    address = (str(args.bind), args.port)
     api = connect(args)
-    server = Observer((str(args.bind), args.port), args.exit_ip, tls)
+    if origin.scheme == "udp":
+        if args.cert or args.key:
+            parser.error("UDP tests do not use certificates")
+        server = UDPObserver(address, args.exit_ip)
+    else:
+        if not args.cert or not args.key:
+            parser.error("HTTPS requires --cert and --key")
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(args.cert, args.key)
+        server = Observer(address, args.exit_ip, tls)
     counts = exercise(
         api, server, args.origin, args.test_folder, expect_stop=args.expect_stop
     )
     print(
-        "PASS HTTPS tracker observations",
+        "PASS",
+        origin.scheme.upper(),
+        "tracker observations",
         "expected stop" if args.expect_stop else "active probes",
         counts,
     )

@@ -134,6 +134,24 @@ python3 scripts/qualify_provider.py --url https://lab-client.example \
   --cert chain.pem --key private.pem --exit-ip 192.0.2.2
 ```
 
+Use a separate run for UDP. Choose a fresh, dedicated public test port.
+The socket must be reachable from both the VPN and the ordinary network.
+Do not use a public tracker or include credentials in the tracker URL.
+
+```sh
+python3 scripts/qualify_provider.py --url https://lab-client.example \
+  --token-file lab.token --test-folder /srv/empty-lab \
+  --bind 0.0.0.0 --port 49179 --origin udp://v4.observer.example:49179 \
+  --exit-ip 192.0.2.2
+```
+
+The UDP listener checks a BEP 15 connection ID bound to the source address
+and port and accepts matching test hashes only. A handshake alone cannot
+pass the test. A TCP connection or UDP handshake during the outage or
+from an unexpected address invalidates the run, even if the announce
+never completes. Background traffic on these dedicated ports can therefore
+invalidate a run. Confirm attribution with independent network observations.
+
 Change the provider connection only at the prompts. The controller
 creates private torrents with unique info hashes and no peers. It observes
 the socket source, ignoring forwarded headers. A fresh announce is required
@@ -146,9 +164,15 @@ guarded service if necessary before confirming. Unexpected sources fail
 even during transitions. The controller removes its torrent records without
 deleting data. Check for leftovers after an interrupted run.
 
-Repeat with an IPv6-only name and IPv6 exit if supported. Preserve separate
-physical-interface observations for DNS, TCP, UDP, existing peer connections
-and the unsupported address family. A quiet tracker alone cannot qualify
-these paths. The Linux loopback regression deliberately keeps the daemon
-online and confirms that an outage announce fails the test. It uses no
-commercial service.
+Repeat both tests with an IPv6-only name, IPv6 bind address and IPv6 exit
+if supported. Preserve separate physical-interface observations for DNS,
+TCP, UDP, existing peer connections and the unsupported address family.
+A quiet tracker alone cannot qualify these paths.
+
+On 15 December 2026 the [Linux loopback checks](../scripts/test_qualify_provider.py)
+detected both HTTP and UDP announces while an intentionally unguarded daemon
+stayed online during a simulated outage. In separate UDP runs on IPv4 and
+IPv6 the daemon stopped, its API refused connections and a fresh test hash
+reached the observer after restart. All temporary entries were removed.
+These checks used local addresses, with no commercial provider or public
+TLS endpoint.
