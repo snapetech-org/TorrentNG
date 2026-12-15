@@ -28,6 +28,11 @@ on:
         required: true
         type: choice
         options: [github]
+      media_managers:
+        description: Run the pinned Sonarr and Radarr import tests on main during CI
+        required: false
+        type: boolean
+        default: false
       candidate_sha:
         description: Exact main SHA for a GitHub-hosted Linux x64 build artifact (no release)
         required: false
@@ -622,6 +627,26 @@ jobs:
 
       - name: Build engine for the end-to-end test
         run: cargo build --locked -p torrentngd
+
+      - name: Verify staged migrations and recurring jobs across daemon restarts
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export TORRENTNGD_BIN="$PWD/target/debug/torrentngd"
+          python3 scripts/test_tng_stage.py -v
+          python3 scripts/test_tng_automation.py -v
+
+      - name: Verify real Sonarr and Radarr completed-download handling
+        if: inputs.media_managers && inputs.pr_number == ''
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg python3.12-venv
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/manager-tests"
+          source "$RUNNER_TEMP/manager-tests/bin/activate"
+          python3 -m pip install --require-hashes --only-binary=:all: -r scripts/requirements-media-managers.txt
+          TORRENTNGD_BIN="$PWD/target/debug/torrentngd" bash scripts/qualify_media_managers.sh
 
       # The test finds the daemon at target/debug/torrentngd (built above) and
       # fails, rather than skips, under CI if it is missing.

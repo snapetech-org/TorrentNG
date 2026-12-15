@@ -1,7 +1,10 @@
 # Check a server and automate routine work
 
+For recurring work inside the daemon, see [native schedules](#run-schedules-in-torrentngd).
+Choose a single scheduler per folder, feed or bandwidth policy.
+
 The optional Python 3.11 CLI uses TorrentNG's native API. Run it once per
-invocation. For recurring work use an OS timer and prevent overlapping
+invocation. When scheduling the CLI with an OS timer, prevent overlapping
 invocations. Keep the token file and ledger in a directory only the service
 account can access. Use the full HTTPS URL of a remote instance or loopback
 HTTP for a local daemon. Redirects and environment proxies are disabled.
@@ -349,9 +352,26 @@ separately, including remote paths and its handling of seeding limits.
 
 ### Test Sonarr and Radarr imports locally
 
-Use an isolated Linux test host with Python 3.11+, requests, qbittorrent-api,
-and FFmpeg with libx264 and AAC. Point these variables at the actual executable
-files from the extracted application packages. Omit one manager to skip it.
+On a disposable Linux x86-64 host install FFmpeg with libx264 and AAC,
+curl, tar and Python 3.12. The reproducible test downloads the two pinned
+release archives, checks both SHA-256 digests and removes its working files
+at exit. To reuse archives, set `TNG_MANAGER_ARCHIVES` to an absolute
+directory containing `Sonarr.tar.gz` and `Radarr.tar.gz`. The same checks
+apply. The optional `media_managers` input runs this test in the manual
+CI workflow on main when the requested operation is `ci`.
+
+```bash
+cargo build --locked -p torrentngd
+envdir="$(mktemp -d)"
+python3.12 -m venv "$envdir"
+source "$envdir/bin/activate"
+python3 -m pip install --require-hashes --only-binary=:all: -r scripts/requirements-media-managers.txt
+TORRENTNGD_BIN="$PWD/target/debug/torrentngd" bash scripts/qualify_media_managers.sh
+```
+
+To exercise other versions, point these variables at the executable files
+from extracted packages on a test host with Python 3.11+, requests,
+qbittorrent-api and FFmpeg. Omit a manager to skip it.
 
 ```bash
 cargo build --locked -p torrentngd

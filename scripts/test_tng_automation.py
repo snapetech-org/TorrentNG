@@ -9,7 +9,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import closing
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -70,50 +70,58 @@ class Automation(unittest.TestCase):
         (inbox / "practice.torrent").write_bytes(raw)
         (inbox / "bad.torrent").write_bytes(b"broken")
         jobs = [
-            dict(
-                id="inbox",
-                every_seconds=5,
-                task=dict(
-                    kind="watch", directory=str(inbox), save_path=str(session.data), category="incoming"
-                ),
-            ),
-            dict(
-                id="news",
-                every_seconds=5,
-                task=dict(kind="feed", url=f"http://127.0.0.1:{server.server_port}/"),
-            ),
-            dict(id="sort", every_seconds=5, task=dict(kind="workflow", rule="sort")),
+            {
+                "id": "inbox",
+                "every_seconds": 5,
+                "task": {
+                    "kind": "watch",
+                    "directory": str(inbox),
+                    "save_path": str(session.data),
+                    "category": "incoming",
+                },
+            },
+            {
+                "id": "news",
+                "every_seconds": 5,
+                "task": {"kind": "feed", "url": f"http://127.0.0.1:{server.server_port}/"},
+            },
+            {"id": "sort", "every_seconds": 5, "task": {"kind": "workflow", "rule": "sort"}},
         ]
-        now = datetime.now(timezone.utc)
-        quiet = dict(
-            timezone="UTC",
-            days=list(range(1, 8)),
-            start=(now - timedelta(hours=1)).strftime("%H:%M"),
-            end=(now + timedelta(hours=1)).strftime("%H:%M"),
-            download_kib=100,
-            upload_kib=20,
-            when_present=[str(marker)],
-        )
-        config.write_text(json.dumps(dict(quiet=quiet, jobs=jobs)))
+        now = datetime.now(UTC)
+        quiet = {
+            "timezone": "UTC",
+            "days": list(range(1, 8)),
+            "start": (now - timedelta(hours=1)).strftime("%H:%M"),
+            "end": (now + timedelta(hours=1)).strftime("%H:%M"),
+            "download_kib": 100,
+            "upload_kib": 20,
+            "when_present": [str(marker)],
+        }
+        config.write_text(json.dumps({"quiet": quiet, "jobs": jobs}))
         with session.run(binary):
             original = session.call(LIMITS)
             session.call(
                 "/api/v1/workflows",
                 "POST",
-                dict(id="sort", category="incoming", action="set_category", target_category="sorted"),
+                {
+                    "id": "sort",
+                    "category": "incoming",
+                    "action": "set_category",
+                    "target_category": "sorted",
+                },
             )
             session.call(
                 "/api/v1/rss-rules",
                 "POST",
-                dict(
-                    id="practice",
-                    contains="Practice",
-                    category="feeds",
-                    start=False,
-                    save_path=str(session.data),
-                ),
+                {
+                    "id": "practice",
+                    "contains": "Practice",
+                    "category": "feeds",
+                    "start": False,
+                    "save_path": str(session.data),
+                },
             )
-        env = dict(TORRENTNG_AUTOMATION_FILE=str(config), TORRENTNGD_CONFIG=str(session.config))
+        env = {"TORRENTNG_AUTOMATION_FILE": str(config), "TORRENTNGD_CONFIG": str(session.config)}
 
         def items():
             return session.call("/api/v2/torrents/info")
@@ -143,7 +151,7 @@ class Automation(unittest.TestCase):
                 wait_for(lambda: not query("select * from quiet"), "prior schedule close")
                 marker.touch()
                 wait_for(lambda: session.call(LIMITS)["download_limit"] == 102400, "second quiet period")
-                session.call(LIMITS, "PUT", dict(download_limit=50000))
+                session.call(LIMITS, "PUT", {"download_limit": 50000})
                 wait_for(
                     lambda: query("select value from quiet where value like '%\"manual\":true%'"),
                     "manual override",

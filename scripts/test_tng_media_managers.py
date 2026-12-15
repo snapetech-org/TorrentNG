@@ -136,14 +136,14 @@ class Media:
         dl = next(
             d for d in self.api("downloadclient/schema") if d["implementation"].lower() == "qbittorrent"
         )
-        values = dict(
-            host="127.0.0.1",
-            port=receiver.api_port,
-            username="torrentng",
-            password=receiver.token,
-            movieCategory=category,
-            tvCategory=category,
-        )
+        values = {
+            "host": "127.0.0.1",
+            "port": receiver.api_port,
+            "username": "torrentng",
+            "password": receiver.token,
+            "movieCategory": category,
+            "tvCategory": category,
+        }
         for f in dl["fields"]:
             if f["name"] in values:
                 f["value"] = values[f["name"]]
@@ -256,7 +256,7 @@ class MediaIntegration(unittest.TestCase):
             alias.symlink_to(target, target_is_directory=True)
             manager.api(
                 "remotepathmapping",
-                dict(host="127.0.0.1", remotePath=str(target) + "/", localPath=str(alias) + "/"),
+                {"host": "127.0.0.1", "remotePath": str(target) + "/", "localPath": str(alias) + "/"},
             )
             config = manager.api("config/naming")
             config["renameEpisodes" if tv else "renameMovies"] = True
