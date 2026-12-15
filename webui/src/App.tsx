@@ -4,6 +4,7 @@ import { Fragment, Suspense, lazy, useState, useCallback, useEffect, useId, type
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTorrentsInfinite, flattenPages, useHealth } from './hooks/useTorrents'
 import { useWebSocket } from './hooks/useWebSocket'
+import { SpeedDialog } from './components/SpeedDialog'
 import { TorrentTable } from './components/TorrentTable'
 import { FilterBar } from './components/FilterBar'
 import { SavedViewsBar } from './components/SavedViewsBar'
@@ -376,6 +377,7 @@ export function App() {
   const [selectedSnapshots, setSelectedSnapshots] = useState<Map<string, TorrentSummary>>(new Map())
   const [detailHash, setDetailHash] = useState<string | null>(null)
   const [liveStats, setLiveStats] = useState<LiveStats>({ upload_speed: 0, download_speed: 0 })
+  const [speedHashes, setSpeedHashes] = useState<string[] | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [toolbarBusy, setToolbarBusy] = useState(false)
@@ -573,7 +575,7 @@ export function App() {
         }
         if (bulkEditOpen) { setBulkEditOpen(false); return }
         if (propertiesHash) { setPropertiesHash(null); return }
-        if (addOpen) { setAddOpen(false); return }
+        if (addOpen || speedHashes) return
         if (detailHash) { setDetailHash(null); return }
         if (selected.size > 0) { clearSelection(); return }
       }
@@ -588,7 +590,7 @@ export function App() {
         return
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && !inEditable && selected.size > 0
-        && !contextMenu && !helpOpen && !pendingDelete && !bulkEditOpen && !propertiesHash && !addOpen) {
+        && !contextMenu && !helpOpen && !pendingDelete && !bulkEditOpen && !propertiesHash && !addOpen && !speedHashes) {
         e.preventDefault()
         openDeleteDialog()
         return
@@ -600,7 +602,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [addOpen, bulkEditOpen, contextMenu, deleteBusy, detailHash, helpOpen, openDeleteDialog, pendingDelete, propertiesHash, selected, torrents])
+  }, [speedHashes, addOpen, bulkEditOpen, contextMenu, deleteBusy, detailHash, helpOpen, openDeleteDialog, pendingDelete, propertiesHash, selected, torrents])
 
   function goToTrackerTorrents(tracker: string) {
     setPageOffset(0)
@@ -719,6 +721,7 @@ export function App() {
         offset += page.torrents.length
       } while (offset < matchingTotal)
 
+      if (selectedHashes.size !== matchingTotal) throw new Error('incomplete selection')
       handleSelectAll([...selectedHashes], selectedRecords)
     } catch {
       setActionNotice({ message: { source: 'Failed to select all matching torrents' }, tone: 'error' })
@@ -770,6 +773,7 @@ export function App() {
     detailHash ? torrents.find(t => t.hash === detailHash) : undefined
   const propertiesTorrent: TorrentSummary | undefined =
     propertiesHash ? torrents.find(t => t.hash === propertiesHash) : undefined
+  const deleting = new Set(pendingDelete?.hashes ?? [])
   const selectedDetailTorrents = [...selected]
     .map(hash => selectedSnapshots.get(hash) ?? torrents.find(torrent => torrent.hash === hash))
     .filter((torrent): torrent is TorrentSummary => Boolean(torrent))
@@ -1147,6 +1151,7 @@ export function App() {
           <FilterBar params={params} onChange={updateParams} />
           <SavedViewsBar params={params} onApply={applySavedView} />
           <TorrentToolbar
+            onSpeed={health?.native_engine ? () => setSpeedHashes([...selected]) : undefined}
             selectedCount={selected.size}
             onAdd={() => setAddOpen(true)}
             onStart={() => runBulk('start')}
@@ -1315,6 +1320,7 @@ export function App() {
         onTogglePex={() => toggleSessionFeature('pex')}
       />
 
+      {speedHashes && <SpeedDialog hashes={speedHashes} onClose={() => setSpeedHashes(null)} />}
       {addOpen && <AddTorrentDialog native={health?.native_engine} onClose={() => setAddOpen(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
       {contextMenu && (
@@ -1342,6 +1348,7 @@ export function App() {
       )}
       {pendingDelete && (
         <DeleteDialog
+          hiddenCount={pendingDelete.hashes.length - torrents.filter(torrent => deleting.has(torrent.hash)).length}
           pending={pendingDelete}
           busy={deleteBusy}
           onCancel={() => { if (!deleteBusy) setPendingDelete(null) }}
@@ -1583,7 +1590,8 @@ function PanelFrame({ children }: { children: React.ReactNode }) {
   return <div style={{ borderBottom: '1px solid var(--border)' }}>{children}</div>
 }
 
-function DeleteDialog({ pending, busy, onCancel, onRemove, onRemoveFiles }: {
+function DeleteDialog({ pending, hiddenCount, busy, onCancel, onRemove, onRemoveFiles }: {
+  hiddenCount: number
   pending: { hashes: string[]; torrents: TorrentSummary[] }
   busy: boolean
   onCancel: () => void
@@ -1591,6 +1599,8 @@ function DeleteDialog({ pending, busy, onCancel, onRemove, onRemoveFiles }: {
   onRemoveFiles: () => void
 }) {
   const dialogRef = useDialogFocus(onCancel)
+  const [allowHidden, setAllowHidden] = useState(false)
+  const needsReview = hiddenCount > 0 && !allowHidden
   const { data: impact, isLoading } = useRemovalImpact(pending.hashes.length === 1 ? pending.hashes[0] : undefined)
 
   return (
@@ -1623,14 +1633,18 @@ function DeleteDialog({ pending, busy, onCancel, onRemove, onRemoveFiles }: {
             marginTop: 10, color: 'var(--faint)', fontSize: 12, lineHeight: 1.45,
             border: '1px solid var(--border)', borderRadius: 6, background: 'var(--surface)', padding: 9,
           }}>
+            {hiddenCount > 0 && <label style={{display: 'block', color: 'var(--warning)', marginBottom: 8}}>
+              <input type="checkbox" checked={allowHidden} onChange={event => setAllowHidden(event.target.checked)} />
+              <LocalizedText source="Include {count} selected torrents outside the loaded list" parameters={{count: hiddenCount}} />
+            </label>}
             <SharedFiles impact={impact} />
             <LocalizedText source="Removing only the torrent keeps downloaded files. Deleting files removes the saved payload from disk." /></div>
         </div>
         <div style={{ padding: 14, display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
           {busy && <div role="status" aria-live="polite" style={{ flex: '1 0 100%', color: 'var(--faint)', fontSize: 12 }}><LocalizedText source="Removing…" /></div>}
           <button type="button" className="tng-delete-cancel-action" onClick={onCancel} disabled={busy} data-dialog-initial-focus><LocalizedText source="Cancel" /></button>
-          <button type="button" className="tng-delete-action tng-delete-action-keep-files" onClick={onRemove} disabled={busy}><LocalizedText source="Remove torrent (keep files)" /></button>
-          <button type="button" className="tng-delete-action tng-delete-action-delete-files" onClick={onRemoveFiles} disabled={busy || isLoading || Boolean(impact?.shared_files)}><LocalizedText source="Delete torrent + files" /></button>
+          <button type="button" className="tng-delete-action tng-delete-action-keep-files" onClick={onRemove} disabled={busy || needsReview}><LocalizedText source="Remove torrent (keep files)" /></button>
+          <button type="button" className="tng-delete-action tng-delete-action-delete-files" onClick={onRemoveFiles} disabled={busy || needsReview || isLoading || Boolean(impact?.shared_files)}><LocalizedText source="Delete torrent + files" /></button>
         </div>
       </div>
     </div>

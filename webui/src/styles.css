@@ -1808,3 +1808,19 @@ summary:hover {
 .tng-picker-list label { display: flex; align-items: center; gap: 8px; padding-block: 9px; border-bottom: 1px solid var(--border); }
 .tng-picker-list bdi { flex: 1; overflow-wrap: anywhere; }
 .tng-picker small { overflow-wrap: anywhere; color: var(--muted); }
+
+.tng-speed-backdrop { display: grid; place-items: center; position: fixed; inset: 0; z-index: 110; background: #020617bc; }
+.tng-speed { background: var(--panel); border: 1px solid var(--border-strong); padding: 20px; width: min(420px, 94vw); border-radius: 10px; max-height: 92dvh; overflow: auto; }
+.tng-speed h2 { font-size: 17px; margin: 0; }
+.tng-speed label { display: flex; gap: 8px; align-items: center; }
+.tng-speed input[type="number"] { margin-inline-start: auto; width: 112px; font: inherit; background: var(--bg); color: var(--text); padding: 8px; border: 1px solid var(--border); border-radius: 5px; }
+.tng-speed [aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.tng-transfer-card { grid-column: 1 / -1; display: grid; grid-template-columns: 32px 1fr 42px; align-items: center; gap: 6px; min-width: 0; }
+.tng-transfer-card > div { overflow: hidden; display: grid; gap: 5px; }
+.tng-transfer-card bdi, .tng-transfer-card small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tng-transfer-card button, .tng-layout-toggle { font: inherit; cursor: pointer; background: var(--surface); border: 1px solid var(--border); color: var(--accent-text); min-height: 36px; border-radius: 6px; }
+.tng-transfer-card button { font-size: 20px; min-height: 42px; }
+.tng-transfer-card input { width: 19px; height: 19px; }
+@media(max-width:720px) {
+  .tng-list-jump[data-cards="true"] form { display: none !important; }
+}

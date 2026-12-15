@@ -507,10 +507,20 @@ export function TorrentTable({
     setVisibleKeys(COMPACT_VISIBLE)
   }
 
+  const [narrow, setNarrow] = useState(() => window.matchMedia?.('(max-width: 720px)').matches ?? false)
+  const [fullTable, setFullTable] = useState(false)
+  const cards = narrow && !fullTable
+  const rowHeight = cards ? 86 : ROW_HEIGHT
+  useEffect(() => {
+    const media = window.matchMedia?.('(max-width: 720px)')
+    const change = () => setNarrow(media.matches)
+    media?.addEventListener?.('change', change)
+    return () => media?.removeEventListener?.('change', change)
+  }, [])
   const virtualizer = useVirtualizer({
     count: torrents.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 30,
   })
 
@@ -570,6 +580,7 @@ export function TorrentTable({
     }
   }, [columnsOpen])
 
+  useEffect(() => { virtualizer.measure() }, [rowHeight, virtualizer])
   const items = virtualizer.getVirtualItems()
   const viewportHeight = parentRef.current?.clientHeight ?? 0
   const visibleItems = useMemo(() => {
@@ -585,7 +596,7 @@ export function TorrentTable({
       .map(torrent => torrent.hash),
     [visibleItems, torrents],
   )
-  const liveDataNeeded = visibleCols.some(col => col.key === 'eta' || col.key === 'down_rate' || col.key === 'up_rate')
+  const liveDataNeeded = cards || visibleCols.some(col => col.key === 'eta' || col.key === 'down_rate' || col.key === 'up_rate')
   const liveStats = useLiveTorrentStats(visibleLiveHashes, liveDataNeeded)
   const liveRates = useSmoothedLiveRates(liveStats.data)
   const activeSort = params.sort ?? 'name'
@@ -649,11 +660,13 @@ export function TorrentTable({
           this used to do) silently breaks sticky-left positioning. */}
       <span id="torrent-selection-help" className="tng-visually-hidden">
         <LocalizedText source="Click a row to select it. Hold Control or Command to add or remove rows. Hold Shift to select a range. Use Arrow keys to move and Space to select." /></span>
-      <div className="tng-list-jump" style={{
+      <div className="tng-list-jump" data-cards={cards} style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
         minHeight: 42, padding: '5px 12px', borderBottom: '1px solid var(--border)',
         background: 'var(--panel)', color: 'var(--muted)', fontSize: 12,
       }}>
+        {narrow && <button className="tng-layout-toggle" type="button" onClick={() => setFullTable(!fullTable)}>
+          {localize(cards ? 'Full table' : 'Compact list')}</button>}
         <form aria-label={localize("Jump to torrent row")} onSubmit={event => {
           event.preventDefault()
           const row = Number.parseInt(jumpRow, 10)
@@ -702,7 +715,7 @@ export function TorrentTable({
         aria-label={localize("Torrent list")}
         aria-multiselectable="true"
         aria-rowcount={total + 1}
-        aria-colcount={visibleCols.length}
+        aria-colcount={cards ? 1 : visibleCols.length}
         aria-describedby="torrent-selection-help"
         style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'auto', position: 'relative' }}
        {...textProps("Torrent list")}>
@@ -722,10 +735,10 @@ export function TorrentTable({
             </div>
           </div>
         )}
-        <div role="presentation" style={{ minWidth: TABLE_MIN_WIDTH }}>
+        <div role="presentation" style={{ minWidth: cards ? 0 : TABLE_MIN_WIDTH }}>
           {/* Header */}
           <div role="row" aria-rowindex={1} style={{
-            display: 'grid', gridTemplateColumns: gridTemplate, gap: `0 ${TABLE_CELL_GAP}px`,
+            display: cards ? 'none' : 'grid', gridTemplateColumns: gridTemplate, gap: `0 ${TABLE_CELL_GAP}px`,
             padding: `0 ${TABLE_HORIZONTAL_PADDING}px`, height: 32, alignItems: 'center',
             background: 'var(--table-head)', borderBottom: '1px solid var(--border-strong)',
             fontSize: 11, fontWeight: 600, color: 'var(--muted)',
@@ -1088,7 +1101,7 @@ export function TorrentTable({
                 onKeyDown={event => onRowKeyDown(event, t, item.index)}
                 style={{
                   position: 'absolute', top: item.start, left: 0, right: 0,
-                  height: ROW_HEIGHT, display: 'grid', gridTemplateColumns: gridTemplate,
+                  height: rowHeight, display: 'grid', gridTemplateColumns: cards ? '1fr' : gridTemplate,
                   gap: `0 ${TABLE_CELL_GAP}px`, padding: `0 ${TABLE_HORIZONTAL_PADDING}px`, alignItems: 'center',
                   cursor: 'pointer', fontSize: 13, fontVariantNumeric: 'tabular-nums',
                   background: rowBg,
@@ -1096,7 +1109,17 @@ export function TorrentTable({
                   borderLeft: isDetail ? '3px solid var(--accent)' : isSelected ? '3px solid color-mix(in srgb, var(--accent) 62%, transparent)' : `3px solid ${accent}`,
                 }}
               >
-                {visibleCols.map((col, visibleIndex) => {
+                {cards ? <div role="gridcell" className="tng-transfer-card">
+                  <span>{cells.check}</span>
+                  <div>
+                    <bdi id={rowLabelId} dir="auto">{t.name}</bdi>
+                    {cells.progress}
+                    <small><span style={{ color }}>{accessibleLabel}</span> · {fmtSpeed(t.complete ? upRate : downRate)} · {cells.eta}</small>
+                  </div>
+                  <button type="button" aria-label={localize('Details for {name}', {name: t.name})}
+                    onKeyDown={e => e.stopPropagation()}
+                    onClick={e => { e.stopPropagation(); onDetail(t.hash) }}>›</button>
+                </div> : visibleCols.map((col, visibleIndex) => {
                   const isSticky = STICKY_KEYS.includes(col.key)
                   const isLastSticky = col.key === lastStickyKey
                   return (

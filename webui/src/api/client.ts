@@ -1073,6 +1073,9 @@ export const api = {
     diagnose: (hash: string) => get<{reasons: string[]; next_actions: string[]}>(`/torrents/${hash}/diagnostics`),
     timeline: (hash: string) => get<{id: number; timestamp: number; kind: string; payload?: {from?: string; to?: string}}[]>('/session-events', {torrent: hash, limit: 10}),
     removalImpact: (hash: string) => get<RemovalImpact>(`/torrents/${hash}/removal-impact`),
+    setRates: (hash: string, limits: {download_limit: number; upload_limit: number}) =>
+      put(`/torrents/${hash}/limits`, limits),
+    moveQueue: (hashes: string[], move: string) => post('/torrents/queue', {hashes, move}),
     limits: (hash: string) => get<TorrentLimits>(`/torrents/${hash}/limits`),
     remove: (hash: string, deleteFiles = false) =>
       removeTorrent(`/torrents/${hash}?delete_files=${deleteFiles}`),
@@ -1200,6 +1203,9 @@ export const api = {
       get('/settings/crash-safety/path', { path }),
   },
 
+  transferLimits: () => get<{download_limit: number; upload_limit: number; speed_limits_mode: boolean}>('/transfer/limits'),
+  setTransferLimits: (limits: {download_limit: number; upload_limit: number; speed_limits_mode: boolean}) =>
+    put('/transfer/limits', limits),
   storage: (): Promise<StorageResponse> => get('/storage'),
   jobs: (): Promise<JobsResponse> => get('/jobs'),
   storagePlan: {

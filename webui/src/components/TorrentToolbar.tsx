@@ -2,6 +2,7 @@ import { getRegionalLocale } from '../lib/localeFormat'
 import { selectedTorrentCountSource, useInterfaceLanguage } from '../lib/interfaceLocale'
 interface Props {
   selectedCount: number
+  onSpeed?: () => void
   onAdd: () => void
   onStart: () => void
   onStop: () => void
@@ -23,7 +24,7 @@ const ACTIONS = [
 ]
 
 export function TorrentToolbar({
-  selectedCount, onAdd, onStart, onStop, onRecheck, onReannounce, onProperties, onEditSelected, onSequential,
+  selectedCount, onSpeed, onAdd, onStart, onStop, onRecheck, onReannounce, onProperties, onEditSelected, onSequential,
   onClearSelection, onHelp, busy,
 }: Props) {
   const { t, textProps } = useInterfaceLanguage()
@@ -45,6 +46,7 @@ export function TorrentToolbar({
       minWidth: 0, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'thin',
     }}>
       <button type="button" className="tng-toolbar-button" onClick={onAdd} title={t('Add torrent')} aria-label={t('Add')} style={primaryButton}><span aria-hidden="true">+</span>{localized('Add')}</button>
+      {onSpeed && <button type="button" className="tng-toolbar-button" onClick={onSpeed} style={{ ...primaryButton, background: 'var(--surface)', color: 'var(--accent-text)' }}>{localized('Speed and queue')}</button>}
       <div className="tng-toolbar-divider" aria-hidden="true" style={{ width: 1, height: 20, background: 'var(--border)', margin: '0 2px' }} />
       <span className="tng-toolbar-label" style={groupLabel}>{localized('Transfer')}</span>
       <div className="tng-toolbar-group" role="group" aria-label={t('Transfer actions')} style={buttonGroup}>
