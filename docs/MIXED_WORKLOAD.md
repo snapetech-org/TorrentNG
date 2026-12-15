@@ -37,3 +37,18 @@ script cannot infer the physical layout through a VM or a layered mount.
 
 For comparison across clients, use the [client benchmark](../scripts/client_performance_benchmark.py).
 For device-level tests see [storage benchmarks](../scripts/storage_real_device_benchmark.sh).
+
+The runner includes p50, p95, p99 and maximum latency in milliseconds.
+It records the filesystem type, cache policy, reported rotational flag and
+read-ahead setting where the kernel exposes them. A virtual disk can hide the
+underlying hardware. The report excludes mount points and remote server names.
+
+If Linux provides readable package energy counters, `host_cpu_energy` reports
+joules and average watts for all observed CPU packages over the transfer window.
+This includes unrelated processes and excludes external storage power.
+Missing or changing counter sets and detected counter resets yield null.
+Keep measurements short enough to avoid counter rollover.
+
+Two alternating pairs each on tmpfs and a virtual ext4 volume completed
+with verified data in the December 2026 development run. These were functional
+checks with 8 and 16 MiB fixtures. No package energy counters were available.
