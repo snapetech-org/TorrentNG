@@ -6,6 +6,15 @@ No tested configuration has established CPU and RAM parity with rTorrent.
 
 ## December transfer measurements
 
+The [file-cache and memory comparison](seed-bridge-20261215.md) varies
+request order in each round. The experimental Linux configuration
+saved 29.1% CPU in the median warm 512 MiB pair, with throughput
+wins split five to five. The four-peer capped repeat used 59.4% more
+CPU and cut worst-peer request p99 by 92.5%. Training the removal
+path reduced post-removal PSS from 11.72 to 9.98 MiB in a separate
+same-object comparison. A promising cold result reversed in a fresh
+15-round comparison. The descriptor feedback policy remains opt-in.
+
 The [worker handoff and cache tests](seed-handoff-20261215.md) found
 a narrower CPU win with a smaller memory gap. On one warm ext4
 512 MiB file, the experimental compact build beat rTorrent in all ten
