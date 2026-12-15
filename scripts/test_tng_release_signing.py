@@ -64,6 +64,77 @@ class TrustedDesktop(unittest.TestCase):
         control = subprocess.check_output(["dpkg-deb", "--contents", next(self.dest.glob("*.deb"))])
         self.assertIn(b"drwxr-xr-x", control)
 
+    def test_mac_delivery_verifies_extracted_executables_before_publishing(self):
+        # Linux can exercise the packaging order and failure behavior with
+        # fixture tools. Only the native job validates actual Apple signatures.
+        commands = self.root / "commands"
+        commands.mkdir()
+        self.binary.write_text(
+            '#!/bin/sh\n[ "$1" = "--version" ] || exit 2\necho checked >> "$HOME/checks"\n'
+        )
+        fixture = commands / "tool"
+        fixture.write_text("""#!/usr/bin/env bash
+set -eu
+case "$(basename "$0"):$1" in
+    hdiutil:create)
+        test -d "$5/TorrentNG.app" && test -L "$5/Applications" || exit 3
+        echo "$5" > "$HOME/image"
+        touch "${!#}" ;;
+    hdiutil:attach)
+        cp -a "$(cat "$HOME/image")/TorrentNG.app" "$5/"
+        if [[ "$BREAK" = disk ]]; then echo altered >> "$5/TorrentNG.app/Contents/MacOS/torrentngd"; fi ;;
+    hdiutil:detach) echo detached >> "$HOME/detaches" ;;
+    ditto:*) cp -a "$1" "$2" ;;
+    xcrun:notarytool) if [[ "$BREAK" = notarize ]]; then exit 4; fi ;;
+    pkgbuild:*) echo "$2" > "$HOME/installer"; touch "${!#}" ;;
+    pkgutil:--expand-full)
+        mkdir "$3"
+        cp -a "$(cat "$HOME/installer")" "$3/"
+        if [[ "$BREAK" = package ]]; then echo altered >> "$3/TorrentNG.app/Contents/MacOS/torrentng-desktop"; fi ;;
+    codesign:*|plutil:*|spctl:*|xcrun:stapler|pkgutil:--check-signature) ;;
+    *) exit 5 ;;
+esac
+""")
+        fixture.chmod(0o755)
+        for name in ("hdiutil", "ditto", "codesign", "plutil", "xcrun", "pkgutil", "pkgbuild", "spctl"):
+            (commands / name).symlink_to(fixture)
+
+        for fault in ("notarize", "disk", "package", ""):
+            with self.subTest(fault=fault):
+                checks = self.root / "checks"
+                checks.unlink(missing_ok=True)
+                result = subprocess.run(
+                    [
+                        DESKTOP / "package.sh",
+                        "macos",
+                        "macos-aarch64",
+                        "v1.2.3",
+                        self.binary,
+                        self.binary,
+                        self.dest,
+                    ],
+                    env={
+                        **self.env,
+                        "PATH": f"{commands}:{self.env['PATH']}",
+                        "TNG_REQUIRE_SIGNING": "1",
+                        "TNG_NOTARY_PROFILE": "fixture",
+                        "TNG_MAC_SIGN_IDENTITY": "Developer ID Application: Fixture",
+                        "TNG_MAC_INSTALL_IDENTITY": "Developer ID Installer: Fixture",
+                        "BREAK": fault,
+                    },
+                    capture_output=True,
+                    check=False,
+                )
+                if fault:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(list(self.dest.iterdir()))
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr.decode())
+                    self.assertEqual({p.suffix for p in self.dest.iterdir()}, {".dmg", ".pkg"})
+                    self.assertEqual(checks.read_text().splitlines(), ["checked", "checked"])
+                self.assertFalse(list(self.temp.iterdir()))
+        self.assertEqual((self.root / "detaches").read_text().splitlines(), ["detached"] * 3)
+
     @unittest.skipUnless(shutil.which("makensis"), "requires NSIS")
     def test_installer_compiles_and_keeps_zip(self):
         result = self.release("windows", TNG_REQUIRE_SIGNING="0", TNG_WINDOWS_INSTALLER="1")

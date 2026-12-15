@@ -9,7 +9,7 @@ older run are not removed automatically.
 | Target | Build inputs | Verification |
 | --- | --- | --- |
 | Linux | Set `TNG_LINUX_SIGNING_KEY` to an OpenSSL PEM signing key file and `TNG_LINUX_PUBLIC_KEY` to its trusted public PEM file. Use an ECDSA P-256 or RSA key suitable for SHA-256. | OpenSSL verifies each detached .sig against the supplied public key before the tarball or Debian package leaves staging. Publish the trusted key through an independent channel. |
-| macOS | Set `TNG_MAC_SIGN_IDENTITY` to the full Developer ID Application certificate name in the signing keychain. To submit the signed disk image to Apple, also set `TNG_NOTARY_PROFILE` to an existing notarytool keychain profile. | The build signs the helper and app with hardened runtime and timestamps, verifies the bundle and signs and verifies the disk image. With a profile it waits for notarization and validates the stapled ticket. Without an identity a development build uses ad hoc signing. |
+| macOS | Set `TNG_MAC_SIGN_IDENTITY` to the full Developer ID Application certificate name in the signing keychain. For trusted builds, also set `TNG_MAC_INSTALL_IDENTITY` to the full Developer ID Installer identity and `TNG_NOTARY_PROFILE` to an existing notarytool keychain profile. | The build signs the helper and app with hardened runtime and timestamps, verifies the bundle and signs and verifies the disk image. With a profile it waits for notarization and validates the stapled ticket. Without an identity a development build uses ad hoc signing. |
 | Windows | Set `TNG_WINDOWS_CERT_SHA1` to the certificate store thumbprint and `TNG_WINDOWS_TIMESTAMP_URL` to the HTTPS RFC 3161 service used by your signer. Put Windows SDK signtool.exe on PATH. | The executables, registration script, installer and uninstaller receive SHA-256 Authenticode signatures and timestamps. Each must pass verification. The thumbprint identifies the certificate. It does not select the file digest algorithm. |
 
 ## Configure the manual release workflow
@@ -19,7 +19,15 @@ portable ZIP. The installer registers optional file and magnet handlers
 without taking over defaults. The hosted Windows check installs twice,
 runs the installed daemon and uninstalls while preserving an unrelated
 file. Linux ships a Debian package and portable archive. The Mac disk
-image uses an ad hoc signature until a signing identity is configured.
+image uses an ad hoc signature until a signing identity is configured. A trusted release also requires
+the Installer identity and produces a notarized PKG.
+
+The Mac job mounts the completed DMG read-only, copies out the application,
+detaches the image and runs the bundled daemon with `--version`. It checks
+the property list and code signature and compares both executables to the
+signed originals. It repeats those checks on the expanded installer payload.
+These checks leave the system Applications folder untouched. A clean install,
+upgrade and rollback on a real Mac remain separate qualification steps.
 
 Set the **repository** variable `TNG_TRUSTED_DESKTOP` to `1` to require
 production signatures on all desktop platforms. Only an exact match

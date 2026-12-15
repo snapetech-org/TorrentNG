@@ -21,6 +21,9 @@ case "$kind" in
     if [[ "${TNG_REQUIRE_SIGNING:-0}" == 1 && -z "${TNG_NOTARY_PROFILE:-}" ]]; then
         echo 'Trusted macOS builds require notarization' >&2; exit 2
     fi
+    if [[ "${TNG_REQUIRE_SIGNING:-0}" == 1 && -z "${TNG_MAC_INSTALL_IDENTITY:-}" ]]; then
+        echo 'Trusted macOS builds require a Developer ID Installer identity' >&2; exit 2
+    fi
     if [[ -n "${TNG_MAC_INSTALL_IDENTITY:-}" && ( -z "$identity" || "$TNG_MAC_INSTALL_IDENTITY" != "Developer ID Installer: "* ) ]]; then
         echo 'Installer signing requires Application and Installer identities' >&2; exit 2
     fi
@@ -117,7 +120,8 @@ CONTROL
     ;;
 
   macos)
-    app="$stage/TorrentNG.app"
+    app="$stage/disk/TorrentNG.app"
+    ln_target="$stage/disk/Applications"
     mkdir -p "$app/Contents/MacOS"
     install -m755 "$desktop_bin" "$app/Contents/MacOS/torrentng-desktop"
     install -m755 "$engine_bin" "$app/Contents/MacOS/torrentngd"
@@ -133,7 +137,8 @@ CONTROL
         codesign --force --deep --sign - "$app"
     fi
     codesign --verify --deep --strict "$app"
-    hdiutil create -volname TorrentNG -srcfolder "$app" -ov -format UDZO "$dmg" >/dev/null
+    ln -s /Applications "$ln_target"
+    hdiutil create -volname TorrentNG -srcfolder "$stage/disk" -ov -format UDZO "$dmg" >/dev/null
     if [[ -n "$identity" ]]; then
         codesign --force "${keychain_args[@]}" --timestamp --sign "$identity" "$dmg"
         codesign --verify --strict "$dmg"
@@ -153,6 +158,34 @@ CONTROL
                 spctl --assess --type install --verbose "$pkg"
             fi
         fi
+    fi
+    # Check the actual distribution bytes before publishing. Use a directory
+    # outside the mounted image to exercise drag-install and daemon startup.
+    verify_mac_copy() {
+        local bundle="$1" helper
+        test -d "$bundle" && test ! -L "$bundle" || return 1
+        plutil -lint "$bundle/Contents/Info.plist"
+        codesign --verify --deep --strict "$bundle"
+        for helper in torrentng-desktop torrentngd; do
+            test -x "$bundle/Contents/MacOS/$helper"
+            cmp "$app/Contents/MacOS/$helper" "$bundle/Contents/MacOS/$helper"
+        done
+        "$bundle/Contents/MacOS/torrentngd" --version
+    }
+    (
+        mount="$stage/mounted"
+        mkdir "$mount"
+        hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg" >/dev/null
+        trap 'hdiutil detach -force "$mount" >/dev/null || true' EXIT
+        ditto "$mount/TorrentNG.app" "$stage/TorrentNG.app"
+        hdiutil detach "$mount" >/dev/null
+        trap - EXIT
+    )
+    verify_mac_copy "$stage/TorrentNG.app"
+    if [[ -f "$out/$name.pkg" ]]; then
+        pkgutil --expand-full "$out/$name.pkg" "$stage/expanded"
+        expanded_app="$(find "$stage/expanded" -type d -name TorrentNG.app -print)"
+        verify_mac_copy "$expanded_app"
     fi
     ;;
 
