@@ -18,6 +18,13 @@ use crate::transfer::rate::{Grant, RatePeerId, RateTree, CHANGE_ONLY_WAKE};
 use crate::transfer::shared_upload::SharedUploadService;
 use crate::transfer::upload_scheduler::UploadReadLimits;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UploadPacing {
+    Off,
+    Lone,
+    Fair,
+}
+
 /// Base per-peer share of the aggregate request budget.
 const SOURCE_REQUESTS_PER_PEER_SLOT: usize = 128;
 /// Keep one maximum-size peer window available even with a one-peer config.
@@ -48,7 +55,7 @@ pub(crate) struct GlobalNetworkBudget {
     source_admission: Arc<SourceAdmissionService>,
     upload_service: SharedUploadService,
     download_tree: Arc<HierarchicalRateService>,
-    pace_upload_batches: bool,
+    pace_upload_batches: UploadPacing,
     upload_tree: Arc<HierarchicalRateService>,
     compatibility_download: Arc<HierarchicalRateLimiter>,
     compatibility_upload: Arc<HierarchicalRateLimiter>,
@@ -126,7 +133,11 @@ impl GlobalNetworkBudget {
                 resources,
             ),
             download_tree: Arc::clone(&download_tree),
-            pace_upload_batches: std::env::var("TNG_UPLOAD_PACED_BATCH").as_deref() == Ok("1"),
+            pace_upload_batches: match std::env::var("TNG_UPLOAD_PACED_BATCH").as_deref() {
+                Ok("1") => UploadPacing::Lone,
+                Ok("fair") => UploadPacing::Fair,
+                _ => UploadPacing::Off,
+            },
             upload_tree: Arc::clone(&upload_tree),
             compatibility_download: Arc::new(HierarchicalRateLimiter {
                 service: download_tree,
@@ -313,8 +324,10 @@ impl GlobalNetworkBudget {
     /// takes at least two milliseconds. Keep parallelism on faster links.
     /// Only a scheduling hint. Admission always rechecks live credit.
     pub(crate) fn paced_upload_group(&self, peer: RatePeerId) -> Option<usize> {
-        if !self.pace_upload_batches {
-            return None;
+        match self.pace_upload_batches {
+            UploadPacing::Off => return None,
+            UploadPacing::Fair => return self.upload_tree.lock_tree().upload_turn_size(peer),
+            UploadPacing::Lone => {}
         }
         let rate = self.upload_tree.lock_tree().lone_upload_rate(peer)?;
         let block = u64::from(rt_piece_picker::MAX_BLOCK_SIZE);
@@ -335,7 +348,7 @@ impl GlobalNetworkBudget {
         cancellation: &RateLimitCancellation,
         generation: u64,
     ) -> anyhow::Result<Option<RateAdmissionGrant>> {
-        if self.pace_upload_batches && lengths.len() > 1 {
+        if self.pace_upload_batches == UploadPacing::Lone && lengths.len() > 1 {
             // Two simultaneous read slots may race for one refill. Give each
             // a second chance but never restart indefinitely. The timer holds
             // no tree lock, credit, storage job or frame. Any policy or peer
@@ -357,7 +370,14 @@ impl GlobalNetworkBudget {
         }
         let bytes = lengths.iter().copied().map(u64::from).sum();
         self.upload_tree
-            .acquire_sized(peer_id, bytes, lengths, cancellation, generation)
+            .acquire_sized(
+                peer_id,
+                bytes,
+                lengths,
+                cancellation,
+                generation,
+                self.pace_upload_batches == UploadPacing::Fair,
+            )
             .await
     }
 
@@ -1131,7 +1151,7 @@ impl HierarchicalRateService {
         cancellation: &RateLimitCancellation,
         generation: u64,
     ) -> anyhow::Result<Option<RateAdmissionGrant>> {
-        self.acquire_sized(peer_id, bytes, &[], cancellation, generation)
+        self.acquire_sized(peer_id, bytes, &[], cancellation, generation, false)
             .await
     }
 
@@ -1142,6 +1162,7 @@ impl HierarchicalRateService {
         lengths: &[u32],
         cancellation: &RateLimitCancellation,
         generation: u64,
+        fair_turns: bool,
     ) -> anyhow::Result<Option<RateAdmissionGrant>> {
         if bytes == 0 {
             anyhow::bail!("zero-byte payload cannot consume rate admission");
@@ -1157,8 +1178,8 @@ impl HierarchicalRateService {
         let now = self.now();
         let (grant, grant_id, wake_fairness_waiters, granted_bytes) = {
             let mut tree = self.lock_tree();
-            let bytes = tree.upload_batch_bytes(peer_id, bytes, lengths, now);
-            let (grant, grant_id) = tree.try_grant_probe_tracked(peer_id, bytes, now);
+            let (grant, grant_id, bytes) =
+                tree.try_payload_grant(peer_id, None, bytes, lengths, now, fair_turns);
             let wake_fairness_waiters =
                 grant == Grant::Granted && tree.has_change_waiters(peer_id.torrent);
             (grant, grant_id, wake_fairness_waiters, bytes)
@@ -1207,9 +1228,14 @@ impl HierarchicalRateService {
             let now = self.now();
             let (grant, grant_id, wake_fairness_waiters, granted_bytes) = {
                 let mut tree = self.lock_tree();
-                let bytes = tree.upload_batch_bytes(peer_id, bytes, lengths, now);
-                let (grant, grant_id) =
-                    tree.try_grant_demand_tracked(peer_id, demand_id, bytes, now);
+                let (grant, grant_id, bytes) = tree.try_payload_grant(
+                    peer_id,
+                    Some(demand_id),
+                    bytes,
+                    lengths,
+                    now,
+                    fair_turns,
+                );
                 let wake_fairness_waiters =
                     grant == Grant::Granted && tree.has_change_waiters(peer_id.torrent);
                 (grant, grant_id, wake_fairness_waiters, bytes)
@@ -1373,15 +1399,94 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
+    async fn cancelled_turn_unparks_its_successor_and_limit_changes_recalculate_funding() {
+        let mut budget = GlobalNetworkBudget::new(4, None, None);
+        budget.pace_upload_batches = UploadPacing::Fair;
+        let torrent = budget.new_transfer_torrent_key();
+        budget.register_upload_torrent(torrent, None);
+        let p = rate_peer(torrent, 0);
+        let q = rate_peer(torrent, 1);
+        budget.register_transfer_peer(p);
+        budget.register_transfer_peer(q);
+        budget.set_upload_limit(Some(4 << 20));
+        let a = RateLimitCancellation::default();
+        let b = RateLimitCancellation::default();
+        let first = budget.acquire_upload_batch(p, &[16 * 1024; 8], &a, 0);
+        let next = budget.acquire_upload_batch(q, &[16 * 1024; 8], &b, 0);
+        tokio::pin!(first, next);
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(futures::poll!(&mut next).is_pending());
+        assert!(budget.upload_tree.lock_tree().has_change_waiters(torrent));
+        a.cancel();
+        assert!(first.await.unwrap().is_none());
+        assert_eq!(budget.upload_tree.available_credit_bytes(q), 0);
+        let mut grant = tokio::time::timeout(Duration::from_millis(18), next)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(grant.bytes(), 64 * 1024);
+        grant.record_transferred(64 * 1024);
+        drop(grant);
+        let again = budget.acquire_upload_batch(q, &[16 * 1024; 8], &b, 0);
+        tokio::pin!(again);
+        assert!(futures::poll!(&mut again).is_pending());
+        let before = Instant::now();
+        budget.set_upload_limit(None);
+        assert_eq!(again.await.unwrap().unwrap().bytes(), 128 * 1024);
+        assert_eq!(before.elapsed(), Duration::ZERO);
+        assert_eq!(budget.upload_tree.lock_tree().next_wake(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shared_turns_progress_under_live_contention_and_retire_all_demand() {
+        let mut budget = GlobalNetworkBudget::new(4, None, None);
+        budget.pace_upload_batches = UploadPacing::Fair;
+        let torrent = budget.new_transfer_torrent_key();
+        budget.register_upload_torrent(torrent, None);
+        for slot in 0..4 {
+            budget.register_transfer_peer(rate_peer(torrent, slot));
+        }
+        budget.set_upload_torrent_limit(torrent, Some(4 << 20));
+        let one = |slot| {
+            let budget = budget.clone();
+            async move {
+                let peer = rate_peer(torrent, slot);
+                let cancel = RateLimitCancellation::default();
+                for _ in 0..16 {
+                    let mut grant = budget
+                        .acquire_upload_batch(peer, &[16384; 8], &cancel, 0)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(grant.bytes(), 65536);
+                    grant.record_transferred(65536);
+                }
+            }
+        };
+        let start = Instant::now();
+        tokio::time::timeout(
+            Duration::from_millis(1100),
+            futures::future::join_all((0..4).map(one)),
+        )
+        .await
+        .unwrap();
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        let tree = budget.upload_tree.lock_tree();
+        assert_eq!(tree.next_wake(), None);
+        assert!(!tree.has_change_waiters(torrent));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn one_group_for_lone_paced_senders_only_with_sufficient_credit_per_interval() {
         let mut budget = GlobalNetworkBudget::new(4, None, Some(4 << 20));
         let torrent = budget.new_transfer_torrent_key();
         budget.register_upload_torrent(torrent, None);
         let peer = rate_peer(torrent, 0);
         budget.register_transfer_peer(peer);
-        budget.pace_upload_batches = false;
+        budget.pace_upload_batches = UploadPacing::Off;
         assert_eq!(budget.paced_upload_group(peer), None);
-        budget.pace_upload_batches = true;
+        budget.pace_upload_batches = UploadPacing::Lone;
         assert_eq!(budget.paced_upload_group(peer), Some(4));
         budget.set_upload_limit(Some(1 << 20));
         assert_eq!(budget.paced_upload_group(peer), None);
@@ -1396,7 +1501,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn paced_batch_wakes_on_cancellation_and_peer_arrival_without_debit() {
         let mut budget = GlobalNetworkBudget::new(4, None, None);
-        budget.pace_upload_batches = true;
+        budget.pace_upload_batches = UploadPacing::Lone;
         let torrent = budget.new_transfer_torrent_key();
         budget.register_upload_torrent(torrent, None);
         let peer = rate_peer(torrent, 0);
@@ -1422,7 +1527,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn paced_batch_collects_funded_blocks_and_observes_limit_changes() {
         let mut budget = GlobalNetworkBudget::new(4, None, None);
-        budget.pace_upload_batches = true;
+        budget.pace_upload_batches = UploadPacing::Lone;
         let torrent = budget.new_transfer_torrent_key();
         budget.register_upload_torrent(torrent, None);
         let peer = rate_peer(torrent, 0);

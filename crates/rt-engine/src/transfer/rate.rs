@@ -127,15 +127,20 @@ impl Bucket {
 
     /// Instant at which credit returns to zero.
     fn ready_at(&self, now: Nanos) -> Nanos {
-        match self.limit {
-            Some(limit) if self.credit < 0 => {
-                let deficit = self.credit.saturating_neg();
-                let rate = i128::from(limit);
-                let nanos = deficit.saturating_add(rate - 1) / rate;
-                now.saturating_add(u64::try_from(nanos.max(1)).unwrap_or(u64::MAX))
-            }
-            _ => now,
+        self.funded_at(0, now)
+    }
+
+    /// Caller has just refilled at `now`. Include existing debt and keep
+    /// fractional credit, rounding only the final nanosecond deadline up.
+    fn funded_at(&self, bytes: u64, now: Nanos) -> Nanos {
+        let Some(limit) = self.limit else { return now };
+        let deficit = (i128::from(bytes) * NANOS_PER_SEC).saturating_sub(self.credit);
+        if deficit <= 0 {
+            return now;
         }
+        let rate = i128::from(limit);
+        let nanos = deficit.saturating_add(rate - 1) / rate;
+        now.saturating_add(u64::try_from(nanos).unwrap_or(u64::MAX))
     }
 
     fn debit(&mut self, bytes: u64) {
@@ -516,6 +521,106 @@ impl RateTree {
         if let Some(peer) = self.peers.get_mut(&peer_id) {
             peer.vfinish = vfinish;
         }
+    }
+
+    /// Keep at most one pending group per connection when a full group
+    /// would take at least 2 ms to send. A shared turn costs at most 1/64 s
+    /// of the cap and a rotation at most 1/16 s of payload. Count registered
+    /// peers conservatively, including any that are idle. Fair ordering is
+    /// per torrent, so do not coalesce a global cap across torrents.
+    pub(crate) fn upload_turn_size(&self, peer: RatePeerId) -> Option<usize> {
+        let torrent = self.torrents.get(&peer.torrent)?;
+        let count = torrent.peers.len();
+        if !self.peers.contains_key(&peer)
+            || (self.global.limit.is_some() && count != self.peers.len())
+        {
+            return None;
+        }
+        let rate = self
+            .global
+            .limit
+            .into_iter()
+            .chain(torrent.bucket.limit)
+            .min()?;
+        let block = u64::from(rt_piece_picker::MAX_BLOCK_SIZE);
+        let max = super::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS;
+        if rate > 500 * block * max as u64 {
+            return None;
+        }
+        let divisor = if count == 1 {
+            32
+        } else {
+            64.max((count as u64).saturating_mul(16))
+        };
+        let blocks = (rate / divisor / block) as usize;
+        (blocks >= 2).then_some(blocks.min(max))
+    }
+
+    /// Probe and retry use the same locked decision. A sleeping turn owns
+    /// only a normal, revocable demand. It has neither credit nor buffers.
+    pub(crate) fn try_payload_grant(
+        &mut self,
+        peer: RatePeerId,
+        demand: Option<u64>,
+        requested: u64,
+        lengths: &[u32],
+        now: Nanos,
+        fair_turns: bool,
+    ) -> (Grant, Option<u64>, u64) {
+        let owner = demand.map_or(WaitOwner::Probe, WaitOwner::Demand);
+        let turn = if fair_turns && !lengths.is_empty() {
+            self.upload_turn_size(peer)
+        } else {
+            None
+        };
+        let Some(group) = turn else {
+            let bytes = self.upload_batch_bytes(peer, requested, lengths, now);
+            let (grant, id) = self.try_grant_for(peer, bytes, now, owner);
+            return (grant, id, bytes);
+        };
+        let torrent = self.torrents.get_mut(&peer.torrent).expect("checked turn");
+        let finish = self.peers[&peer].vfinish;
+        // Only the least-served runnable peer needs a refill timer. Break
+        // ties consistently so two event-only waiters cannot wait on each
+        // other. Grant, retirement and membership changes wake the next peer.
+        if torrent
+            .waiting
+            .iter()
+            .find(|(_, _, p)| *p != peer)
+            .is_some_and(|&(v, _, p)| (v, p) < (finish, peer))
+        {
+            self.set_waiting_for(peer, owner, CHANGE_ONLY_WAKE);
+            return (
+                Grant::Wait {
+                    until: CHANGE_ONLY_WAKE,
+                },
+                None,
+                0,
+            );
+        }
+        let lengths = &lengths[..group.min(lengths.len())];
+        let bytes: u64 = lengths.iter().copied().map(u64::from).sum();
+        // A single block retains the ordinary debt rule. Only wait for
+        // whole batches known to fit the bucket, even for unusual requests.
+        let bytes = if bytes > group as u64 * u64::from(rt_piece_picker::MAX_BLOCK_SIZE) {
+            u64::from(lengths[0])
+        } else {
+            bytes
+        };
+        if bytes > u64::from(lengths[0]) {
+            self.global.refill(now);
+            torrent.bucket.refill(now);
+            let until = self
+                .global
+                .funded_at(bytes, now)
+                .max(torrent.bucket.funded_at(bytes, now));
+            if until > now {
+                self.set_waiting_for(peer, owner, until);
+                return (Grant::Wait { until }, None, 0);
+            }
+        }
+        let (grant, id) = self.try_grant_for(peer, bytes, now, owner);
+        (grant, id, bytes)
     }
 
     pub(crate) fn lone_upload_rate(&self, peer: RatePeerId) -> Option<u64> {
@@ -961,6 +1066,95 @@ mod tests {
 
     fn peer(torrent: u64, slot: u32) -> RatePeerId {
         RatePeerId::new(TorrentKey(torrent), conn(slot))
+    }
+
+    #[test]
+    fn turn_capacity_is_bounded_by_both_limits_and_shared_scope() {
+        let mut tree = RateTree::new(Some(8 << 20), 0);
+        let p = peer(1, 0);
+        tree.add_torrent(p.torrent, Some(4 << 20), 0);
+        tree.add_peer(p, 1);
+        assert_eq!(tree.upload_turn_size(p), Some(8));
+        for slot in 1..4 {
+            tree.add_peer(peer(1, slot), 1);
+            assert_eq!(tree.upload_turn_size(p), Some(4));
+        }
+        for slot in 4..8 {
+            tree.add_peer(peer(1, slot), 1);
+        }
+        assert_eq!(tree.upload_turn_size(p), Some(2));
+        tree.add_peer(peer(1, 8), 1);
+        assert_eq!(tree.upload_turn_size(p), None);
+        tree.remove_peer(peer(1, 8));
+        let other = peer(2, 1);
+        tree.add_torrent(other.torrent, None, 0);
+        tree.add_peer(other, 1);
+        assert_eq!(tree.upload_turn_size(p), None);
+        tree.set_global_limit(None, 0);
+        assert_eq!(tree.upload_turn_size(p), Some(2));
+        assert_eq!(tree.upload_turn_size(other), None);
+        tree.set_torrent_limit(p.torrent, Some(128 << 20), 0);
+        assert_eq!(tree.upload_turn_size(p), None);
+        tree.set_torrent_limit(p.torrent, Some(100), 0);
+        assert_eq!(tree.upload_turn_size(p), None);
+    }
+
+    #[test]
+    fn a_turn_repays_existing_debt_and_charges_only_the_exact_wire_prefix() {
+        let mut tree = RateTree::new(None, 0);
+        let p = peer(1, 0);
+        tree.add_torrent(p.torrent, None, 0);
+        tree.add_peer(p, 1);
+        tree.set_global_limit(Some(8 << 20), 0);
+        tree.set_torrent_limit(p.torrent, Some(4 << 20), 0);
+        assert_eq!(tree.try_grant(p, BLOCK, 0), Grant::Granted);
+        let lens = [BLOCK as u32, BLOCK as u32, 31];
+        let bytes = 2 * BLOCK + 31;
+        let until = ((bytes + BLOCK) * SEC).div_ceil(4 << 20);
+        let wait = (Grant::Wait { until }, None, 0);
+        assert_eq!(tree.try_payload_grant(p, None, bytes, &lens, 0, true), wait);
+        assert_eq!(tree.next_wake(), None);
+        assert_eq!(
+            tree.try_payload_grant(p, Some(1), bytes, &lens, until - 1, true),
+            wait
+        );
+        assert_eq!(tree.next_wake(), Some(until));
+        let (grant, id, amount) = tree.try_payload_grant(p, Some(1), bytes, &lens, until, true);
+        assert_eq!((grant, amount), (Grant::Granted, bytes));
+        assert_eq!(tree.available_credit_bytes(p, until), 0);
+        assert_eq!(tree.next_wake(), None);
+        assert_eq!(tree.refund_grant(p, id.unwrap(), 31, until), 31);
+        assert_eq!(tree.available_credit_bytes(p, until), 31);
+    }
+
+    #[test]
+    fn shared_turns_cover_full_rotations_without_overdraft_or_starvation() {
+        let mut tree = RateTree::new(None, 0);
+        tree.add_torrent(TorrentKey(1), None, 0);
+        tree.set_global_limit(Some(4 << 20), 0);
+        for slot in 0..4 {
+            tree.add_peer(peer(1, slot), 1);
+        }
+        let lens = [BLOCK as u32; 8];
+        let mut delivered = [0u64; 4];
+        for step in 0..=256 {
+            let now = step * (SEC / 64);
+            // Reverse poll order to put the best-served connection first
+            // in some rounds. The fairness ledger selects the next turn.
+            for slot in (0..4).rev() {
+                let p = peer(1, slot);
+                let (grant, id, bytes) =
+                    tree.try_payload_grant(p, Some(slot as u64), 8 * BLOCK, &lens, now, true);
+                if grant == Grant::Granted {
+                    assert_eq!(bytes, 4 * BLOCK);
+                    delivered[slot as usize] += bytes;
+                    tree.settle_grant(p, id.unwrap(), bytes);
+                }
+            }
+            assert_eq!(delivered.iter().sum::<u64>(), step * 4 * BLOCK);
+            assert!(delivered.iter().max().unwrap() - delivered.iter().min().unwrap() <= 4 * BLOCK);
+        }
+        assert_eq!(delivered, [4 << 20; 4]);
     }
 
     #[test]

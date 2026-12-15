@@ -299,6 +299,17 @@ rules for each block. A partial grant reduces speculative work for the next
 bounded group before rechecking. A complete eight-block upload now uses the
 128 KiB pool class. These experiments remain **off by default**.
 
+- `TNG_UPLOAD_PACED_BATCH=fair` lets the least-served waiting connection on a
+  torrent accumulate enough credit for a turn. The scheduler checks both
+  buckets and the previous debt before reading. Another peer's progress, a
+  cancellation or a policy change can move the turn. No payload is prepared
+  while waiting. One block still has the normal borrowing rule. At most eight
+  adjacent blocks qualify. The maximum target is 31.25 ms of payload for a
+  lone peer and 15.625 ms per turn for shared peers, reduced to keep a
+  rotation within 62.5 ms of payload. These are byte bounds, not wall-clock
+  guarantees. Slower caps that cannot fit two blocks, caps above 62.5 MiB/s
+  and global limits spanning multiple active torrents keep regular admission.
+  The test tools accept `--fair LABEL` for a sweep or `--fair` for a trace.
 - `TNG_UPLOAD_PACED_BATCH=1` allows a single registered upload peer to wait
   for sufficient credit to combine adjacent requests. The target fits in
   1/64 second at the slower of the two rates. At most two short sleeps are
@@ -318,6 +329,7 @@ bounded group before rechecking. A complete eight-block upload now uses the
   filesystems with scheduler headroom. A miss, slow operation or unavailable
   identity check falls back to a worker. Explicit `1` requests the probe on
   other eligible local filesystems. Use `0` for the standard path.
+  The sweep option `--nowait LABEL` sets `auto` for a named treatment.
 - `TNG_STORAGE_SHARE_PEER_READS=1` lets eligible buffered reads join an
   identical dispatched read through a bounded table. Each caller keeps its own
   deadline, cancellation and transfer accounting. Track
@@ -487,3 +499,24 @@ and write call counts, minor and major faults, and user and system CPU
 ticks at the payload boundaries. The measurements include all descriptors.
 Neither measurement identifies physical disk requests or network packets.
 Keep the precise process CPU clock as the primary measure.
+
+
+### Attributing upload CPU
+
+Pass `--label NAME` to each trace in a fixed-limit `--mode live --ready-together`
+experiment. Append one JSON line per invocation to a common file, rotating
+the order and including every client exactly once per round. Run
+`scripts/seed_trace_report.py FILE --clients base fair rt --repeats 8` with
+the labels and count used. It rejects mixed fixtures and incomplete rounds,
+reports the worst peer's p99 per session and counts complete 250 ms intervals
+with at least one idle peer while all peers still need data.
+
+Use `--thread-costs` with `scripts/native_seed_sweep.py` for payload intervals
+or `scripts/native_seed_trace.py` for full request sessions on Linux. Both
+group task CPU, run queue time and voluntary and involuntary context switches
+by worker type. Thread identity includes its start tick. Unmatched tasks and
+the signed difference from process CPU are retained. Run queue accounting can
+be unavailable or zero on some kernels. Concurrent task reads and the process
+clock are separate observations. Use the process clock for comparisons and
+check the snapshot cost and residual before attributing cost to workers.
+Use the same instrumentation on every client in a matched case.
