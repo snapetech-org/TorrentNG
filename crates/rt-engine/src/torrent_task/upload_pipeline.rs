@@ -559,6 +559,10 @@ struct DrainStats {
     writes: u64,
     frames: u64,
     payload: u64,
+    request_runs: u64,
+    request_singles: u64,
+    requests: u64,
+    refill_waits: u64,
 }
 
 impl Drop for DrainStats {
@@ -569,6 +573,8 @@ impl Drop for DrainStats {
                 turns = self.turns, probes = self.probes, pending = self.pending,
                 deferred = self.deferred, paired = self.paired, control = self.control,
                 writes = self.writes, frames = self.frames, payload = self.payload,
+                request_runs = self.request_runs, request_singles = self.request_singles,
+                requests = self.requests, refill_waits = self.refill_waits,
                 "upload_drain_summary"
             );
         }
@@ -614,6 +620,20 @@ impl UploadDrain {
             stats: (plain
                 && tracing::enabled!(target: "torrentng::upload_drain", tracing::Level::DEBUG))
             .then(Box::default),
+        }
+    }
+
+    pub(super) fn record_requests(&mut self, count: usize) {
+        if let Some(stats) = &mut self.stats {
+            stats.request_runs += 1;
+            stats.request_singles += u64::from(count == 1);
+            stats.requests += count as u64;
+        }
+    }
+
+    pub(super) fn record_refill(&mut self) {
+        if let Some(stats) = &mut self.stats {
+            stats.refill_waits += 1;
         }
     }
 

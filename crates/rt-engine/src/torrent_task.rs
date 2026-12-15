@@ -9261,6 +9261,12 @@ where
             upload_reads.disk_turns = rt_storage::backend::PeerReadTurns::configured();
         }
         let mut drain = UploadDrain::new(plain_upload);
+        // Only a complete, plaintext v1 seed can defer a socket refill.
+        // Do not delay download progress or a serial peer's first request.
+        let collect_refills = plain_upload
+            && std::env::var("TNG_UPLOAD_REFILL_WAIT").as_deref() == Ok("1")
+            && upload.have_pieces.count_ones() == upload.have_pieces.len();
+        let mut refill_waiting = false;
         let mut upload_dispatch_pending = false;
         let mut upload_intake_messages = 0usize;
         let mut upload_pipeline_width = 1usize;
@@ -9308,6 +9314,12 @@ where
                     // its global peer permit alive until the idle timeout.
                     break;
                 };
+                // Commands always interrupt the optional receive pause. A
+                // choke or shutdown below can still cancel this dispatch.
+                if std::mem::take(&mut refill_waiting) {
+                    upload_dispatch_pending = true;
+                    upload_coalescing_expired = true;
+                }
                 last_activity = Instant::now();
                 match cmd {
                     PeerCommand::Request {
@@ -9496,7 +9508,7 @@ where
                     Some(result) => result,
                     None => peer_io.next().await,
                 }
-            }, if !dispatch_upload_reads_now => {
+            }, if !dispatch_upload_reads_now && !refill_waiting => {
                 let Some(msg) = msg_result? else {
                     break;
                 };
@@ -9839,6 +9851,7 @@ where
                         let requests = peer_io.ready_requests(
                             BlockExtent::new(piece, begin, length), limit, &mut deferred_peer_message,
                         );
+                        drain.record_requests(requests.len());
                         let intake = admit_ready_requests(&upload_obligations, &upload, &requests);
                         if upload_dispatch_pending {
                             upload_intake_messages += requests.len() - 1;
@@ -10189,7 +10202,7 @@ where
                     // Only complete frames retire an obligation and count
                     // toward the uploader's public totals. Any partial frame
                     // has already been charged to the rate grant above.
-                    let (sent_bytes, queued) = upload_obligations.with_requests(|state, _| {
+                    let (sent_bytes, queued_count) = upload_obligations.with_requests(|state, _| {
                         let first = ready_uploads.iter().map(|&i| &upload_completions.requests[i]);
                         let rest = following.iter().flat_map(|group| group.requests.iter());
                         let bytes = first.chain(rest).take(completed_frames).map(|request| {
@@ -10197,11 +10210,36 @@ where
                             debug_assert!(reject.is_none());
                             u64::from(request.wire_length)
                         }).sum::<u64>();
-                        (bytes, state.queued_len() != 0)
+                        (bytes, state.queued_len())
                     });
                     // This loop is the only request producer for this peer.
                     // Do not take the queue lock again to plan an empty batch.
-                    refill = queued;
+                    refill = queued_count != 0;
+                    // Let a burst of tiny replacement requests arrive in
+                    // one socket read. Use the existing timer only between
+                    // funded turns, with no active reads, frames or grant
+                    // held over the pause. Controls already buffered by the
+                    // codec must run immediately. Recheck live credit after
+                    // the pause through the regular admission path.
+                    if collect_refills
+                        && !upload_choked && !upload_dispatch_pending
+                        && completed_frames >= UPLOAD_GROUP_BLOCKS
+                        && queued_count >= UPLOAD_GROUP_BLOCKS
+                        && send_error.is_none()
+                        && outstanding.is_empty()
+                        && upload_reads.is_empty()
+                        && deferred_peer_message.is_none()
+                        && matches!(&peer_io, PeerIo::Tcp(io) if io.read_buffer().is_empty())
+                        && upload.upload_rate.network_budget.paced_upload_group(upload.upload_rate.peer)
+                            .is_some_and(|group| group >= UPLOAD_GROUP_BLOCKS)
+                    {
+                        drain.record_refill();
+                        refill_waiting = true;
+                        upload_intake_messages = 0;
+                        upload_coalescing_flush.as_mut().reset(
+                            TokioInstant::now() + Duration::from_millis(1),
+                        );
+                    }
                     drop(following);
                     drop(upload_completions);
                     let mut upload_event_due = false;
@@ -10237,7 +10275,7 @@ where
                     }
                 }
 
-                if refill && !upload_dispatch_pending {
+                if refill && !upload_dispatch_pending && !refill_waiting {
                     upload_intake_messages = 0;
                     start_upload_reads(
                         &mut upload_reads,
@@ -10268,7 +10306,12 @@ where
                 )?;
             }
             _ = upload_coalescing_flush.as_mut(),
-                if upload_dispatch_pending && !upload_coalescing_expired => {
+                if refill_waiting || (upload_dispatch_pending && !upload_coalescing_expired) => {
+                // Poll the decoder before dispatch. A cancel or disconnect
+                // that arrived during the pause must precede new reads.
+                if std::mem::take(&mut refill_waiting) {
+                    upload_dispatch_pending = true;
+                }
                 upload_coalescing_expired = true;
             }
             _ = timeout_tick.tick() => {
