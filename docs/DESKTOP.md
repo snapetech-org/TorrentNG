@@ -50,7 +50,7 @@ ad-hoc signed (not notarised): on first launch use right-click → Open.
 Choose where torrents run:
 
 - **This computer** starts the bundled engine on `127.0.0.1` (random port,
-  random per-launch token) and stops it when you close the window. Choose the
+  random per-launch token) and stops it when you choose Quit. Choose the
   finished-download folder; leaving it blank uses the displayed default under
   `~/Downloads/TorrentNG`. Peer port, memory cap, engine detection, and autostart
   use their defaults and can be changed later under ⚙ **Settings**. The local
@@ -66,11 +66,32 @@ for rTorrent, qBittorrent, Transmission, or Deluge. For those existing clients,
 open the Bridge's browser WebUI and configure its adapter there; the original
 client continues to own transfers and storage. See [deployment paths](DEPLOYMENT.md).
 
-You can change this later under ⚙ Settings. Torrents are added with **Add**
-(magnet links, `.torrent` file picker) or by dropping a `.torrent` file on the
-window. `Ctrl/Cmd+N` adds, `Ctrl/Cmd+F` searches, `Ctrl/Cmd+A` selects the
-loaded rows, and `Delete` removes. Everything in the toolbar is also on the
-row context menu; nothing requires right-click.
+Change the connection in **Settings**. The close button offers **Minimize**
+to keep the local engine running or **Quit** to stop it. A remote daemon
+continues running when the app exits.
+
+## Your first download
+
+1. Use **Add**, paste a magnet or HTTP torrent link, or drop one or more
+   .torrent files on the window. A second launch forwards its inputs to the
+   running app for review. On Windows run the bundled
+   `Register-TorrentNG.ps1` to register the app in Default apps. Linux desktop
+   entries advertise file and magnet support.
+2. For a local engine use **Browse** to choose a folder under the configured
+   download root. A remote server expects paths on the server itself.
+3. Use **Choose files** for a single item. The entry is added paused. Magnets
+   can contact peers for metadata. Filter the file list, check your selection
+   and start it. **Leave paused** keeps the entry.
+4. Use **Speed** for global rates and **Queue** to move selected items.
+   The Files tab shows verified progress and lets you change priorities.
+   **Check transfer** in General requests diagnostics. You can copy a location,
+   reveal a local folder and copy a public magnet without tracker URLs.
+5. A finished download can continue uploading. **Stop** pauses sharing.
+   Removing only the torrent keeps the payload. Shared paths are protected
+   by the server when you request deletion.
+
+`Ctrl/Cmd+N` adds, `Ctrl/Cmd+F` searches, `Ctrl/Cmd+A` selects the loaded rows,
+and `Delete` opens removal confirmation.
 
 Settings are stored (mode 0600) at:
 
@@ -111,7 +132,7 @@ by file permissions. Use a dedicated token with the access you intend.
   an idle library causes no redraws.
 - **Engine isolation.** The engine is a separate child process, so a UI crash
   cannot corrupt torrent state and the guarantees in
-  [CRASH_SAFETY.md](CRASH_SAFETY.md) are unchanged. Closing the window sends
+  [CRASH_SAFETY.md](CRASH_SAFETY.md) are unchanged. Quitting the local app sends
   `SIGTERM` (Windows: terminates) and waits up to 15 s for a clean stop. If the
   app itself is killed, the next launch finds the engine it left behind (a
   `engine.pid` record with that launch's token) and stops it, but only if the

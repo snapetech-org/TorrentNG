@@ -69,6 +69,10 @@ export function UserAgentPanel() {
         }}><LocalizedText source="Unsaved" /></span>}
       </div>
 
+      {data?.native_version && <div style={{ fontSize: 12, marginBlock: 10, color: 'var(--muted)' }}>
+        <strong>TorrentNG {data.native_version}</strong> · <LocalizedText source="Peer ID family" /> <code>{data.peer_family}</code>
+        <p><LocalizedText source="This is the native TorrentNG engine. Changing the HTTP name leaves the peer ID family unchanged. Check tracker requirements before switching." /></p>
+      </div>}
       <div className="tng-card tng-identity-panel" data-dirty={isDirty ? 'true' : 'false'} style={panelStyle}>
         <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--text)', marginBottom: 10 }}><LocalizedText source="Preset identity" /></div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>

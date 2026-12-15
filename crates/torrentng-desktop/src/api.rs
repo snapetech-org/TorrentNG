@@ -84,6 +84,28 @@ pub struct Rates {
 }
 
 impl Client {
+    pub async fn diagnosis(&self, hash: &str) -> Result<String, ApiError> {
+        #[derive(serde::Deserialize)]
+        struct Report {
+            reasons: Vec<String>,
+            next_actions: Vec<String>,
+        }
+        let report: Report =
+            Self::json(self.req(Method::GET, &format!("/api/v1/torrents/{hash}/diagnostics")))
+                .await?;
+        let tips = report
+            .reasons
+            .into_iter()
+            .take(3)
+            .chain(report.next_actions.into_iter().take(2))
+            .collect::<Vec<_>>();
+        Ok(if tips.is_empty() {
+            "No current blocker reported.".into()
+        } else {
+            tips.join(" · ")
+        })
+    }
+
     pub async fn rates(&self) -> Result<Rates, ApiError> {
         Self::json(self.req(Method::GET, "/api/v1/transfer/limits")).await
     }
@@ -171,7 +193,7 @@ impl Client {
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(30))
-            .user_agent(concat!("torrentng-desktop/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("torrentng-desktop/{}", rt_api_model::BUILD_VERSION))
             .build()?;
         Ok(Self {
             http,

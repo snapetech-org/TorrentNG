@@ -52,6 +52,7 @@ pub enum Command {
         hashes: Vec<String>,
         action: &'static str,
     },
+    Diagnose(String),
     ReadRates,
     SetRates(crate::api::Rates),
     Order(Vec<String>, &'static str),
@@ -97,6 +98,8 @@ pub enum Event {
     Facets(Facets),
     Detail(Box<TorrentDetail>),
     Rates(crate::api::Rates),
+    Diagnosis(String, String),
+    FolderPicked(String),
     ReviewStarted(String, bool),
     ReviewFiles(String, Vec<crate::model::FileInfo>),
     Notice(String),
@@ -422,6 +425,14 @@ impl Controller {
                     )));
                 }
                 self.after_mutation().await;
+            }
+            Command::Diagnose(hash) => {
+                let report = self
+                    .client
+                    .diagnosis(&hash)
+                    .await
+                    .unwrap_or_else(|e| format!("Cannot read diagnostics: {e}"));
+                self.out.send(Event::Diagnosis(hash, report));
             }
             Command::ReadRates => match self.client.rates().await {
                 Ok(rates) => self.out.send(Event::Rates(rates)),

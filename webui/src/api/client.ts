@@ -1194,7 +1194,7 @@ export const api = {
     post('/cross-seed', { hashes, trackers, reannounce, dry_run }),
 
   settings: {
-    getUserAgent: (): Promise<{ user_agent: string }> => get('/settings/user-agent'),
+    getUserAgent: (): Promise<{ user_agent: string; native_version?: string; peer_family?: string }> => get('/settings/user-agent'),
     setUserAgent: (user_agent: string) => put('/settings/user-agent', { user_agent }),
     getCrashSafety: (): Promise<CrashSafetyView> => get('/settings/crash-safety'),
     putCrashSafety: (settings: CrashSafetySettings): Promise<CrashSafetyView> =>

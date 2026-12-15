@@ -83,6 +83,7 @@ pub struct App {
     pub transfer: TransferInfo,
     pub selected: BTreeSet<String>,
     pub anchor: Option<usize>,
+    pub diagnosis: Option<String>,
     pub detail: Option<TorrentDetail>,
     pub detail_tab: DetailTab,
     pub toasts: Vec<(String, Instant)>,
@@ -138,6 +139,7 @@ impl App {
             transfer: TransferInfo::default(),
             selected: BTreeSet::new(),
             anchor: None,
+            diagnosis: None,
             detail: None,
             detail_tab: DetailTab::General,
             toasts: Vec::new(),
@@ -182,7 +184,9 @@ impl App {
 
     pub fn toast(&mut self, msg: impl Into<String>) {
         self.toasts.push((msg.into(), Instant::now()));
-        self.toasts.truncate(6);
+        if self.toasts.len() > 6 {
+            self.toasts.remove(0);
+        }
     }
 
     pub fn send(&self, c: Command) {
@@ -209,6 +213,7 @@ impl App {
     pub fn connect(&mut self, ctx: &egui::Context) {
         self.stop_controller();
         self.review = None;
+        self.diagnosis = None;
         self.rates = None;
         self.view.loaded = false;
         self.view.rows.clear();
@@ -361,6 +366,7 @@ impl App {
     }
 
     fn selection_changed(&mut self) {
+        self.diagnosis = None;
         self.detail = None;
         if self.selected.len() == 1 {
             let h = self.selected.iter().next().cloned().unwrap_or_default();
@@ -420,6 +426,26 @@ impl App {
                     }
                 }
                 Event::Patch(p) => {
+                    let finished = self
+                        .view
+                        .rows
+                        .iter()
+                        .filter(|row| row.t.amount_left > 0 && row.t.state == "downloading")
+                        .map(|row| row.t.info_hash.as_str())
+                        .collect::<std::collections::HashSet<_>>();
+                    let count = p
+                        .iter()
+                        .filter(|new| {
+                            finished.contains(new.info_hash.as_str())
+                                && new.state == "seeding"
+                                && crate::model::is_complete(new)
+                        })
+                        .count();
+                    if count > 0 {
+                        self.toast(format!(
+                            "Selected files ready in {count} transfer(s). Sharing continues."
+                        ));
+                    }
                     self.view.apply_patch(&p);
                     if let Some(d) = &mut self.detail {
                         if let Some(u) = p.iter().find(|t| t.info_hash == d.summary.info_hash) {
@@ -433,6 +459,18 @@ impl App {
                 Event::Detail(d) => {
                     if self.selected.len() == 1 && self.selected.contains(&d.summary.info_hash) {
                         self.detail = Some(*d);
+                    }
+                }
+                Event::Diagnosis(hash, message) => {
+                    if self.selected.len() == 1 && self.selected.contains(&hash) {
+                        self.diagnosis = Some(message);
+                    }
+                }
+                Event::FolderPicked(path) => {
+                    if self.is_local() {
+                        if let Some(add) = &mut self.add {
+                            add.save_path = path;
+                        }
                     }
                 }
                 Event::Rates(rates) => self.rates = Some(rates),
@@ -560,7 +598,14 @@ impl App {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        if ctx.wants_keyboard_input() {
+        if ctx.wants_keyboard_input()
+            || self.review.is_some()
+            || self.add.is_some()
+            || self.settings.is_some()
+            || self.remove.is_some()
+            || self.rates.is_some()
+            || self.confirm_close
+        {
             return;
         }
         let (del, new, find, all) = ctx.input_mut(|i| {
@@ -586,6 +631,18 @@ impl App {
         if all {
             self.select_all_loaded();
         }
+    }
+
+    pub fn choose_folder(&self, ctx: &egui::Context) {
+        let out = Out::new(self.ev_tx.clone(), ctx.clone());
+        self.rt.spawn(async move {
+            if let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await {
+                match folder.path().to_str() {
+                    Some(value) => out.send(Event::FolderPicked(value.to_owned())),
+                    None => out.send(Event::Notice("Choose a folder with a Unicode path".into())),
+                }
+            }
+        });
     }
 
     pub fn open_add_file_picker(&self, ctx: &egui::Context) {

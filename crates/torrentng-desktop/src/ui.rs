@@ -601,6 +601,26 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
                             app.toast("Download folder unavailable");
                         }
                     }
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy location").clicked() {
+                            ctx.copy_text(d.summary.save_path.clone());
+                        }
+                        if !d.is_private && ui.button("Copy public magnet").clicked() {
+                            let hash = &d.summary.info_hash;
+                            let topic = if hash.len() == 64 {
+                                format!("btmh:1220{hash}")
+                            } else {
+                                format!("btih:{hash}")
+                            };
+                            ctx.copy_text(format!("magnet:?xt=urn:{topic}"));
+                        }
+                        if ui.button("Check transfer").clicked() {
+                            app.send(Command::Diagnose(d.summary.info_hash.clone()));
+                        }
+                    });
+                    if let Some(message) = &app.diagnosis {
+                        ui.label(message);
+                    }
                     detail_general(ui, &d, p);
                 }
                 DetailTab::Files => detail_files(ui, &d, p, app),
@@ -901,7 +921,12 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
                     });
                 });
             ui.add_space(6.0);
-            ui.label("Save to (on the engine's machine)");
+            ui.horizontal(|ui| {
+                ui.label("Save to (on the engine's machine)");
+                if app.is_local() && ui.button("Browse…").clicked() {
+                    app.choose_folder(ctx);
+                }
+            });
             ui.add(
                 egui::TextEdit::singleline(&mut dlg.save_path)
                     .desired_width(f32::INFINITY)
@@ -998,6 +1023,7 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(480.0)
         .show(ctx, |ui| {
+            ui.label(format!("TorrentNG Desktop {}", rt_api_model::BUILD_VERSION));
             connection_form(ui, &mut draft.cfg, true);
             ui.separator();
             ui.horizontal(|ui| {

@@ -7,6 +7,21 @@ no hosted account.
 
 ![TorrentNG showing Linux downloads](docs/assets/torrentng-default-dark-linux-isos.png)
 
+## Start here
+
+For a local download, follow the [desktop instructions](docs/DESKTOP.md).
+For a NAS or server, use the [server setup](#start-the-server) and open
+its WebUI. [Try a disposable transfer](docs/PRACTICE.md) before moving a
+library. These instructions describe this source revision. Older downloads
+may lack features added since their tag.
+
+| Task | Guide |
+|---|---|
+| Protect a library before moving or upgrading | [Encrypted backup and restore](docs/BACKUP_RESTORE.md) |
+| Create torrents or find existing data | [Creation and migration rehearsal](docs/LIBRARY_TOOLS.md) |
+| Check an integration, run a watch folder or schedule quiet hours | [Operator jobs](docs/OPERATOR_JOBS.md) |
+| Assign API roles or require a specific disk | [Server access and resource checks](docs/SERVER_GUARDS.md) |
+
 ## Table of contents
 
 - [What it is](#what-it-is)
