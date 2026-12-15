@@ -6,6 +6,14 @@ No tested configuration has established CPU and RAM parity with rTorrent.
 
 ## December transfer measurements
 
+The [scattered-read measurements](seed-scatter-20261215.md) cover
+nonadjacent v1 seed requests. The revised default used 35.4% less
+paired CPU per GiB than the previous build with one uncapped random
+receiver. With four peers sharing a 16 MiB/s cap it used 24.1% less
+CPU and delivered 23.0% more. An initial throughput lead over rTorrent
+reversed in a separate 20-pair test. TorrentNG still used almost twice
+the sampled process memory.
+
 The [upload window and wakeup experiments](seed-windows-20261215.md)
 test bounded request handling, 256 KiB reads, cache reuse, and selective
 notifications. Two receivers under a shared 32 MiB/s cap used 33.5% less

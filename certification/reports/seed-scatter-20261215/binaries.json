@@ -1,0 +1,105 @@
+{
+  "platform": "Linux x86-64",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "release_args": [
+    "--release",
+    "--locked",
+    "--offline",
+    "-p",
+    "torrentngd",
+    "--bin",
+    "torrentngd"
+  ],
+  "torrentng_source": "snapetech-org/TorrentNG",
+  "common_source_commit": "7d52fe707f8d7857bf0c0f16cb0fcc83292b1cb9",
+  "rtorrent_source": "rakshasa/rtorrent",
+  "rtorrent_commit": "0c23d278a7838402d4cec9689bf71e051332be67",
+  "libtorrent_source": "rakshasa/libtorrent",
+  "libtorrent_commit": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+  "rt": {
+    "sha256": "b8aed210184252f4197ccb7ba94bb89277b40a7f9efa1a7920564d69100d06f7",
+    "libtorrent_sha256": "7f7b249a14dee7ef13ecc248c0061d19d76b9ad88daa3e3adc79d10cd1b78c7a"
+  },
+  "measurement_commit": "7111ada1d03801f20793e3554aae8467887eda9f",
+  "measurement_sha256": {
+    "scripts/native_seed_sweep.py": "0a1a2ee9280817aaf9027551a0b2f627309f994dcfb4999b61487889136a0889",
+    "scripts/native_seed_cpu_ram_probe.py": "17e6c23d6507ca11016cfd845ac55906864c2ea75ad46f200e05f41587a99d61",
+    "scripts/seed_sweep_report.py": "08223648483a5116aa1b5a85a6657f4177733bf128706c5a69726cb3a395abfd",
+    "certification/benchmarks/seed-rate-corpus.json": "514589cff21b6f95b75986eb55af71dd2855a9bcd0cc2ce22f7c03b4df942c36"
+  },
+  "confirmation_sha256": {
+    "scripts/native_seed_sweep.py": "89f44b6bd5788a49e311649b1c9cf0b54d253c8b5048630a18895930571450c5",
+    "scripts/native_seed_cpu_ram_probe.py": "17e6c23d6507ca11016cfd845ac55906864c2ea75ad46f200e05f41587a99d61",
+    "scripts/seed_sweep_report.py": "61ec72d36b2ecfb9d637d9060f1265335a519cc5da0a6e0bbfd83c7009f82531",
+    "certification/benchmarks/seed-rate-corpus.json": "514589cff21b6f95b75986eb55af71dd2855a9bcd0cc2ce22f7c03b4df942c36"
+  },
+  "confirmation_commit": "f80f471b39c257c256a85b4b5e3880266d570d89",
+  "build_method": "Apply only the selected overlay to common_source_commit. TorrentNG-Scatter-Reads.zip includes source patches, raw observations and matched reports.",
+  "builds": {
+    "prev": {
+      "sha256": "583bbc2bba4a426ea202f496eade514e113542005d28d1145d7a0f55cc0df5bd",
+      "overlay_sha256": "d29a2112a315c91039dd99984d5f7d240795e446a2bf4a65d34b7fc1ee91e60e",
+      "file_blobs_over_common": {
+        "crates/rt-engine/src/network_budget.rs": "04813d6a14cef01ca8c1d906b919dbc04443db6a",
+        "crates/rt-engine/src/torrent_task.rs": "9c415e050c420813906dae30067cc24210f7abad",
+        "crates/rt-engine/src/torrent_task/peer_transfer.rs": "b11fb8730fb7edf4587bddfed571167f1c4818b8",
+        "crates/rt-engine/src/torrent_task/upload_pipeline.rs": "4b5d8478f435eb38171dc9108db6f66bb060a95e",
+        "crates/rt-engine/src/torrent_task_v2.rs": "e42a8bfea3d831c76fd2d330891fd4ed73c09d99",
+        "crates/rt-engine/src/transfer/obligations.rs": "197556c67cf2a0ac2e8f45bf7f4021f282fb0fb6",
+        "crates/rt-engine/src/transfer/rate.rs": "844a1ed092e80e69dc97758efd538c001d8fd1fe",
+        "crates/rt-engine/src/transfer/shared_upload.rs": "90095f8f1be65f558cb96224cd1e327fed8bb1e5",
+        "crates/rt-engine/src/transfer/upload_scheduler.rs": "b81177c9318256bdbc2029459ab1d596c5f68c95",
+        "crates/rt-peer-manager/src/choker.rs": "4c28e3b085c21b7c09c6c1a48faf333cd64c75d4",
+        "crates/rt-storage/src/backend.rs": "d1152c35301eb3d010da665d4fbe02b27c08b337",
+        "crates/rt-storage/src/mapped_upload.rs": "9e1f6965164b650bbda6d7a72d444d52a4681a48",
+        "crates/rt-storage/src/open.rs": "3a4e70e7adf6d17b0fc79340d4a27b5ac2557f8a",
+        "crates/rt-storage/src/scheduler.rs": "4edbc09e4bd84b19edaa397d0ce88bec4c295ee5",
+        "crates/rt-storage/src/warm_read.rs": "312bdd56d51fe970977751dbc2a1825a8dd3b20c"
+      }
+    },
+    "candidate": {
+      "sha256": "1e6bc9af6e347a3eee51a9a648a517f2feb1afdb1a33afb76940494eba01431a",
+      "overlay_sha256": "de75d8b8405e76b0e04d05b04febb5288090bde9bcf9ae8c7772a2e03cf52514",
+      "file_blobs_over_common": {
+        "crates/rt-engine/src/network_budget.rs": "04813d6a14cef01ca8c1d906b919dbc04443db6a",
+        "crates/rt-engine/src/torrent_task.rs": "de1950c478acffd6cb8e302c14a182bf24f55cbd",
+        "crates/rt-engine/src/torrent_task/peer_transfer.rs": "b11fb8730fb7edf4587bddfed571167f1c4818b8",
+        "crates/rt-engine/src/torrent_task/upload_pipeline.rs": "245de830d30f0cc1d69fa85d860833c657d795c0",
+        "crates/rt-engine/src/torrent_task_v2.rs": "e42a8bfea3d831c76fd2d330891fd4ed73c09d99",
+        "crates/rt-engine/src/transfer/obligations.rs": "197556c67cf2a0ac2e8f45bf7f4021f282fb0fb6",
+        "crates/rt-engine/src/transfer/rate.rs": "844a1ed092e80e69dc97758efd538c001d8fd1fe",
+        "crates/rt-engine/src/transfer/shared_upload.rs": "90095f8f1be65f558cb96224cd1e327fed8bb1e5",
+        "crates/rt-engine/src/transfer/upload_scheduler.rs": "b81177c9318256bdbc2029459ab1d596c5f68c95",
+        "crates/rt-peer-manager/src/choker.rs": "4c28e3b085c21b7c09c6c1a48faf333cd64c75d4",
+        "crates/rt-storage/src/backend.rs": "08bd6eabab9bdc837f8d539fa2234beddbd51fa9",
+        "crates/rt-storage/src/mapped_upload.rs": "9e1f6965164b650bbda6d7a72d444d52a4681a48",
+        "crates/rt-storage/src/open.rs": "3a4e70e7adf6d17b0fc79340d4a27b5ac2557f8a",
+        "crates/rt-storage/src/scheduler.rs": "e60eea56a7d1c1c74ce37a7f050a9dd0a7809357",
+        "crates/rt-storage/src/scheduler/scatter.rs": "5b39019b05fcaed8b7cfde647ea86136dd37911a",
+        "crates/rt-storage/src/warm_read.rs": "312bdd56d51fe970977751dbc2a1825a8dd3b20c"
+      }
+    },
+    "revised": {
+      "sha256": "760d074901075b88804fe3878100daf6bc234691940a20d9ae818f6155101774",
+      "overlay_sha256": "424e82f1ed351d7e399cf6a9b403d3689bf9a45342de5550cd9f19881556eca7",
+      "file_blobs_over_common": {
+        "crates/rt-engine/src/network_budget.rs": "04813d6a14cef01ca8c1d906b919dbc04443db6a",
+        "crates/rt-engine/src/torrent_task.rs": "99402c167f48bd6cb35cfb4099c21f23a5be317b",
+        "crates/rt-engine/src/torrent_task/peer_transfer.rs": "b11fb8730fb7edf4587bddfed571167f1c4818b8",
+        "crates/rt-engine/src/torrent_task/upload_pipeline.rs": "245de830d30f0cc1d69fa85d860833c657d795c0",
+        "crates/rt-engine/src/torrent_task_v2.rs": "e42a8bfea3d831c76fd2d330891fd4ed73c09d99",
+        "crates/rt-engine/src/transfer/obligations.rs": "197556c67cf2a0ac2e8f45bf7f4021f282fb0fb6",
+        "crates/rt-engine/src/transfer/rate.rs": "844a1ed092e80e69dc97758efd538c001d8fd1fe",
+        "crates/rt-engine/src/transfer/shared_upload.rs": "90095f8f1be65f558cb96224cd1e327fed8bb1e5",
+        "crates/rt-engine/src/transfer/upload_scheduler.rs": "b81177c9318256bdbc2029459ab1d596c5f68c95",
+        "crates/rt-peer-manager/src/choker.rs": "4c28e3b085c21b7c09c6c1a48faf333cd64c75d4",
+        "crates/rt-storage/src/backend.rs": "08bd6eabab9bdc837f8d539fa2234beddbd51fa9",
+        "crates/rt-storage/src/mapped_upload.rs": "9e1f6965164b650bbda6d7a72d444d52a4681a48",
+        "crates/rt-storage/src/open.rs": "3a4e70e7adf6d17b0fc79340d4a27b5ac2557f8a",
+        "crates/rt-storage/src/scheduler.rs": "aa1a3c35e76423e31e424e16b395bf9f99302ad5",
+        "crates/rt-storage/src/scheduler/scatter.rs": "6a68a913968c91cc4f4d6530a183a63e7e12da72",
+        "crates/rt-storage/src/warm_read.rs": "312bdd56d51fe970977751dbc2a1825a8dd3b20c"
+      }
+    }
+  }
+}
