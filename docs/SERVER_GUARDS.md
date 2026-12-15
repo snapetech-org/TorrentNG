@@ -1,5 +1,11 @@
 # Server access and required resources
 
+For VPN packet filtering or automatic recovery after a network mount returns,
+use the [protected Linux service](GUARDED_SERVICE.md). It supervises the daemon
+in private namespaces and limits network traffic at the kernel. The environment
+checks below can stop a daemon after it detects a problem. On their own they
+leave routing, packet filtering and mount isolation to the host.
+
 These options are off unless you supply the environment variables below.
 Try them against a disposable session before changing a production service.
 

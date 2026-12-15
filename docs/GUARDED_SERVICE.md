@@ -86,6 +86,19 @@ account. The test also needs nsenter and wireguard-tools.
 sudo python3 scripts/qualify_guard.py --daemon /usr/local/bin/torrentngd --user torrentng
 ```
 
+Use `--storage /mnt/disposable-share` to repeat the checks on an existing
+test mount. The script creates a temporary subdirectory. The service account
+must be able to write there. It bind-mounts that subdirectory privately, checks
+a 16 KiB torrent and detaches the bind mount. It tests an incorrect volume
+and a read-only view, restores the original and checks the daemon's saved
+progress. A one-byte change to the test file must fail verification. The final
+recheck must accept the repaired file.
+
+These checks passed on Linux 6.12 with NFSv4.2 and SMB 3.1.1. The client and
+server ran in the same guest for each test. The mount transitions exercise
+local recovery. A physical NAS reboot, a stalled remote server and an
+interrupted cross-volume move still need separate tests.
+
 This mode is specific to Linux. The standalone `TORRENTNG_REQUIREMENTS_FILE`
 check only monitors prerequisites. It does not install kernel rules or pin
 mounts. Desktop users can connect to a protected server. Ordinary local

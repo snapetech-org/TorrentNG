@@ -2,6 +2,7 @@
 """Run as root on a disposable Linux test VM. Creates private network and mount namespaces."""
 
 import argparse
+import hashlib
 import json
 import os
 import pwd
@@ -11,9 +12,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import tng_guard as guard
+from practice_download import Session, encode
 
 
 def run(*args, stdin=None):
@@ -31,6 +34,57 @@ def wait(condition, description, timeout=90):
             return
         time.sleep(0.5)
     raise RuntimeError("timeout waiting for " + description)
+
+
+@contextmanager
+def api_network():
+    # This single-threaded test process normally owns the other end of
+    # the tunnel. Enter the client namespace only for loopback API calls.
+    original = os.open("/proc/self/ns/net", os.O_RDONLY)
+    try:
+        client = os.open("/run/netns/tng-test", os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            guard.call("setns", client, guard.CLONE_NEWNET)
+            try:
+                yield
+            finally:
+                guard.call("setns", original, guard.CLONE_NEWNET)
+        finally:
+            os.close(client)
+    finally:
+        os.close(original)
+
+
+def write_payload(account, path, payload):
+    # Use the service identity even on root-squashed exports.
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            (
+                "import os, sys\nwith open(sys.argv[1], 'wb') as f:\n"
+                "    f.write(sys.stdin.buffer.read())\n    f.flush()\n    os.fsync(f.fileno())"
+            ),
+            str(path),
+        ],
+        user=account.pw_uid,
+        group=account.pw_gid,
+        extra_groups=[],
+        check=True,
+        timeout=20,
+        input=payload,
+    )
+
+
+def verify_payload(api, uri, remaining):
+    api.call(uri + "/recheck", "POST")
+    wait(lambda: api.call(uri)["amount_left"] == remaining, "volume recheck")
+    files = api.call(uri + "/files")
+    guard.check(
+        len(files) == 1 and files[0]["verified_bytes"] == files[0]["length"] - remaining,
+        "file verification",
+    )
 
 
 def test(root, args):
@@ -119,6 +173,10 @@ def test(root, args):
             }
         )
     )
+    api = Session(root / "api")
+    api.api_port = 18080
+    api.data = mount / "payload"
+    api.token = secrets.token_hex(32)
     config = root / "config"
     config.write_text(f'''[daemon]
 session_dir="{state}"
@@ -128,7 +186,7 @@ download_dir="{mount}/payload"
 [dht]
 enabled=false
 [auth]
-api_tokens=["{secrets.token_hex(32)}"]
+api_tokens=["{api.token}"]
 ''')
     config.chmod(0o640)
     os.chown(config, 0, account.pw_gid)
@@ -181,9 +239,13 @@ except OSError:print('wait')""").strip()
         first = daemon()
         print("PASS service started in VPN namespace", flush=True)
         guard.check(
-            f"Uid:\t{account.pw_uid}\t" in Path(f"/proc/{first}/status").read_text(), "wrong service UID"
+            f"Uid:\t{account.pw_uid}\t" in Path(f"/proc/{first}/status").read_text(),
+            "wrong service UID",
         )
-        for family, addr, port in ((socket.AF_INET, "10.9.0.2", 53), (socket.AF_INET6, "fd09::2", 9053)):
+        for family, addr, port in (
+            (socket.AF_INET, "10.9.0.2", 53),
+            (socket.AF_INET6, "fd09::2", 9053),
+        ):
             with socket.socket(family, socket.SOCK_DGRAM) as sock:
                 sock.settimeout(8)
                 sock.bind((addr, port))
@@ -245,6 +307,24 @@ ip('link','set','wg0','down')""")
         second = daemon()
         guard.check(second != first, "expected fresh instance")
         print("PASS tunnel return", flush=True)
+        payload = secrets.token_bytes(16384)
+        path = api.data / "practice.bin"
+        write_payload(account, path, payload)
+        torrent = encode(
+            {
+                "info": {
+                    "name": path.name,
+                    "length": len(payload),
+                    "private": 1,
+                    "piece length": 16384,
+                    "pieces": hashlib.sha1(payload, usedforsecurity=False).digest(),
+                }
+            }
+        )
+        with api_network():
+            uri = "/api/v1/torrents/" + api.add(torrent)
+            verify_payload(api, uri, 0)
+        print("PASS verified torrent on mounted storage", flush=True)
         run("umount", mount)
         # The daemon still sees the detached mount during the detection window.
         old = Path(f"/proc/{second}/root") / mount.relative_to("/")
@@ -262,6 +342,14 @@ ip('link','set','wg0','down')""")
         guard.check(not daemon(), "read-only disk used")
         run("mount", "-o", "remount,bind,rw", mount)
         wait(healthy, "correct disk return")
+        guard.check(path.read_bytes() == payload, "payload changed across remount")
+        with api_network():
+            guard.check(api.call(uri)["amount_left"] == 0, "lost verified session on restart")
+            write_payload(account, path, bytes([payload[0] ^ 1]) + payload[1:])
+            verify_payload(api, uri, len(payload))
+            write_payload(account, path, payload)
+            verify_payload(api, uri, 0)
+        print("PASS restored torrent, detected same-size corruption and verified repair", flush=True)
         print(
             "PASS missing, foreign and read-only storage refused and original storage restored",
             flush=True,
