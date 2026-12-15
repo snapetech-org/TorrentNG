@@ -1824,3 +1824,12 @@ summary:hover {
 @media(max-width:720px) {
   .tng-list-jump[data-cards="true"] form { display: none !important; }
 }
+.tng-quick { white-space: nowrap; flex: none; }
+.tng-quick kbd { margin-inline-start: 6px; color: var(--muted); }
+.tng-find { width: min(540px, 94vw); grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.tng-find [data-entry] { display: flex; gap: 12px; text-align: start; align-items: center; justify-content: space-between; min-height: 40px; }
+.tng-find bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tng-find [data-entry]:is(:hover,:focus-visible) { background: var(--accent-soft); border-color: var(--accent); }
+@media (max-width: 720px) {
+  .tng-quick kbd { display: none; }
+}

@@ -257,7 +257,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('torrent workspace has no serious automated accessibility violations', async ({ page }) => {
-  await expect(page.getByText('TorrentNG a11y fixture 001')).toBeVisible()
+  await expect(page.getByRole('row', { name: 'TorrentNG a11y fixture 001' })).toBeVisible()
 
   const results = await new AxeBuilder({ page })
     .include('body')
@@ -430,7 +430,7 @@ test('transient dialogs keep focus contained and have no serious automated acces
   await expect(bulkDialog).toHaveCount(0)
 
   await page.getByRole('row', { name: /TorrentNG a11y fixture 001/ }).click({ button: 'right' })
-  await page.getByRole('menu', { name: /Actions for TorrentNG a11y fixture 001/ })
+  await page.getByRole('menu', { name: /Actions for \u2068?TorrentNG a11y fixture 001\u2069?/ })
     .getByRole('menuitem', { name: 'Delete...' }).click()
   const deleteDialog = page.getByRole('dialog', { name: 'Delete torrent' })
   await expect(deleteDialog).toBeVisible()

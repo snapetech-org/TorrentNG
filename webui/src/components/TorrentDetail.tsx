@@ -1,3 +1,4 @@
+import { selectionProgress } from '../lib/fileProgress'
 import { SharedFiles, TransferInsights, useRemovalImpact } from './TransferInsights'
 import { SwarmSwitchPanel } from './SwarmSwitchPanel'
 import { LocalizedErrorText, LocalizedText } from '../lib/LocalizedText'
@@ -148,7 +149,11 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
     })
   }
 
-  const progress = t.size_bytes > 0 ? (t.bytes_done / t.size_bytes) * 100 : 0
+  const selection = selectionProgress(files)
+  const progress = selection && selection.done !== null
+    ? selection.wanted ? 100 * selection.done / selection.wanted : 0
+    : t.size_bytes > 0 ? (t.bytes_done / t.size_bytes) * 100 : 0
+  const partial = selection && selection.verified !== null && selection.verified < selection.total
   const ratio = formatRegionalNumber(t.ratio / 1000, { minimumFractionDigits: 3, maximumFractionDigits: 3 })
   const tags = t.tags ? t.tags.split(',').filter(Boolean) : []
   const canStop = t.state !== 0
@@ -161,7 +166,7 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
         : t.state === 4
           ? { label: 'Metadata', color: 'var(--muted)' }
       : t.complete && t.is_active
-        ? { label: 'Seeding', color: 'var(--success)' }
+        ? { label: partial ? 'Sharing selected files' : 'Seeding', color: 'var(--success)' }
         : isFinalizing(t)
           ? { label: 'Finalizing', color: 'var(--warning)' }
         : !t.complete && t.is_active
@@ -284,7 +289,7 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
         {/* Progress bar */}
         <div style={{ marginBottom: 14 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-            <span style={{ fontSize: 11, color: 'var(--faint)' }}><LocalizedText source="Progress" /></span>
+            <span style={{ fontSize: 11, color: 'var(--faint)' }}><LocalizedText source={selection && selection.done !== null ? 'Selected files' : 'Progress'} /></span>
             <span style={{ fontSize: 11, color: 'var(--muted)' }}>{formatRegionalNumber(progress, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%</span>
           </div>
           <div role="progressbar" aria-label={translateInterface('Download progress for {name}', { name: `\u2068${t.name}\u2069` })} {...interfaceTextProps('Download progress for {name}')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.max(0, progress))} style={{ height: 4, background: 'var(--surface-2)', borderRadius: 2, overflow: 'hidden' }}>
@@ -295,12 +300,20 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
           </div>
         </div>
 
+        {selection && <div style={{ marginBottom: 12, lineHeight: 1.55 }}>
+          {selection.wanted === 0 ? <LocalizedText source="All files are skipped." /> : selection.done === null ?
+            <LocalizedText source="Selected size · {size}. Verified totals unavailable." parameters={{size: fmtSize(selection.wanted)}} /> :
+            <LocalizedText source="Selected files verified · {done} of {size}" parameters={{done: fmtSize(selection.done), size: fmtSize(selection.wanted)}} />}
+          {selection.verified !== null && <div><LocalizedText source="Entire torrent verified · {done} of {size}"
+            parameters={{done: fmtSize(selection.verified), size: fmtSize(selection.total)}} /></div>}
+        </div>}
+
         <TransferInsights key={t.hash} hash={t.hash} />
         {/* Stats grid */}
         <div className="tng-two-col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 14 }}>
           {[
             ['Size',        fmtSize(t.size_bytes)],
-            ['Downloaded',  fmtSize(t.bytes_done)],
+            [selection ? 'Selected size' : 'Downloaded', fmtSize(selection?.wanted ?? t.bytes_done)],
             ['Uploaded',    fmtSize(t.up_total)],
             ['Ratio',       ratio],
             ['Seeds',       String(t.peers_complete)],
@@ -525,9 +538,10 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
                     textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                   }} title={f.path} dir="ltr" lang="und"><bdi dir="ltr" lang="und">{f.path.split('/').pop()}</bdi></div>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 2 }}>
+                    {f.progress_unknown ? <span style={{ flex: 1 }}><LocalizedText source="Unknown" /></span> :
                     <div role="progressbar" aria-label={translateInterface('Progress for {path}', { path: `\u2068${f.path}\u2069` })} {...interfaceTextProps('Progress for {path}')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.max(0, fp))} style={{ flex: 1, height: 2, background: 'var(--surface-2)', borderRadius: 1, overflow: 'hidden' }}>
                       <div style={{ width: `${fp}%`, height: '100%', background: fp >= 100 ? 'var(--success)' : 'var(--accent)' }} />
-                    </div>
+                    </div>}
                     <span style={{ fontSize: 10, color: 'var(--faint)', flexShrink: 0 }}>{fmtSize(f.size_bytes)}</span>
                     <span style={{ fontSize: 10, color: f.priority === 0 ? 'var(--faint)' : f.priority >= 2 ? 'var(--accent)' : 'var(--success)', flexShrink: 0 }}><LocalizedText source={priority} /></span>
                   </div>

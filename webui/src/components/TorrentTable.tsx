@@ -9,6 +9,7 @@ import type { MediaInferenceMode } from './AppearancePanel'
 import { maskAnnounceUrl } from '../lib/maskUrl'
 
 interface Props {
+  onClearFilters?: () => void
   onAdd?: () => void
   torrents: TorrentSummary[]
   total: number
@@ -370,7 +371,7 @@ function loadWidths(): Partial<Record<ColKey, number>> {
 }
 
 export function TorrentTable({
-  onAdd,
+  onAdd, onClearFilters,
   torrents, total, selected, params, onSelect, onSelectAll, onSelectAllMatching, isSelectingAllMatching,
   onDetail, onContextMenu, onSort, onLoadMore, onJumpTo, pageOffset, hasMore, isFetchingMore, detailHash, mediaInference,
 }: Props) {
@@ -731,6 +732,7 @@ export function TorrentTable({
             }}>
               <span style={{ color: 'var(--text)', fontWeight: 700 }}>{hasFilters ? <LocalizedText source="No torrents match this view" /> : <LocalizedText source="Start your first download" />}</span>
               <span>{hasFilters ? <LocalizedText source="Clear filters or change the search text." /> : <LocalizedText source="Choose a file or paste a link. Finished downloads can keep sharing until you pause them." />}</span>
+              {hasFilters && onClearFilters && <button type="button" onClick={onClearFilters}><LocalizedText source="Clear filters" /></button>}
               {!hasFilters && onAdd && <button type="button" onClick={onAdd}><LocalizedText source="Open a torrent or paste a magnet" /></button>}
             </div>
           </div>
@@ -1112,7 +1114,7 @@ export function TorrentTable({
                 {cards ? <div role="gridcell" className="tng-transfer-card">
                   <span>{cells.check}</span>
                   <div>
-                    <bdi id={rowLabelId} dir="auto">{t.name}</bdi>
+                    <bdi dir="auto" lang="und">{t.name}</bdi>
                     {cells.progress}
                     <small><span style={{ color }}>{accessibleLabel}</span> · {fmtSpeed(t.complete ? upRate : downRate)} · {cells.eta}</small>
                   </div>

@@ -199,7 +199,7 @@ test('desktop handles 15k torrents without rendering every row', async ({ page, 
   test.skip(isMobile, 'desktop-only scale assertion')
 
   const startedAt = Date.now()
-  await expect(page.getByText('TorrentNG scale fixture 00001')).toBeVisible()
+  await expect(page.getByRole('row', { name: 'TorrentNG scale fixture 00001' })).toBeVisible()
   expect(Date.now() - startedAt).toBeLessThan(FIRST_VISIBLE_THRESHOLD_MS)
   await expect(page.getByText('15,000 torrents')).toBeVisible()
 
@@ -213,11 +213,12 @@ test('desktop handles 15k torrents without rendering every row', async ({ page, 
 })
 
 test('jumps directly to a distant row and continues within the same snapshot', async ({ page, isMobile }) => {
+  if (isMobile) await page.getByRole('button', { name: 'Full table' }).click()
   const rowJump = page.getByRole('spinbutton', { name: 'Torrent row number' })
   await rowJump.fill('10001')
   await page.getByRole('form', { name: 'Jump to torrent row' }).getByRole('button', { name: 'Jump' }).click()
 
-  await expect(page.getByText('TorrentNG scale fixture 10001')).toBeVisible()
+  await expect(page.getByRole('row', { name: 'TorrentNG scale fixture 10001' })).toBeVisible()
   await expect(page.getByText('Rows 10,001–10,200 of 15,000')).toBeVisible()
   expect(requestedPages.some(request => request.offset === 10_000 && request.snapshot === null)).toBe(true)
 
@@ -230,7 +231,8 @@ test('jumps directly to a distant row and continues within the same snapshot', a
   expect(requestedPages.find(request => request.offset === 10_200)?.snapshot).toBe(77)
 })
 
-test('core workspace controls expose accessible names', async ({ page }) => {
+test('core workspace controls expose accessible names', async ({ page, isMobile }) => {
+  if (isMobile) await page.getByRole('button', { name: 'Full table' }).click()
   await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible()
   await expect(page.getByLabel(/Select all .* torrents matching the current filter/)).toBeVisible()
@@ -271,11 +273,11 @@ test('core workspace controls expose accessible names', async ({ page }) => {
 })
 
 test('Ctrl+A selects the loaded page without opening add-torrent', async ({ page }) => {
-  await expect(page.getByText('TorrentNG scale fixture 00001')).toBeVisible()
+  await expect(page.getByRole('row', { name: 'TorrentNG scale fixture 00001' })).toBeVisible()
 
   await page.keyboard.press('Control+a')
 
-  await expect(page.getByRole('navigation', { name: 'Torrent list filters and actions' }).getByText('200 selected', { exact: true })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Torrent list filters and actions' }).getByText('200 selected torrents', { exact: true })).toBeVisible()
   await expect(page.getByRole('dialog', { name: 'Add torrent' })).toHaveCount(0)
 })
 

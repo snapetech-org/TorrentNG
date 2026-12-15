@@ -95,7 +95,9 @@ async function installApiMock(page: Page) {
     if (path === '/api/v1/torrents') {
       const offset = Number(url.searchParams.get('offset') ?? 0)
       const limit = Number(url.searchParams.get('limit') ?? 200)
-      return json({ total: torrents.length, torrents: torrents.slice(offset, offset + limit) })
+      const needle = url.searchParams.get('filter')?.toLowerCase() ?? ''
+      const found = torrents.filter(item => item.name.toLowerCase().includes(needle) || item.hash.includes(needle))
+      return json({ total: found.length, torrents: found.slice(offset, offset + limit) })
     }
     if (path === '/api/v1/torrents/live') {
       return json({
@@ -200,10 +202,11 @@ test.beforeEach(async ({ page }) => {
   await expect.poll(() => errors, { message: 'no browser console/page errors' }).toEqual([])
 })
 
-test('desktop renders torrent workspace and table rows', async ({ page }) => {
+test('desktop renders torrent workspace and table rows', async ({ page, isMobile }) => {
+  if (isMobile) await page.getByRole('button', { name: 'Full table' }).click()
   await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible()
-  await expect(page.getByText('TorrentNG fixture 001')).toBeVisible()
-  await expect(page.getByText('TorrentNG fixture 010')).toBeVisible()
+  await expect(page.getByRole('row', { name: 'TorrentNG fixture 001' })).toBeVisible()
+  await expect(page.getByRole('row', { name: 'TorrentNG fixture 010' })).toBeVisible()
   await expect(page.getByRole('button', { name: /Sort by Name/i })).toBeVisible()
   await page.getByLabel(/Select TorrentNG fixture 001/i).first().click()
   await expect(page.getByText('1 selected').first()).toBeVisible()
@@ -280,13 +283,13 @@ test('settings storage panel renders with mocked root', async ({ page, isMobile 
   await expect(page.getByText('Storage Plan')).toBeVisible()
   await expect(page.getByTitle('/data/library', { exact: true })).toBeVisible()
   await expect(page.getByText('60.0% used', { exact: true })).toBeVisible()
-  await expect(page.getByRole('progressbar', { name: '/data/library storage used' })).toHaveAttribute('aria-valuenow', '60')
+  await expect(page.getByRole('progressbar', { name: /\u2068?\/data\/library\u2069? storage used/ })).toHaveAttribute('aria-valuenow', '60')
   await expect(page.getByLabel('Storage operation')).toBeVisible()
 })
 
 test('mobile viewport keeps primary actions reachable', async ({ page, isMobile }) => {
   test.skip(!isMobile, 'mobile-only assertion')
-  await expect(page.getByText('TorrentNG fixture 001')).toBeVisible()
+  await expect(page.getByRole('row', { name: 'TorrentNG fixture 001' })).toBeVisible()
   await page.getByRole('button', { name: 'Settings' }).click()
   await expect(page.getByText('Categories', { exact: true })).toBeVisible()
   await expect(page.getByText('Storage', { exact: true }).last()).toBeVisible()
@@ -336,4 +339,19 @@ test('Swarm Switch compares both identities before public use and private restor
   await expect(restore).toBeEnabled()
   await restore.click()
   await expect(activate).toBeVisible()
+})
+
+test('quick find searches beyond the loaded page, opens a result and clears filters', async ({ page }) => {
+  await page.keyboard.press('Control+k')
+  const dialog = page.getByRole('dialog', { name: 'Find a torrent or action' })
+  await dialog.getByRole('searchbox').fill('fixture 233')
+  await expect(dialog.getByRole('button', { name: /fixture 233/ })).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('row', { name: /fixture 233/ })).toBeVisible()
+  await expect(page.getByRole('row', { name: /fixture 001/ })).toHaveCount(0)
+  await page.keyboard.press('Control+k')
+  await dialog.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(page.getByRole('row', { name: /fixture 001/ })).toBeVisible()
 })

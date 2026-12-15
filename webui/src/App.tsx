@@ -4,6 +4,7 @@ import { Fragment, Suspense, lazy, useState, useCallback, useEffect, useId, type
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTorrentsInfinite, flattenPages, useHealth } from './hooks/useTorrents'
 import { useWebSocket } from './hooks/useWebSocket'
+import { QuickFind } from './components/QuickFind'
 import { SpeedDialog } from './components/SpeedDialog'
 import { TorrentTable } from './components/TorrentTable'
 import { FilterBar } from './components/FilterBar'
@@ -379,6 +380,7 @@ export function App() {
   const [liveStats, setLiveStats] = useState<LiveStats>({ upload_speed: 0, download_speed: 0 })
   const [speedHashes, setSpeedHashes] = useState<string[] | null>(null)
   const [addOpen, setAddOpen] = useState(false)
+  const [findOpen, setFindOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [toolbarBusy, setToolbarBusy] = useState(false)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
@@ -566,6 +568,14 @@ export function App() {
   // Keyboard shortcuts
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (!isAuthed || e.defaultPrevented || e.isComposing || findOpen) return
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !e.altKey && !e.shiftKey
+        && !document.querySelector('[aria-modal="true"]')) {
+        e.preventDefault()
+        setContextMenu(null)
+        setFindOpen(true)
+        return
+      }
       if (e.key === 'Escape') {
         if (contextMenu) { setContextMenu(null); return }
         if (helpOpen) { setHelpOpen(false); return }
@@ -579,6 +589,7 @@ export function App() {
         if (detailHash) { setDetailHash(null); return }
         if (selected.size > 0) { clearSelection(); return }
       }
+      if (document.querySelector('[aria-modal="true"]')) return
       const inEditable = isEditableTarget(e.target)
       if (e.key === '?' && !inEditable) {
         setHelpOpen(true)
@@ -602,7 +613,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [speedHashes, addOpen, bulkEditOpen, contextMenu, deleteBusy, detailHash, helpOpen, openDeleteDialog, pendingDelete, propertiesHash, selected, torrents])
+  }, [findOpen, isAuthed, speedHashes, addOpen, bulkEditOpen, contextMenu, deleteBusy, detailHash, helpOpen, openDeleteDialog, pendingDelete, propertiesHash, selected, torrents])
 
   function goToTrackerTorrents(tracker: string) {
     setPageOffset(0)
@@ -754,10 +765,6 @@ export function App() {
     setSelectionAnchor(null)
     setSelectedSnapshots(new Map())
     if (wasMultiSelect) setDetailHash(null)
-  }
-
-  function openAutoDetail(hash: string | null) {
-    if (detailAutoDisplay) setDetailHash(hash)
   }
 
   function handleSort(sortKey: string) {
@@ -1030,6 +1037,10 @@ export function App() {
             </button>
           ))}
         </nav>
+        <button type="button" className="tng-picker-open tng-quick" aria-keyshortcuts="Control+k Meta+k"
+          onClick={() => setFindOpen(true)} title={t('Find a torrent or action') + ' (Ctrl/⌘ K)'}>
+          {t('Search')} <kbd aria-hidden="true">Ctrl/⌘ K</kbd>
+        </button>
 
         {view === 'torrents' && (
           <span className="tng-topbar-pill" data-tone="neutral" role="status" aria-label={t(total === 1 ? '{count} torrent' : '{count} torrents', { count: total.toLocaleString(getRegionalLocale()) })} {...textProps(total === 1 ? '{count} torrent' : '{count} torrents')} style={{
@@ -1234,6 +1245,7 @@ export function App() {
               )}
               {query.data && (
                 <TorrentTable
+                  onClearFilters={() => applySavedView({})}
                   onAdd={() => setAddOpen(true)}
                   torrents={torrents}
                   total={total}
@@ -1243,7 +1255,7 @@ export function App() {
                   onSelectAll={handleSelectAll}
                   onSelectAllMatching={handleSelectAllMatching}
                   isSelectingAllMatching={selectingAllMatching}
-                  onDetail={openAutoDetail}
+                  onDetail={setDetailHash}
                   onContextMenu={(torrent, x, y) => {
                     setContextMenu({ torrent, x, y })
                     if (selected.has(torrent.hash)) {
@@ -1320,6 +1332,20 @@ export function App() {
         onTogglePex={() => toggleSessionFeature('pex')}
       />
 
+      {findOpen && <QuickFind onClose={() => setFindOpen(false)} onOpen={row => {
+        setView('torrents')
+        applySavedView({ filter: health?.native_engine ? row.hash : row.name })
+        setSelected(new Set([row.hash]))
+        setSelectedSnapshots(new Map([[row.hash, row]]))
+        setSelectionAnchor(row.hash)
+        setDetailHash(row.hash)
+      }} actions={[
+        {label: t('Add torrent'), run: () => setAddOpen(true)},
+        ...(health?.native_engine ? [{label: t('Speed and queue'), run: () => setSpeedHashes([...selected])}] : []),
+        {label: t('Settings'), run: () => setView('settings')},
+        {label: t('Clear filters'), run: () => { applySavedView({}); setView('torrents') }},
+        {label: t('Help'), run: () => setHelpOpen(true)},
+      ]} />}
       {speedHashes && <SpeedDialog hashes={speedHashes} onClose={() => setSpeedHashes(null)} />}
       {addOpen && <AddTorrentDialog native={health?.native_engine} onClose={() => setAddOpen(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}

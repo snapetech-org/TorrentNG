@@ -986,6 +986,7 @@ export interface TrackerPatch {
 }
 
 export interface TorrentFile {
+  progress_unknown?: boolean
   verified_bytes?: number
   index: number
   path: string
@@ -1026,6 +1027,7 @@ async function torrentNgTorrentFiles(hash: string): Promise<TorrentFile[]> {
       size_bytes: size,
       // Native verified bytes preserve the exact fraction even for a short
       // final piece. Bridge reports its own pair of chunk counters.
+      ...(file.verified_bytes == null && !('completed_chunks' in file) && size > 0 ? {progress_unknown: true} : {}),
       verified_bytes: file.verified_bytes,
       completed_chunks: 'completed_chunks' in file ? file.completed_chunks : file.verified_bytes ?? 0,
       size_chunks: 'size_chunks' in file ? file.size_chunks : size,

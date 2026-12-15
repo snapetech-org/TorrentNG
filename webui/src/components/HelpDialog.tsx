@@ -6,6 +6,7 @@ interface Props {
 }
 
 const SHORTCUTS = [
+  ['Ctrl/⌘+K', 'Find a torrent or action'],
   ['A', 'Open add torrent dialog'],
   ['?', 'Open this help dialog'],
   ['Esc', 'Close dialog, details, or clear selection'],

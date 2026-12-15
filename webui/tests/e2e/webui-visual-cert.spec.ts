@@ -158,7 +158,7 @@ async function installVisualApiMock(page: Page) {
 test.beforeEach(async ({ page }) => {
   await installVisualApiMock(page)
   await page.goto('/')
-  await expect(page.getByText('TorrentNG visual fixture 001')).toBeVisible()
+  await expect(page.getByRole('row', { name: 'TorrentNG visual fixture 001' })).toBeVisible()
 })
 
 test('torrent workspace visual baseline', async ({ page }) => {
