@@ -9,8 +9,12 @@ Configure at least one normal administrator API token first. Put a JSON array
 in a private file readable only by the daemon account. Set
 `TORRENTNG_SCOPED_TOKENS_FILE` to its absolute path. Generate a different
 random secret for every actor, for example with `openssl rand -hex 32`. Replace
-all placeholders. Invalid entries stop startup. Removing an entry takes
-effect after a daemon restart.
+all placeholders. Invalid entries stop startup. The daemon re-reads the file about once
+per second. Replace it atomically on local storage. A missing or invalid
+file suspends all scoped credentials until a valid file returns. Credentials
+removed from the file lose access on the next successful reload. Requests
+already accepted can finish. Inbox uploads recheck authorization after the
+request body arrives. Admin credentials are managed separately.
 
 ```json
 [

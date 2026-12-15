@@ -138,6 +138,34 @@ class NativeControls(unittest.TestCase):
                 self.rejected(403, client, '/api/v1/auth/settings')
                 self.rejected(403, client, '/api/v2/torrents/info')
 
+    def test_revoke_and_restore_native_access_without_restart(self):
+        client = copy.copy(self.admin)
+        client.token = secrets.token_hex(32)
+        path = self.root / 'access.json'
+        access = json.dumps([dict(role='viewer', token=client.token, actor='reader')])
+        path.write_text(access)
+        route = '/api/v1/torrents'
+
+        def accepted():
+            try:
+                client.call(route)
+                return True
+            except HTTPError as error:
+                self.assertIn(error.code, (401, 403))
+                return False
+
+        with patch.dict(os.environ, {'TORRENTNG_SCOPED_TOKENS_FILE': str(path)}), self.admin.run(self.binary):
+            self.assertTrue(accepted())
+            for content in ('[]', '{', None):
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_text(content)
+                wait_for(lambda: not accepted(), 'withdraw access', 5)
+                self.admin.call(route)
+                path.write_text(access)
+                wait_for(accepted, 'restore access', 5)
+
     def test_required_volume_at_boot_and_during_operation(self):
         marker = self.root / 'volume'
         requirements = self.root / 'requirements.json'

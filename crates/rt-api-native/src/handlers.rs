@@ -1357,7 +1357,12 @@ pub async fn add_torrent(
         Err(response) => return *response,
     };
     if let Some(token) = bearer_token(&headers) {
-        if let Some(grant) = state.grants.find(&token) {
+        if !state.api_tokens.is_empty() && !token_allowed(&state, &token) {
+            // Parsing a streamed body can span a credential rotation. An
+            // expired inbox token must never fall through as an admin.
+            let Some(grant) = state.grants.find(&token) else {
+                return StatusCode::UNAUTHORIZED.into_response();
+            };
             let Some(root) = grant.destination.as_ref() else {
                 return StatusCode::FORBIDDEN.into_response();
             };

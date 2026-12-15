@@ -380,6 +380,27 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     );
     let grants = Arc::new(grants);
     torrentng_api_state.grants = grants.clone();
+    if let Some(path) = std::env::var_os("TORRENTNG_SCOPED_TOKENS_FILE") {
+        let path = PathBuf::from(path);
+        let admins = config.auth.api_tokens.clone();
+        let roles = Arc::clone(&grants);
+        std::thread::Builder::new()
+            .name("token-reload".into())
+            .spawn(move || {
+                let mut failed = false;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let result = roles.reload(&path, &admins);
+                    if result.is_err() && !failed {
+                        tracing::warn!("scoped tokens unavailable, scoped access suspended");
+                    } else if result.is_ok() && failed {
+                        tracing::info!("scoped tokens restored");
+                    }
+                    failed = result.is_err();
+                }
+            })
+            .context("starting scoped credential reload")?;
+    }
     torrentng_api_state.egress_policy =
         rt_engine::OutboundEgressPolicy::from_config(&config.tracker);
     torrentng_api_state.configure_auth_credentials(

@@ -6,6 +6,7 @@ use serde::Deserialize;
 use std::{
     io::Read,
     path::{Path, PathBuf},
+    sync::{Arc, RwLock},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -71,7 +72,7 @@ impl Grant {
 }
 
 #[derive(Default)]
-pub struct Grants(Vec<Grant>);
+pub struct Grants(RwLock<Vec<Arc<Grant>>>);
 
 impl Grants {
     pub fn load(path: &Path, admins: &[String]) -> Result<Self, &'static str> {
@@ -124,18 +125,34 @@ impl Grants {
                 _ => return Err("only inbox roles require an absolute destination"),
             }
         }
-        Ok(Self(items))
+        Ok(Self(RwLock::new(items.into_iter().map(Arc::new).collect())))
     }
+    /// Publish a complete validated set to both authorization gates. I/O
+    /// never holds the lock. A missing or invalid file withdraws all grants.
+    pub fn reload(&self, path: &Path, admins: &[String]) -> Result<(), &'static str> {
+        let fresh = Self::load(path, admins);
+        let mut grants = self.0.write().map_err(|_| "scoped tokens lock failed")?;
+        grants.clear();
+        *grants = fresh?
+            .0
+            .into_inner()
+            .map_err(|_| "scoped tokens lock failed")?;
+        Ok(())
+    }
+
     /// Check the same method and path at the outer daemon gate. Return
     /// None for credentials that should continue through normal admin auth.
     pub fn permits(&self, token: &str, method: &Method, path: &str) -> Option<bool> {
         self.find(token).map(|grant| grant.allows(method, path))
     }
 
-    pub(crate) fn find(&self, token: &str) -> Option<&Grant> {
+    pub(crate) fn find(&self, token: &str) -> Option<Arc<Grant>> {
         self.0
+            .read()
+            .ok()?
             .iter()
             .find(|g| api_token_allowed(std::slice::from_ref(&g.token), token))
+            .cloned()
     }
 }
 
