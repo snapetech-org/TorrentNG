@@ -47,6 +47,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'release' && 'main' || github.sha }}
           fetch-depth: 0
+          sparse-checkout: packaging/chocolatey
           persist-credentials: false
       - name: Pack and verify install and uninstall
         shell: pwsh
