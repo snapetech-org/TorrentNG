@@ -46,6 +46,37 @@ disk caches remained powered. This exercises client and
 server restart together. It leaves physical controller cache loss, a
 separate NAS outage during a peer download and SMB hardware unqualified.
 
+### Keep the client running during the outage
+
+For a server-only outage use a fresh session and add `--live` to the arm
+command. The client repeatedly flushes a scratch file. Interrupt only the
+disposable server after `TNG_POWER_READY`. Confirm the outage and restore the
+server with its original storage. Once the export is available, signal
+the test from a second terminal on the still-running client.
+
+```sh
+touch /var/tmp/tng-lab-1/restored
+```
+
+The marker must be in the new local session directory. A marker created
+before the run is rejected. The controller must independently observe
+server loss and return. The marker itself proves neither. The five-minute
+window limits the write loop. A blocked system call on a hard mount can
+take longer. Keep a record of any scratch I/O error. The tool requires
+a fresh synchronized write and matching read, the original data, the
+same live session and a piece recheck. It then restarts the daemon and
+runs the standard recovery checks automatically. No second invocation
+is needed for this mode.
+
+On 15 December 2026 two independent client/server guest pairs passed these
+checks with the server alone forcibly stopped and restarted from the same
+ext4 disk. Both clients observed loss and restoration of server reachability
+on an isolated network. NFSv4.2 used a hard mount with `actimeo=0`.
+SMB 3.1.1 used `cache=none` and returned EAGAIN on the disposable scratch
+handle. Both clients verified a new 4 KiB write, the original 4 MiB payload
+and live and restarted sessions. These trials did not interrupt power to a
+physical disk controller or an active peer download.
+
 ## Commercial provider disconnect
 
 Run [the tracker observer](../scripts/qualify_provider.py) on a separate

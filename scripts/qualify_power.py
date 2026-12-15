@@ -39,7 +39,42 @@ def verify(session, uri):
     wait_for(complete, "piece verification", 90)
 
 
-def arm(binary, root, share):
+def scratch(root, target, data, live):
+    ready = root / "ready"
+    restored = root / "restored"
+    end = time.monotonic() + 300
+    # Only a lab controller that has observed the outage and the subsequent
+    # server boot may create the local restoration marker.
+    if restored.exists():
+        raise RuntimeError("Unexpected restoration marker")
+    try:
+        with (target / "uncommitted.bin").open("xb", buffering=0) as work:
+            while time.monotonic() < end:
+                if live and ready.is_file() and restored.is_file():
+                    break
+                work.seek(0)
+                if work.write(data[:262144]) != 262144:
+                    raise RuntimeError("Short scratch write")
+                if not ready.exists():
+                    synced(ready, b"armed")
+                    print("TNG_POWER_READY", flush=True)
+                if live:
+                    # A hard mount can block here until the server returns.
+                    os.fsync(work.fileno())
+                time.sleep(0.1)
+    except OSError as error:
+        if not live or not ready.is_file():
+            raise
+        # A stale scratch handle is allowed. No errors are tolerated on the
+        # durable payload, post-restore write, or daemon checks.
+        print(f"Interrupted scratch I/O errno={error.errno}", flush=True)
+        while not restored.is_file() and time.monotonic() < end:
+            time.sleep(0.2)
+    if not live or not restored.is_file():
+        raise RuntimeError("No confirmed restoration before deadline")
+
+
+def arm(binary, root, share, live=False):
     root.mkdir(mode=0o700)
     session = Session(root)
     name = "tng-power-" + secrets.token_hex(12)
@@ -77,16 +112,21 @@ def arm(binary, root, share):
             ).encode(),
         )
         os.sync()
-        with (target / "uncommitted.bin").open("xb", buffering=0) as work:
-            end = time.monotonic() + 300
-            while time.monotonic() < end:
-                work.seek(0)
-                work.write(data[:262144])
-                if not (root / "ready").exists():
-                    synced(root / "ready", b"armed")
-                    print("TNG_POWER_READY", flush=True)
-                time.sleep(0.1)
-        raise RuntimeError("No interruption observed before deadline")
+        scratch(root, target, data, live)
+        # Prove the share accepts a fresh write, not just a cached read.
+        marker = target / ("after-" + secrets.token_hex(12))
+        challenge = secrets.token_bytes(4096)
+        synced(marker, challenge)
+        if marker.read_bytes() != challenge or file.read_bytes() != data:
+            raise RuntimeError("Restored volume differs")
+        if (
+            session.call("/api/v1/torrents")["total"] != 1
+            or Path(session.call(uri)["save_path"]) != target
+        ):
+            raise RuntimeError("Live session changed during outage")
+        verify(session, uri)
+        print("PASS live volume write, payload, session and recheck", flush=True)
+    recover(binary, root, share)
 
 
 def recover(binary, root, share):
@@ -144,14 +184,25 @@ if __name__ == "__main__":
         "local", type=Path, help="New private non-network session directory"
     )
     parser.add_argument("share", type=Path, help="Existing disposable NFS or SMB mount")
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Keep the client running. Create LOCAL/restored only after the lab server returns.",
+    )
     args = parser.parse_args()
+    if args.live and args.phase != "arm":
+        parser.error("--live is only valid during arm")
     if not os.path.ismount(args.share) or args.share.resolve() == Path("/"):
         parser.error("Expected a separate mounted test volume")
     if os.stat(args.local.resolve().parent).st_dev == os.stat(args.share).st_dev:
         parser.error("Keep the test session on a different filesystem")
     os.umask(0o077)
-    (arm if args.phase == "arm" else recover)(
+    arguments = (
         args.daemon.resolve(strict=True),
         args.local.resolve(),
         args.share.resolve(strict=True),
     )
+    if args.phase == "arm":
+        arm(*arguments, live=args.live)
+    else:
+        recover(*arguments)
