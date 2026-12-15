@@ -102,6 +102,7 @@ impl GlobalNetworkBudget {
             origin: upload_origin,
             changed: RateLimitCancellation::default(),
             demand_changes: Mutex::new(HashMap::new()),
+            turn_signals: None,
             next_torrent: AtomicU64::new(1),
             next_demand: AtomicU64::new(1),
         });
@@ -111,6 +112,9 @@ impl GlobalNetworkBudget {
             origin: upload_origin,
             changed: RateLimitCancellation::default(),
             demand_changes: Mutex::new(HashMap::new()),
+            turn_signals: (pace_upload_batches == UploadPacing::Auto
+                && std::env::var("TNG_UPLOAD_TURN_WAKE").as_deref() == Ok("next"))
+            .then(Mutex::default),
             next_torrent: AtomicU64::new(1),
             next_demand: AtomicU64::new(1),
         });
@@ -974,6 +978,12 @@ pub(crate) enum RateAdmissionAttempt {
     WaitForChange,
 }
 
+enum GrantWake {
+    None,
+    Torrent,
+    Next(u64),
+}
+
 /// Live Tokio adapter for the deterministic transfer `RateTree`. The lock is
 /// held only while applying one scheduler event; deadlines, cancellation,
 /// and network I/O all happen after it is released.
@@ -984,6 +994,7 @@ struct HierarchicalRateService {
     origin: Instant,
     changed: RateLimitCancellation,
     demand_changes: Mutex<HashMap<TorrentKey, RateLimitCancellation>>,
+    turn_signals: Option<Mutex<HashMap<u64, Arc<Notify>>>>,
     next_torrent: AtomicU64,
     next_demand: AtomicU64,
 }
@@ -1058,6 +1069,50 @@ impl HierarchicalRateService {
         if let Some(changes) = changes {
             changes.cancel();
         }
+    }
+
+    fn after_grant(
+        &self,
+        tree: &RateTree,
+        grant: Grant,
+        peer: RatePeerId,
+        pacing: UploadPacing,
+    ) -> GrantWake {
+        if grant != Grant::Granted || !tree.has_change_waiters(peer.torrent) {
+            return GrantWake::None;
+        }
+        if self.turn_signals.is_some() && pacing == UploadPacing::Auto {
+            if let Some(demand) = tree.next_parked_turn(peer) {
+                return GrantWake::Next(demand);
+            }
+        }
+        GrantWake::Torrent
+    }
+
+    fn wake_after_grant(&self, torrent: TorrentKey, wake: GrantWake) {
+        match wake {
+            GrantWake::None => return,
+            GrantWake::Next(id) => {
+                let signal = self.turn_signals.as_ref().and_then(|signals| {
+                    signals
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&id)
+                        .cloned()
+                });
+                if let Some(signal) = signal {
+                    // A single-use demand owns this Notify. The permit
+                    // survives a grant between registration and polling.
+                    signal.notify_one();
+                    return;
+                }
+            }
+            GrantWake::Torrent => {}
+        }
+        // A peer may still be registering, or already retiring. Its
+        // generation snapshot predates the rate decision, so broadcasting
+        // is safe even when the listener has yet to be polled.
+        self.notify_demand_change(torrent);
     }
 
     fn remove_demand_changes(&self, torrent: TorrentKey) {
@@ -1233,17 +1288,14 @@ impl HierarchicalRateService {
         // the persistent path below snapshots generations and retries under
         // the tree lock before it can sleep, so this probe cannot lose a wake.
         let now = self.now();
-        let (grant, grant_id, wake_fairness_waiters, granted_bytes) = {
+        let (grant, grant_id, wake, granted_bytes) = {
             let mut tree = self.lock_tree();
             let (grant, grant_id, bytes) =
                 tree.try_payload_grant(peer_id, None, bytes, lengths, now, pacing);
-            let wake_fairness_waiters =
-                grant == Grant::Granted && tree.has_change_waiters(peer_id.torrent);
-            (grant, grant_id, wake_fairness_waiters, bytes)
+            let wake = self.after_grant(&tree, grant, peer_id, pacing);
+            (grant, grant_id, wake, bytes)
         };
-        if wake_fairness_waiters {
-            self.notify_demand_change(peer_id.torrent);
-        }
+        self.wake_after_grant(peer_id.torrent, wake);
         match grant {
             Grant::Granted => {
                 let grant = RateAdmissionGrant {
@@ -1271,7 +1323,8 @@ impl HierarchicalRateService {
 
         let demand_changes = self.demand_changes_for(peer_id.torrent);
         let demand_id = self.new_demand_id();
-        let _demand = RateDemandGuard {
+        let mut demand = RateDemandGuard {
+            signal: None,
             scheduler: Arc::clone(self),
             peer_id,
             demand_id,
@@ -1283,17 +1336,14 @@ impl HierarchicalRateService {
             let changed_generation = self.changed.generation();
             let demand_generation = demand_changes.generation();
             let now = self.now();
-            let (grant, grant_id, wake_fairness_waiters, granted_bytes) = {
+            let (grant, grant_id, wake, granted_bytes) = {
                 let mut tree = self.lock_tree();
                 let (grant, grant_id, bytes) =
                     tree.try_payload_grant(peer_id, Some(demand_id), bytes, lengths, now, pacing);
-                let wake_fairness_waiters =
-                    grant == Grant::Granted && tree.has_change_waiters(peer_id.torrent);
-                (grant, grant_id, wake_fairness_waiters, bytes)
+                let wake = self.after_grant(&tree, grant, peer_id, pacing);
+                (grant, grant_id, wake, bytes)
             };
-            if wake_fairness_waiters {
-                self.notify_demand_change(peer_id.torrent);
-            }
+            self.wake_after_grant(peer_id.torrent, wake);
             match grant {
                 Grant::Granted => {
                     let grant = RateAdmissionGrant {
@@ -1319,6 +1369,7 @@ impl HierarchicalRateService {
                 Grant::Wait { until } => {
                     if until == CHANGE_ONLY_WAKE {
                         tokio::select! {
+                            _ = demand.wait_for_turn() => {}
                             _ = self.changed.wait_for_change(changed_generation) => {}
                             _ = demand_changes.wait_for_change(demand_generation) => {}
                             _ = cancellation.wait_for_change(generation) => return Ok(None),
@@ -1342,13 +1393,39 @@ impl HierarchicalRateService {
 /// cancelling that request clears only its own waiter, so another request
 /// from the same connection remains represented in the fairness queue.
 struct RateDemandGuard {
+    signal: Option<Arc<Notify>>,
     scheduler: Arc<HierarchicalRateService>,
     peer_id: RatePeerId,
     demand_id: u64,
 }
 
+impl RateDemandGuard {
+    async fn wait_for_turn(&mut self) {
+        let Some(signals) = &self.scheduler.turn_signals else {
+            return std::future::pending().await;
+        };
+        let signal = self.signal.get_or_insert_with(|| {
+            let signal = Arc::new(Notify::new());
+            signals
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(self.demand_id, Arc::clone(&signal));
+            signal
+        });
+        signal.notified().await;
+    }
+}
+
 impl Drop for RateDemandGuard {
     fn drop(&mut self) {
+        if self.signal.is_some() {
+            if let Some(signals) = &self.scheduler.turn_signals {
+                signals
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.demand_id);
+            }
+        }
         self.scheduler.retire_demand(self.peer_id, self.demand_id);
     }
 }
@@ -1479,6 +1556,97 @@ mod tests {
         assert_eq!(budget.regular_upload_slots(a, true), 7);
         budget.pace_upload_batches = UploadPacing::Off;
         assert_eq!(budget.regular_upload_slots(a, true), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_turn_wakes_only_the_successor_and_cancellation_releases_the_queue() {
+        let mut budget = GlobalNetworkBudget::new(4, None, None);
+        budget.pace_upload_batches = UploadPacing::Auto;
+        budget.upload_tree = Arc::new(HierarchicalRateService {
+            tree: Mutex::new(RateTree::new(None, 0)),
+            auto_turns: AtomicBool::new(false),
+            origin: Instant::now(),
+            changed: RateLimitCancellation::default(),
+            demand_changes: Mutex::default(),
+            turn_signals: Some(Mutex::default()),
+            next_torrent: AtomicU64::new(1),
+            next_demand: AtomicU64::new(1),
+        });
+        let torrent = budget.new_transfer_torrent_key();
+        budget.register_upload_torrent(torrent, None);
+        for n in 0..4 {
+            budget.register_transfer_peer(rate_peer(torrent, n));
+        }
+        budget.set_upload_limit(Some(16 << 20));
+        let service = &budget.upload_tree;
+        let pending = || service.turn_signals.as_ref().unwrap().lock().unwrap().len();
+        let changed = service.demand_changes_for(torrent);
+        let cancel = RateLimitCancellation::default();
+        let send = |n| {
+            Box::pin(budget.acquire_upload_batch(rate_peer(torrent, n), &[16384; 16], &cancel, 0))
+        };
+        let mut first = send(0);
+        let mut second = send(1);
+        let mut third = send(2);
+        let mut last = send(3);
+        assert!(futures::poll!(&mut first).is_pending());
+        use std::future::Future;
+        use std::task::{Context, Wake, Waker};
+        #[derive(Default)]
+        struct Observer(AtomicBool);
+        impl Wake for Observer {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let listeners: [Arc<Observer>; 3] = Default::default();
+        // Poll in reverse service order. Observe each registered future's
+        // own waker rather than creating a fresh listener after the grant.
+        for (future, observer) in [&mut last, &mut third, &mut second]
+            .into_iter()
+            .zip(&listeners)
+        {
+            let waker = Waker::from(Arc::clone(observer));
+            assert!(future
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+        }
+        assert_eq!(pending(), 3);
+        let start = changed.generation();
+        let mut grant = first.await.unwrap().unwrap();
+        grant.record_transferred(256 * 1024);
+        drop(grant);
+        assert_eq!(changed.generation(), start);
+        assert_eq!(
+            listeners.map(|w| w.0.load(Ordering::Relaxed)),
+            [false, false, true]
+        );
+        drop(second);
+        assert_ne!(changed.generation(), start);
+        assert_eq!(pending(), 2);
+        let mut grant = tokio::time::timeout(Duration::from_millis(50), third)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        grant.record_transferred(grant.bytes());
+        drop(grant);
+        assert_eq!(pending(), 1);
+        budget.set_upload_limit(None);
+        assert_eq!(last.await.unwrap().unwrap().bytes(), 256 * 1024);
+        assert_eq!(pending(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn absent_turn_listener_falls_back_to_the_torrent_generation() {
+        let budget = GlobalNetworkBudget::new(2, None, None);
+        let tree = &budget.upload_tree;
+        let torrent = budget.new_transfer_torrent_key();
+        let changed = tree.demand_changes_for(torrent);
+        let before = changed.generation();
+        tree.wake_after_grant(torrent, GrantWake::Next(99));
+        assert_ne!(changed.generation(), before);
     }
 
     #[tokio::test(start_paused = true)]

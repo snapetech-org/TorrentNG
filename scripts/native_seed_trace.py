@@ -272,6 +272,8 @@ def trial(args, root):
                                     ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable}
     if args.seed_slots:
         env["TNG_UPLOAD_SEED_SLOTS"] = "auto"
+    if args.next_turn:
+        env["TNG_UPLOAD_TURN_WAKE"] = "next"
     if args.recent:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "recent"
     if args.resident:
@@ -358,6 +360,7 @@ def trial(args, root):
                     seed_slots=args.seed_slots, share=args.share, paced=args.pace, fair=args.fair, unpaced=args.unpaced, resident=args.resident,
                     cancel_every=args.cancel_every, peers=rows,
                     recent=args.recent, spread_pieces=args.spread_pieces,
+                    next_turn=args.next_turn,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads, process=counters, wide=args.wide,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
     finally:
@@ -401,6 +404,8 @@ def main():
     p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
     p.add_argument("--seed-slots", action="store_true",
                    help="Allow up to eight seed slots when the shared limit funds them")
+    p.add_argument("--next-turn", action="store_true",
+                   help="Notify just the next eligible TorrentNG sender during automatic turns")
     p.add_argument("--spread-pieces", action="store_true",
                    help="Rotate each receiver's initial piece, then wrap and verify the whole payload")
     reuse = p.add_mutually_exclusive_group()
@@ -424,6 +429,8 @@ def main():
         p.error("Invalid workload size, concurrency, timing or rate")
     if a.spread_pieces and (a.mib < a.peers or a.peers < 2 or a.cancel_every or seed.PIECE % (seed.BLOCK * BURST)):
         p.error("--spread-pieces needs at least two peers, one MiB per peer and no cancellation injection")
+    if a.next_turn and (a.rtorrent or a.pace or a.fair or a.unpaced or a.wide):
+        p.error("--next-turn requires automatic TorrentNG pacing")
     if a.seed_slots and (a.rtorrent or a.pace or a.fair or a.unpaced):
         p.error("--seed-slots requires TorrentNG with automatic upload pacing")
     if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.resident or a.recent or a.pace or a.fair or a.unpaced or a.wide or a.batches)) or (a.torrent_limit and not a.change):

@@ -457,6 +457,15 @@ impl RateTree {
                 .values()
                 .any(|wake_at| *wake_at == CHANGE_ONLY_WAKE);
 
+        // Sibling demands can move or retire without changing the
+        // earliest wake or the presence of an event-only waiter. These
+        // are the only demand fields indexed outside this peer.
+        if was_waiting == is_waiting
+            && old_wake_at == wake_at
+            && was_change_waiting == is_change_waiting
+        {
+            return;
+        }
         if was_waiting {
             if let Some(torrent) = self.torrents.get_mut(&torrent_key) {
                 if was_change_waiting {
@@ -486,15 +495,17 @@ impl RateTree {
         let Some(peer) = self.peers.get_mut(&peer_id) else {
             return;
         };
-        match owner {
-            WaitOwner::Legacy => peer.legacy_wake_at = Some(wake_at),
-            WaitOwner::Sync => peer.sync_wake_at = Some(wake_at),
-            WaitOwner::Demand(demand_id) => {
-                peer.demand_wake_at.insert(demand_id, wake_at);
-            }
+        let old = match owner {
+            WaitOwner::Legacy => peer.legacy_wake_at.replace(wake_at),
+            WaitOwner::Sync => peer.sync_wake_at.replace(wake_at),
+            WaitOwner::Demand(id) => peer.demand_wake_at.insert(id, wake_at),
             WaitOwner::Probe => return,
+        };
+        // A retry can still be behind the same sender. Preserve both
+        // ordered indexes when the owner's deadline has not changed.
+        if old != Some(wake_at) {
+            self.refresh_waiting_index(peer_id);
         }
-        self.refresh_waiting_index(peer_id);
     }
 
     fn clear_waiting_for(&mut self, peer_id: RatePeerId, owner: WaitOwner) -> bool {
@@ -1105,6 +1116,35 @@ impl RateTree {
             .find_map(|(wake_at, _)| (*wake_at != CHANGE_ONLY_WAKE).then_some(*wake_at))
     }
 
+    /// Only one peer can lead an automatic turn. When all remaining
+    /// requests are parked on that ordering, the first entry is also the
+    /// winner of the (virtual finish, peer ID) comparison in admission.
+    /// Retain the ordinary broadcast for timers and mixed ownership.
+    pub(crate) fn next_parked_turn(&self, peer: RatePeerId) -> Option<u64> {
+        if self.peers.len() > 4 || self.upload_group_for(peer, UploadPacing::Auto).is_none() {
+            return None;
+        }
+        let node = self.torrents.get(&peer.torrent)?;
+        if node.change_waiters != node.waiting.len() {
+            return None;
+        }
+        let mut first = None;
+        for &(_, wake_at, id) in &node.waiting {
+            let entry = self.peers.get(&id)?;
+            if wake_at != CHANGE_ONLY_WAKE
+                || entry.demand_wake_at.len() != 1
+                || entry.sync_wake_at.is_some()
+                || entry.legacy_wake_at.is_some()
+            {
+                return None;
+            }
+            if first.is_none() {
+                first = entry.demand_wake_at.keys().next().copied();
+            }
+        }
+        first
+    }
+
     /// Whether progress in `torrent` should notify parked fairness waiters.
     pub fn has_change_waiters(&self, torrent: TorrentKey) -> bool {
         self.torrents
@@ -1230,6 +1270,59 @@ mod tests {
         tree.retire_demand(p, 4);
         tree.resume_upload(p);
         assert_eq!(tree.peers[&p].vfinish, 29 * u128::from(BLOCK) * VTIME_SCALE);
+    }
+
+    #[test]
+    fn retry_and_sibling_changes_preserve_indexes_until_the_last_owner_leaves() {
+        let mut tree = RateTree::new(Some(16 << 20), 0);
+        let p = peer(1, 0);
+        tree.add_torrent(p.torrent, None, 0);
+        tree.add_peer(p, 1);
+        for _ in 0..3 {
+            tree.set_waiting_for(p, WaitOwner::Demand(1), 42);
+            tree.set_waiting_for(p, WaitOwner::Demand(2), 42);
+            tree.set_waiting_for(p, WaitOwner::Demand(3), CHANGE_ONLY_WAKE);
+            tree.set_waiting_for(p, WaitOwner::Sync, CHANGE_ONLY_WAKE);
+            assert_eq!(tree.due_peers(42, 4), vec![p]);
+            assert_eq!(tree.torrents[&p.torrent].change_waiters, 1);
+        }
+        assert!(tree.retire_demand(p, 1));
+        assert!(tree.retire_sync_demand(p));
+        assert_eq!(tree.due_peers(42, 4), vec![p]);
+        assert!(tree.has_change_waiters(p.torrent));
+        assert!(tree.retire_demand(p, 2));
+        assert!(tree.due_peers(42, 4).is_empty());
+        assert_eq!(tree.waiting_peers(4), vec![p]);
+        assert!(tree.retire_demand(p, 3));
+        assert!(tree.waiting_peers(4).is_empty());
+        assert!(!tree.has_change_waiters(p.torrent));
+    }
+
+    #[test]
+    fn single_wake_requires_an_unambiguous_parked_turn() {
+        let mut tree = RateTree::new(Some(16 << 20), 0);
+        let p = peer(1, 0);
+        let q = peer(1, 1);
+        let r = peer(1, 2);
+        tree.add_torrent(p.torrent, None, 0);
+        for id in [p, q, r] {
+            tree.add_peer(id, 1);
+        }
+        tree.set_waiting_for(r, WaitOwner::Demand(3), CHANGE_ONLY_WAKE);
+        tree.set_waiting_for(q, WaitOwner::Demand(4), CHANGE_ONLY_WAKE);
+        assert_eq!(tree.next_parked_turn(p), Some(4));
+        tree.set_waiting_for(q, WaitOwner::Demand(5), CHANGE_ONLY_WAKE);
+        assert_eq!(tree.next_parked_turn(p), None);
+        tree.retire_demand(q, 5);
+        tree.set_waiting_for(r, WaitOwner::Sync, CHANGE_ONLY_WAKE);
+        assert_eq!(tree.next_parked_turn(p), None);
+        tree.retire_sync_demand(r);
+        tree.set_waiting_for(q, WaitOwner::Demand(4), 111);
+        assert_eq!(tree.next_parked_turn(p), None);
+        tree.retire_demand(q, 4);
+        assert_eq!(tree.next_parked_turn(p), Some(3));
+        tree.set_global_limit(None, 0);
+        assert_eq!(tree.next_parked_turn(p), None);
     }
 
     #[test]

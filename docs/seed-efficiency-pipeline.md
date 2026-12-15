@@ -340,6 +340,16 @@ slower, uncapped, single-peer and cross-torrent transfers use ordinary
 admission. Set `TNG_UPLOAD_PACED_BATCH=0` or use `--unpaced` in a trace to
 force ordinary admission. The following alternatives are opt-in.
 
+- `TNG_UPLOAD_TURN_WAKE=next` lets an automatic grant wake just the
+  next connection when every remaining wait belongs to a single async
+  request per peer, the peers are waiting for a change in service order,
+  and up to four peers share one eligible torrent. The target is the
+  demand at the head of the rate scheduler. Ambiguous ownership, timed
+  waits and missing listeners keep the ordinary broadcast. Limits,
+  refunds, cancellation and membership changes still wake all affected
+  waiters. Omit this variable for the default broadcast. Use `--next-turn`
+  in live traces. The report checks that the mode stays fixed per label.
+
 - `TNG_UPLOAD_SEED_SLOTS=auto` lets a completed torrent use up to seven
   regular upload slots plus the optimistic slot. Only automatic pacing in
   a single active swarm with an eligible global limit can expand capacity.
