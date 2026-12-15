@@ -631,6 +631,18 @@ in the sweep or `--scatter-nowait` for the trace and stall tools.
 This mode is mutually exclusive with the earlier NOWAIT and retained
 read settings. It is off by default.
 
+On the same eligible filesystems, `TNG_STORAGE_SCATTER_PREFETCH=adaptive`
+or `--adaptive-prefetch LABEL` measures the unhinted worker read loop
+on each open descriptor. Two consecutive groups taking at least 200 µs
+allow up to eight groups of hints for that descriptor. Another unhinted
+sample must be slow to renew the burst. A fast sample clears the streak.
+Time spent waiting for admission, opening the file and acquiring a
+frame is excluded. A scheduling pause during the loop can still count.
+Only successful groups passing the identity check train this policy.
+Hints stay within admitted nonurgent ranges, and successful NOWAIT
+probes never use them. Reopening a file starts with no history.
+This is a separate opt-in from unconditional prefetch (`1`).
+
 ### Comparing held-out workloads
 
 Run the five validation cases against directly launched executables. The

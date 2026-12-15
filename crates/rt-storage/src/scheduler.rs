@@ -1218,7 +1218,7 @@ impl FileSyncFenceRegistry {
 pub struct MountScheduler {
     peer_scatter_limit: scatter::Limit,
     #[cfg(target_os = "linux")]
-    scatter_prefetch: bool,
+    scatter_prefetch: scatter::Prefetch,
     #[cfg(target_os = "linux")]
     shared_reads: Option<Arc<crate::shared_read::SharedReads>>,
     #[cfg(target_os = "linux")]
@@ -4258,10 +4258,12 @@ impl MountScheduler {
                 std::env::var("TNG_STORAGE_SCATTER_READS").ok().as_deref(),
             ),
             #[cfg(target_os = "linux")]
-            scatter_prefetch: std::env::var("TNG_STORAGE_SCATTER_PREFETCH").as_deref() == Ok("1")
-                && topology.as_ref().is_some_and(|t| {
-                    matches!(t.fs_type.as_deref(), Some("ext4" | "xfs" | "btrfs"))
-                }),
+            scatter_prefetch: scatter::Prefetch::new(
+                std::env::var("TNG_STORAGE_SCATTER_PREFETCH")
+                    .ok()
+                    .as_deref(),
+                topology.as_ref(),
+            ),
             #[cfg(target_os = "linux")]
             shared_reads: (std::env::var("TNG_STORAGE_SHARE_PEER_READS").as_deref() == Ok("1")
                 && !matches!(profile, StorageProfile::Network)
@@ -11402,7 +11404,7 @@ mod tests {
         let path = root.path().join("pieces");
         std::fs::write(&path, b"abcdefghijklmnop").unwrap();
         let mut scheduler = scatter_scheduler();
-        scheduler.scatter_prefetch = true;
+        scheduler.scatter_prefetch = scatter::Prefetch::Always;
         assert!(scheduler
             .read_peer_scatter(
                 &path,
@@ -11431,6 +11433,40 @@ mod tests {
             stats.backend_bytes_read_by_class[class_index(IoClass::PeerRead)],
             12
         );
+        assert_storage_admission_released(&scheduler);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn adaptive_scatter_hints_stay_on_the_descriptor_that_observed_slow_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let slow = root.path().join("slow");
+        let other = root.path().join("other");
+        std::fs::write(&slow, b"abcdefghijklmnop").unwrap();
+        std::fs::write(&other, b"ABCDEFGHIJKLMNOP").unwrap();
+        let mut scheduler = scatter_scheduler();
+        scheduler.scatter_prefetch = scatter::Prefetch::Adaptive;
+        let lease = scheduler
+            .file_pool
+            .get_or_open_normalized(&normalized_key(&slow), OpenMode::Read, false)
+            .unwrap();
+        for _ in 0..2 {
+            lease.scatter_history().observe(Duration::from_millis(1));
+        }
+        for (path, expected, hints) in [(&other, b"MNOPABCDIJKL", 0), (&slow, b"mnopabcdijkl", 3)] {
+            let data = scheduler
+                .read_peer_scatter(path, &[12, 0, 8], 4, IoRequestPriority::normal())
+                .await
+                .unwrap();
+            assert_eq!(data.as_slice(), expected);
+            drop(data);
+            let stats = scheduler.stats();
+            assert_eq!(
+                stats.page_cache_advise_willneed + stats.page_cache_advise_failures,
+                hints
+            );
+        }
+        drop(lease);
         assert_storage_admission_released(&scheduler);
     }
 

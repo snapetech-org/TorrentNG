@@ -48,6 +48,29 @@ pub(super) fn limit(
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Prefetch {
+    Off,
+    Always,
+    Adaptive,
+}
+
+#[cfg(target_os = "linux")]
+impl Prefetch {
+    pub(super) fn new(setting: Option<&str>, topology: Option<&StorageTopology>) -> Self {
+        if !topology.is_some_and(|t| matches!(t.fs_type.as_deref(), Some("ext4" | "xfs" | "btrfs")))
+        {
+            return Self::Off;
+        }
+        match setting {
+            Some("1") => Self::Always,
+            Some("adaptive") => Self::Adaptive,
+            _ => Self::Off,
+        }
+    }
+}
+
 pub(super) struct Read {
     pool: Arc<FilePool>,
     path: PathBuf,
@@ -58,7 +81,7 @@ pub(super) struct Read {
     #[cfg(target_os = "linux")]
     retain: Option<Box<Retain>>,
     #[cfg(target_os = "linux")]
-    prefetch: bool,
+    prefetch: Prefetch,
     // Hold all credit, including the class permit, through completion
     // even when the receiver disconnects while a worker is running.
     _class: OwnedSemaphorePermit,
@@ -187,7 +210,13 @@ impl Read {
         // the first cold range. Hints never substitute for exact reads.
         // Mount, device, queue and frame permits are already held.
         #[cfg(target_os = "linux")]
-        if self.prefetch {
+        let hint = match self.prefetch {
+            Prefetch::Off => false,
+            Prefetch::Always => true,
+            Prefetch::Adaptive => file.scatter_history().take_hint(),
+        };
+        #[cfg(target_os = "linux")]
+        if hint {
             let mut issued = 0u64;
             for &offset in &self.offsets[..self.count] {
                 issued += u64::from(advise_page_cache(
@@ -206,6 +235,10 @@ impl Read {
                     .fetch_add(self.count as u64 - issued, Ordering::Relaxed);
             }
         }
+        // Sample only the worker's unhinted range loop. Queueing, opening,
+        // frame acquisition and path revalidation are outside the interval.
+        #[cfg(target_os = "linux")]
+        let sample = (self.prefetch == Prefetch::Adaptive && !hint).then(Instant::now);
         for (i, (block, &offset)) in frame
             .as_mut_slice()
             .chunks_exact_mut(self.block_len)
@@ -235,8 +268,14 @@ impl Read {
                 }
             })?;
         }
+        #[cfg(target_os = "linux")]
+        let elapsed = sample.map(|start| start.elapsed());
         self.record_backend(self.count);
         current_file_identity(&self.path, file.as_ref(), "scattered_peer_read")?;
+        #[cfg(target_os = "linux")]
+        if let Some(elapsed) = elapsed {
+            file.scatter_history().observe(elapsed);
+        }
         self.complete(&mut frame);
         #[cfg(target_os = "linux")]
         if let (Some(owner), Some(stamp)) = (self.retain, stamp) {
@@ -320,7 +359,11 @@ impl MountScheduler {
             #[cfg(target_os = "linux")]
             retain: self.retain_group(path, offsets.len() * block_len),
             #[cfg(target_os = "linux")]
-            prefetch: self.scatter_prefetch && !priority.is_urgent(),
+            prefetch: if priority.is_urgent() {
+                Prefetch::Off
+            } else {
+                self.scatter_prefetch
+            },
             count: offsets.len(),
             block_len,
             _class: class,

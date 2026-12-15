@@ -268,6 +268,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         env["TNG_UPLOAD_HANDOFF"] = handoff
     if label in args.prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "1"
+    elif label in args.adaptive_prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "adaptive"
     if label in args.drain:
         env["TNG_UPLOAD_DRAIN"] = "1"
     if label in args.retained:
@@ -361,7 +363,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                     log.seek(0)
                     handoff_stats = handoff_totals(log, peers, handoff)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
-                    prefetch=label in args.prefetch, drain=label in args.drain, retained=label in args.retained,
+                    prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
+                    drain=label in args.drain, retained=label in args.retained,
                     handoff=handoff, handoff_stats=handoff_stats, scatter_nowait=label in args.scatter_nowait,
                     drain_stats=drain_stats, diagnostic=diagnostic, pages_before=pages,
                     storage_after=gauges, peer_cache_mib=args.peer_cache_mib.get(label),
@@ -443,6 +446,8 @@ def main():
                    help="Set MALLOC_ARENA_MAX=2 for a named TorrentNG client on glibc")
     p.add_argument("--handoff", action="append", default=[], help="LABEL=queue|wake|both for a TorrentNG client")
     p.add_argument("--handoff-stats", action="store_true", help="Diagnostic only, collect handoff and write totals")
+    p.add_argument("--adaptive-prefetch", action="append", default=[],
+                   help="Hint Linux scatter reads only after slow samples on the same descriptor for LABEL")
     p.add_argument("--prefetch", action="append", default=[], help="Hint only admitted Linux scatter ranges for LABEL")
     p.add_argument("--drain", action="append", default=[], help="Drain already-ready TCP groups for LABEL")
     p.add_argument("--retained", action="append", default=[], help="Probe retained scattered ranges for LABEL")
@@ -493,7 +498,10 @@ def main():
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
     if set(args.vector) & set(args.verify_chunks):
         p.error("Choose --vector or --verify-chunks for each client")
-    controlled = (args.scatter_nowait + args.prefetch + args.drain + args.retained + args.share + args.pace + args.wide + args.fair + args.nowait
+    if set(args.prefetch) & set(args.adaptive_prefetch):
+        p.error("Choose --prefetch or --adaptive-prefetch for each client")
+    controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
+                  + args.share + args.pace + args.wide + args.fair + args.nowait
                   + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)
     if not set(controlled) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
         p.error("Experimental storage, pacing and allocator settings require a named TorrentNG client")

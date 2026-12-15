@@ -236,6 +236,51 @@ impl Drop for DescriptorPermit {
     }
 }
 
+/// A descriptor-local predictor for optional Linux scatter advice. No path
+/// table, extra strong reference or transfer of state to a reopened file.
+/// State 0 has no evidence, 1 has one slow sample, 2..=9 hold a bounded
+/// burst of hints. A hinted read cannot renew the burst.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+pub(crate) struct ScatterHistory(std::sync::atomic::AtomicU8);
+
+#[cfg(target_os = "linux")]
+impl ScatterHistory {
+    const BURST: u8 = 8;
+    const SLOW: std::time::Duration = std::time::Duration::from_micros(200);
+
+    pub(crate) fn take_hint(&self) -> bool {
+        let mut state = self.0.load(Ordering::Relaxed);
+        while state > 1 {
+            match self.0.compare_exchange_weak(
+                state,
+                state - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(current) => state = current,
+            }
+        }
+        false
+    }
+
+    pub(crate) fn observe(&self, elapsed: std::time::Duration) {
+        // Only advisory state is shared. A concurrent change wins over
+        // this sample, so it cannot reset an already active burst.
+        let state = self.0.load(Ordering::Relaxed);
+        let next = match (state, elapsed >= Self::SLOW) {
+            (0, true) => 1,
+            (1, true) => 1 + Self::BURST,
+            (1, false) => 0,
+            _ => return,
+        };
+        let _ = self
+            .0
+            .compare_exchange(state, next, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
 /// An open file whose descriptor slot remains reserved for the complete
 /// lifetime of cache, caller, and backend-queue references.
 #[derive(Debug)]
@@ -246,6 +291,8 @@ pub(crate) struct LeasedFile {
     /// Carry it with the descriptor lease so queued operations can validate
     /// the path generation without re-reading descriptor metadata.
     identity: FileIdentity,
+    #[cfg(target_os = "linux")]
+    scatter: ScatterHistory,
     _permit: DescriptorPermit,
 }
 
@@ -254,6 +301,8 @@ impl LeasedFile {
         Self {
             file,
             identity,
+            #[cfg(target_os = "linux")]
+            scatter: ScatterHistory::default(),
             _permit: permit,
         }
     }
@@ -296,6 +345,11 @@ impl LeasedFileHandle {
         self.file.identity()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn scatter_history(&self) -> &ScatterHistory {
+        &self.file.scatter
+    }
+
     /// A cache can remember the original descriptor without pinning its
     /// quota slot. Upgrading this weak reference prevents inode reuse while
     /// a cached payload's path identity is checked.
@@ -324,6 +378,33 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scatter_advice_needs_two_slow_samples_and_retests_after_each_burst() {
+        let history = ScatterHistory::default();
+        let slow = ScatterHistory::SLOW;
+        let fast = slow - Duration::from_nanos(1);
+        assert!(!history.take_hint());
+        history.observe(slow);
+        assert!(!history.take_hint());
+        history.observe(fast);
+        history.observe(slow);
+        assert!(!history.take_hint());
+        history.observe(slow);
+        for _ in 0..2 {
+            for _ in 0..ScatterHistory::BURST {
+                history.observe(slow);
+                assert!(history.take_hint());
+            }
+            assert!(!history.take_hint());
+            history.observe(slow);
+        }
+        assert!((0..ScatterHistory::BURST).all(|_| history.take_hint()));
+        history.observe(fast);
+        history.observe(slow);
+        assert!(!history.take_hint());
+    }
 
     #[test]
     fn independent_cache_limiters_share_budget_and_wake_each_others_waiters() {

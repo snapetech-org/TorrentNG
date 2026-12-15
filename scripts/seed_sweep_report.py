@@ -124,12 +124,14 @@ def report(rows, candidate, labels, repeats, cases):
                 or ((drain or retained) and identity[1] != "torrentngd")):
             raise ValueError("Invalid upload drain or retained-read treatment")
         prefetch = row.get("prefetch", False)
-        if type(prefetch) is not bool or (prefetch and identity[1] != "torrentngd"):
+        adaptive = row.get("adaptive_prefetch", False)
+        if (type(prefetch) is not bool or type(adaptive) is not bool or (prefetch and adaptive)
+                or ((prefetch or adaptive) and identity[1] != "torrentngd")):
             raise ValueError("Invalid prefetch treatment")
         handoff = row.get("handoff")
         if handoff is not None and (handoff not in ("queue", "wake", "both") or identity[1] != "torrentngd"):
             raise ValueError("Invalid peer handoff mode")
-        identity += (drain, retained, prefetch, handoff)
+        identity += (drain, retained, prefetch, adaptive, handoff)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
                                     or identity[1] != "torrentngd"):

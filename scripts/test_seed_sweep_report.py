@@ -127,6 +127,23 @@ class SweepReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sweep.report(broken, "new", ["old", "new"], 10, [1])
 
+    def test_adaptive_prefetch_is_stable_exclusive_and_native_only(self):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row["adaptive_prefetch"] = True
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(prefetch=True), dict(adaptive_prefetch=False), dict(adaptive_prefetch=1)):
+            broken = copy.deepcopy(rows)
+            broken[0].update(change)
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+        for row in rows:
+            if row["client"] == "new":
+                row["kind"] = "rtorrent"
+        with self.assertRaises(ValueError):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_peer_cache_treatment_and_post_transfer_gauges(self):
         clients = [("seed", "torrentngd", "x"), ("rt", "rtorrent", "y")]
         self.assertEqual(probe.seed.peer_cache_line(None), "")
