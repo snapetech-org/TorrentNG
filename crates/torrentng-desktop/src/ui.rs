@@ -549,8 +549,30 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 return;
             };
             match app.detail_tab {
-                DetailTab::General => detail_general(ui, &d, p),
-                DetailTab::Files => detail_files(ui, &d, p),
+                DetailTab::General => {
+                    if app.is_local() && ui.button("Open download folder").clicked() {
+                        let path = std::path::PathBuf::from(&d.summary.save_path);
+                        if path.is_absolute() && path.is_dir() {
+                            let opener = if cfg!(target_os = "windows") {
+                                "explorer.exe"
+                            } else if cfg!(target_os = "macos") {
+                                "open"
+                            } else {
+                                "xdg-open"
+                            };
+                            app.rt.spawn(async move {
+                                let _ = tokio::process::Command::new(opener)
+                                    .arg(path)
+                                    .status()
+                                    .await;
+                            });
+                        } else {
+                            app.toast("Download folder unavailable");
+                        }
+                    }
+                    detail_general(ui, &d, p);
+                }
+                DetailTab::Files => detail_files(ui, &d, p, app),
                 DetailTab::Trackers => detail_trackers(ui, &d, p),
             }
         });
@@ -640,18 +662,22 @@ fn detail_general(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
         });
 }
 
-fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
+fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette, app: &App) {
     TableBuilder::new(ui)
         .striped(true)
         .column(Column::remainder().at_least(160.0).clip(true))
         .column(Column::exact(96.0))
-        .column(Column::exact(70.0))
+        .column(Column::exact(76.0))
+        .column(Column::exact(100.0))
         .header(22.0, |mut h| {
             h.col(|ui| {
                 ui.label(RichText::new("Path").strong());
             });
             h.col(|ui| {
                 ui.label(RichText::new("Size").strong());
+            });
+            h.col(|ui| {
+                ui.label(RichText::new("Verified").strong());
             });
             h.col(|ui| {
                 ui.label(RichText::new("Priority").strong());
@@ -667,14 +693,38 @@ fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
                     ui.label(RichText::new(fmt::size(f.length)).color(p.muted));
                 });
                 row.col(|ui| {
-                    ui.label(
-                        RichText::new(if f.priority == 0 {
-                            "skip".to_owned()
-                        } else {
-                            f.priority.to_string()
+                    ui.label(f.verified_bytes.map_or_else(
+                        || "—".into(),
+                        |done| {
+                            if f.length == 0 {
+                                "100%".into()
+                            } else {
+                                format!("{:.1}%", 100.0 * done as f64 / f.length as f64)
+                            }
+                        },
+                    ));
+                });
+                row.col(|ui| {
+                    let mut priority = f.priority;
+                    egui::ComboBox::from_id_salt((&d.summary.info_hash, f.file_index))
+                        .width(88.0)
+                        .selected_text(match priority {
+                            0 => "Skip",
+                            2 => "High",
+                            _ => "Normal",
                         })
-                        .color(p.muted),
-                    );
+                        .show_ui(ui, |ui| {
+                            for (value, label) in [(0, "Skip"), (1, "Normal"), (2, "High")] {
+                                ui.selectable_value(&mut priority, value, label);
+                            }
+                        });
+                    if priority != f.priority {
+                        app.send(Command::FilePriority {
+                            hash: d.summary.info_hash.clone(),
+                            index: f.file_index,
+                            priority,
+                        });
+                    }
                 });
             });
         });
@@ -787,7 +837,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(460.0)
         .show(ctx, |ui| {
-            ui.label("Magnet links (one per line)");
+            ui.label("Magnet links or torrent URLs (one per line)");
             ui.add(
                 egui::TextEdit::multiline(&mut dlg.text)
                     .desired_rows(4)
@@ -796,17 +846,29 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
             );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("Choose .torrent file…").clicked() {
+                if ui.button("Choose .torrent files…").clicked() {
                     app.open_add_file_picker(ctx);
                 }
-                match &dlg.file {
-                    Some((name, bytes)) => ui.label(
-                        RichText::new(format!("{name} ({})", fmt::size(bytes.len() as i64)))
-                            .color(p.success),
-                    ),
-                    None => ui.label(RichText::new("or drop a file on the window").color(p.faint)),
-                };
+                ui.label(format!("{} files staged", dlg.files.len()));
             });
+            egui::ScrollArea::vertical()
+                .max_height(135.0)
+                .show(ui, |ui| {
+                    dlg.files.retain(|(name, bytes)| {
+                        !ui.horizontal(|ui| {
+                            let remove = ui.small_button("Remove").clicked();
+                            ui.label(
+                                RichText::new(format!(
+                                    "{name} ({})",
+                                    fmt::size(bytes.len() as i64)
+                                ))
+                                .color(p.success),
+                            );
+                            remove
+                        })
+                        .inner
+                    });
+                });
             ui.add_space(6.0);
             ui.label("Save to (on the engine's machine)");
             ui.add(
@@ -817,7 +879,8 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
             ui.checkbox(&mut dlg.start, "Start immediately");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let can = !dlg.text.trim().is_empty() || dlg.file.is_some();
+                let can = app.conn == Conn::Online
+                    && (!dlg.text.trim().is_empty() || !dlg.files.is_empty());
                 if ui
                     .add_enabled(can, egui::Button::new("Add").fill(p.accent_soft))
                     .clicked()

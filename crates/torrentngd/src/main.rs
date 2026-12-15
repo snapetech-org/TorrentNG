@@ -366,6 +366,8 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         Arc::clone(&api_metrics),
         config.metrics.include_torrent_ids,
     );
+    torrentng_api_state.egress_policy =
+        rt_engine::OutboundEgressPolicy::from_config(&config.tracker);
     torrentng_api_state.configure_auth_credentials(
         auth_credentials,
         configured_auth_credentials,

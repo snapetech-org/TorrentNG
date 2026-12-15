@@ -48,16 +48,13 @@ export function AddTorrentDialog({ onClose }: Props) {
     } else {
       setError(null)
     }
-    setFiles(prev => {
-      const names = new Set(prev.map(f => f.name))
-      return [...prev, ...valid.filter(f => !names.has(f.name))]
-    })
+    setFiles(prev => [...prev, ...valid])
   }, [t])
 
   function handleDrop(e: React.DragEvent) {
     e.preventDefault()
     setDragOver(false)
-    addFiles(e.dataTransfer.files)
+    if (!busy) addFiles(e.dataTransfer.files)
   }
 
   async function submit() {
@@ -67,28 +64,36 @@ export function AddTorrentDialog({ onClose }: Props) {
     }
     setBusy(true)
     setError(null)
-    try {
-      const effectiveSavePath = savePath.trim()
-
-      // Upload .torrent files
-      for (const file of files) {
+    const failedFiles: File[] = []
+    const failedUrls: string[] = []
+    const failures: string[] = []
+    let added = 0
+    for (const [index, file] of files.entries()) {
+      try {
         await api.torrents.addFile(file, effectiveSavePath, category, start)
+        added++
+      } catch {
+        failedFiles.push(file)
+        failures.push(t('File {number}', { number: index + 1 }))
       }
-
-      // Load magnet/HTTP URLs
-      for (const line of url.split('\n')) {
-        const u = line.trim()
-        if (!u) continue
-        await api.torrents.addMagnet(u, effectiveSavePath, category, start)
-      }
-
-      qc.invalidateQueries({ queryKey: ['torrents'], exact: false })
-      onClose()
-    } catch {
-      setError(t('Failed to add torrent. Check the URL or file and try again.'))
-    } finally {
-      setBusy(false)
     }
+    for (const [index, line] of url.split('\n').entries()) {
+      const value = line.trim()
+      if (!value) continue
+      try {
+        await api.torrents.addMagnet(value, effectiveSavePath, category, start)
+        added++
+      } catch {
+        failedUrls.push(value)
+        failures.push(t('Line {number}', { number: index + 1 }))
+      }
+    }
+    void qc.invalidateQueries({ queryKey: ['torrents'], exact: false })
+    setBusy(false)
+    if (failures.length === 0) { onClose(); return }
+    setFiles(failedFiles)
+    setUrl(failedUrls.join('\n'))
+    setError(t('Added {added}. Only failed items remain for retry. Check for duplicates or invalid links.', { added }) + ' ' + failures.slice(0, 8).join(', '))
   }
 
   return (
@@ -167,15 +172,15 @@ export function AddTorrentDialog({ onClose }: Props) {
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {files.map(f => (
-                <div key={f.name} className="tng-staged-file" style={{
+              {files.map((f, index) => (
+                <div key={index} className="tng-staged-file" style={{
                   display: 'flex', alignItems: 'center', gap: 8,
                   border: '1px solid var(--border)', borderRadius: 6, padding: '5px 7px',
                   background: 'var(--surface)',
                 }}>
                   <span style={{ fontSize: 12, color: 'var(--muted)', flex: 1, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>📄 <bdi dir="auto" lang="und">{f.name}</bdi></span>
                   <span style={{ color: 'var(--faint)', fontSize: 10, fontVariantNumeric: 'tabular-nums' }}>{fmtSize(f.size)}</span>
-                  <button type="button" aria-label={t('Remove {name}', { name: `\u2068${f.name}\u2069` })} {...textProps('Remove {name}')} onClick={e => { e.stopPropagation(); setFiles(p => p.filter(x => x !== f)) }}
+                  <button type="button" aria-label={t('Remove {name}', { name: `\u2068${f.name}\u2069` })} {...textProps('Remove {name}')} onClick={e => { e.stopPropagation(); setFiles(p => p.filter((_, i) => i !== index)) }}
                     style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: 14, padding: '0 2px' }}>✕</button>
                 </div>
               ))}
@@ -209,6 +214,7 @@ export function AddTorrentDialog({ onClose }: Props) {
           </label>
           <textarea
             id="add-torrent-urls"
+            disabled={busy}
             value={url}
             onChange={e => setUrl(e.target.value)}
             placeholder="magnet:?xt=urn:btih:…"
@@ -232,7 +238,8 @@ export function AddTorrentDialog({ onClose }: Props) {
           <label htmlFor="add-torrent-save-path" {...textProps('Save path')} style={{ fontSize: 11, color: 'var(--faint)', display: 'block', marginBottom: 4 }}>{t('Save path')}</label>
           <input
             id="add-torrent-save-path"
-            value={savePath}
+            disabled={busy}
+            value={savePath || selectedCategory?.save_path || ''}
             onChange={e => setSavePath(e.target.value)}
             placeholder="/data/downloads"
             style={INPUT}
@@ -249,11 +256,8 @@ export function AddTorrentDialog({ onClose }: Props) {
             <select
               id="add-torrent-category"
               value={category}
-              onChange={e => {
-                setCategory(e.target.value)
-                const cat = categories.find(c => c.name === e.target.value)
-                if (cat?.save_path && !savePath) setSavePath(cat.save_path)
-              }}
+              disabled={busy}
+              onChange={e => setCategory(e.target.value)}
               style={{ ...INPUT, cursor: 'pointer' }}
             >
               <option value="" {...textProps('None')}>{t('None')}</option>

@@ -1354,7 +1354,23 @@ pub async fn add_torrent(
             .into_response();
     };
 
-    let result = match request.source {
+    let source = match request.source {
+        NativeTorrentAddSource::Magnet(value)
+            if value
+                .get(..7)
+                .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+                || value
+                    .get(..8)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("https://")) =>
+        {
+            match state.egress_policy.fetch_torrent_url(&value).await {
+                Ok(bytes) => NativeTorrentAddSource::Torrent(bytes),
+                Err(message) => return api_bad_request(message),
+            }
+        }
+        source => source,
+    };
+    let result = match source {
         NativeTorrentAddSource::Magnet(magnet) => {
             let magnet = match parse_magnet(&magnet) {
                 Ok(magnet) => magnet,
@@ -6748,8 +6764,8 @@ fn torrentng_client_capabilities() -> serde_json::Value {
             "native_rest": true,
             "native_sse": true,
             "qbittorrent_v2": true,
-            "transmission_rpc": true,
-            "deluge_rpc": true,
+            "transmission_rpc": cfg!(feature = "compat-transmission"),
+            "deluge_rpc": cfg!(feature = "compat-deluge"),
         },
         "migration": {
             "rtorrent": true,
@@ -11041,7 +11057,7 @@ mod tests {
         );
         assert_eq!(
             body["engine"]["capabilities"]["compatibility"]["transmission_rpc"],
-            true
+            cfg!(feature = "compat-transmission")
         );
     }
 

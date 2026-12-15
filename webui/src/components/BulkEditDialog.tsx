@@ -120,12 +120,12 @@ export function BulkEditDialog({ hashes, onClose }: Props) {
 
           <Field source="Share limits">
             <div className="tng-action-grid-3" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8 }}>
-              <input aria-label={t('Ratio limit')} {...textProps('Ratio limit')} value={ratioLimit} onChange={e => setRatioLimit(e.target.value)} disabled={busy} placeholder={t('Ratio -2 default, -1 unlimited')} style={INPUT} />
-              <input aria-label={t('Seed time limit')} {...textProps('Seed time limit')} value={seedMinutes} onChange={e => setSeedMinutes(e.target.value)} disabled={busy} placeholder={t('Minutes -2 default, -1 unlimited')} style={INPUT} />
+              <input aria-label={t('Ratio limit')} {...textProps('Ratio limit')} value={ratioLimit} onChange={e => setRatioLimit(e.target.value)} disabled={busy} placeholder={t('Ratio, blank keeps current, -1 clears')} style={INPUT} />
+              <input aria-label={t('Idle seeding limit')} {...textProps('Seed time limit')} value={seedMinutes} onChange={e => setSeedMinutes(e.target.value)} disabled={busy} placeholder={t('Idle minutes, blank keeps current, -1 clears')} style={INPUT} />
               <button type="button" disabled={busy} onClick={() => apply('Share limits applied', () => api.torrents.setShareLimits(
                 hashes,
-                ratioLimit.trim() ? Number(ratioLimit) : -2,
-                seedMinutes.trim() ? Number(seedMinutes) : -2,
+                ratioLimit?.trim() ? Number(ratioLimit) : undefined,
+                seedMinutes?.trim() ? Number(seedMinutes) : undefined,
               ))} style={smallButton('#93c5fd', busy)}><LocalizedText source="Apply" /></button>
             </div>
           </Field>

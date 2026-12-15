@@ -16017,7 +16017,10 @@ mod tests {
             let trackers = rt_db::list_torrent_trackers(&db, &hash).unwrap();
             assert_eq!(trackers.len(), 1);
             assert_eq!(trackers[0].url, "http://tracker.example/v2");
-            assert_eq!(trackers[0].left_bytes, 0);
+            // The only file is skipped, not present. The selection has
+            // nothing left to fetch but the swarm still lacks all four pieces.
+            assert_eq!(row.amount_left, 0);
+            assert_eq!(trackers[0].left_bytes, 65_536);
         }
 
         let (reply, rx) = tokio::sync::oneshot::channel();

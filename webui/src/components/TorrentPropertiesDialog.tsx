@@ -28,8 +28,14 @@ export function TorrentPropertiesDialog({ torrent, onClose }: Props) {
   const [location, setLocation] = useState(torrent.directory)
   const [category, setCategory] = useState(torrent.category)
   const [tagsText, setTagsText] = useState(torrent.tags)
-  const [ratioLimit, setRatioLimit] = useState('')
-  const [seedMinutes, setSeedMinutes] = useState('')
+  const [ratioLimit, setRatioLimit] = useState<string>()
+  const [seedMinutes, setSeedMinutes] = useState<string>()
+  const { data: limits } = useQuery({
+    queryKey: ['torrent-limits', torrent.hash],
+    queryFn: () => api.torrents.limits(torrent.hash),
+    enabled: tab === 'limits',
+    retry: false,
+  })
   const [newTracker, setNewTracker] = useState('')
   const [editingTracker, setEditingTracker] = useState<Tracker | null>(null)
   const [trackerUrl, setTrackerUrl] = useState('')
@@ -69,6 +75,7 @@ export function TorrentPropertiesDialog({ torrent, onClose }: Props) {
       qc.invalidateQueries({ queryKey: ['torrents'], exact: false })
       qc.invalidateQueries({ queryKey: ['trackers', torrent.hash] })
       qc.invalidateQueries({ queryKey: ['files', torrent.hash] })
+      qc.invalidateQueries({ queryKey: ['torrent-limits', torrent.hash] })
       qc.invalidateQueries({ queryKey: ['tags'] })
       qc.invalidateQueries({ queryKey: ['categories'] })
     } catch (err) {
@@ -293,16 +300,17 @@ export function TorrentPropertiesDialog({ torrent, onClose }: Props) {
             {tab === 'limits' && (
               <div style={{ display: 'grid', gap: 12, maxWidth: 420 }}>
                 <Field label={t("Ratio limit")}>
-                  <input aria-label={t("Ratio limit")} value={ratioLimit} onChange={e => setRatioLimit(e.target.value)} disabled={busy} placeholder={t("-2 uses default, -1 unlimited")} style={INPUT} {...textProps("Ratio limit")} />
+                  <input aria-label={t("Ratio limit")} value={ratioLimit ?? limits?.seed_ratio_limit ?? ''} onChange={e => setRatioLimit(e.target.value)} disabled={busy} placeholder={t("Blank keeps current, -1 clears")} style={INPUT} {...textProps("Ratio limit")} />
                 </Field>
-                <Field label={t("Seeding time limit minutes")}>
-                  <input aria-label={t("Seeding time limit minutes")} value={seedMinutes} onChange={e => setSeedMinutes(e.target.value)} disabled={busy} placeholder={t("-2 uses default, -1 unlimited")} style={INPUT} {...textProps("Seeding time limit minutes")} />
+                <Field label={t("Idle seeding limit in minutes")}>
+                  <input aria-label={t("Idle seeding limit in minutes")} value={seedMinutes ?? limits?.seed_idle_limit ?? ''} onChange={e => setSeedMinutes(e.target.value)} disabled={busy} placeholder={t("Blank keeps current, -1 clears")} style={INPUT} {...textProps("Idle seeding limit in minutes")} />
                 </Field>
                 <button type="button" disabled={busy} onClick={() => apply('Share limits updated', () => api.torrents.setShareLimits(
                   [torrent.hash],
-                  ratioLimit.trim() ? Number(ratioLimit) : -2,
-                  seedMinutes.trim() ? Number(seedMinutes) : -2,
+                  ratioLimit?.trim() ? Number(ratioLimit) : undefined,
+                  seedMinutes?.trim() ? Number(seedMinutes) : undefined,
                 ))} style={{ ...smallButton('#93c5fd', busy), width: 'fit-content' }}><LocalizedText source="Apply share limits" /></button>
+                {limits && <div role="status"><LocalizedText source={limits.sequential_download ? 'Sequential download is on' : 'Sequential download is off'} /></div>}
                 <button type="button" disabled={busy} onClick={() => apply('Sequential toggled', () => api.torrents.toggleSequential([torrent.hash]))} style={{ ...smallButton('#f59e0b', busy), color: 'var(--text)', width: 'fit-content' }}><LocalizedText source="Toggle sequential download" /></button>
               </div>
             )}

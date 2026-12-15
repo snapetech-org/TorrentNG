@@ -20,6 +20,8 @@ pub enum ApiError {
     Http { status: u16, message: String },
     #[error("cannot reach the server: {0}")]
     Network(String),
+    #[error("file cleanup: {0}")]
+    Cleanup(String),
     #[error("unexpected response: {0}")]
     Decode(String),
 }
@@ -192,9 +194,56 @@ impl Client {
     }
 
     pub async fn remove(&self, hash: &str, delete_files: bool) -> Result<(), ApiError> {
-        Self::check(
+        let response = Self::check(
             self.req(Method::DELETE, &format!("/api/v1/torrents/{hash}"))
                 .query(&[("delete_files", delete_files)])
+                .send()
+                .await?,
+        )
+        .await?;
+        if response.status() != StatusCode::ACCEPTED {
+            return Ok(());
+        }
+        #[derive(serde::Deserialize)]
+        struct Receipt {
+            job_id: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Job {
+            state: String,
+            error: Option<String>,
+        }
+        let id = response.json::<Receipt>().await?.job_id;
+        if !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        {
+            return Err(ApiError::Decode("invalid cleanup job id".into()));
+        }
+        for _ in 0..20 {
+            let job: Job = Self::json(self.req(Method::GET, &format!("/api/v1/jobs/{id}"))).await?;
+            match job.state.as_str() {
+                "completed" => return Ok(()),
+                "failed" | "cancelled" => {
+                    return Err(ApiError::Cleanup(job.error.unwrap_or(job.state)))
+                }
+                _ => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
+        Err(ApiError::Cleanup(format!(
+            "Cleanup {id} is still pending. Check its status before retrying."
+        )))
+    }
+
+    pub async fn file_priority(
+        &self,
+        hash: &str,
+        index: u32,
+        priority: u8,
+    ) -> Result<(), ApiError> {
+        Self::check(
+            self.req(Method::PATCH, &format!("/api/v1/torrents/{hash}/files"))
+                .json(&serde_json::json!({"files":[{"index":index,"priority":priority}]}))
                 .send()
                 .await?,
         )

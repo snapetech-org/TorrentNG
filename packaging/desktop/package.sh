@@ -75,6 +75,7 @@ CONTROL
     install -m755 "$desktop_bin" "$d/TorrentNG.exe"
     install -m755 "$engine_bin" "$d/torrentngd.exe"
     install -m644 "$here/README.txt" "$d/README.txt"
+    install -m644 "$here/Register-TorrentNG.ps1" "$d/"
     python_cmd=python3
     if ! command -v "$python_cmd" >/dev/null 2>&1; then
       python_cmd=python

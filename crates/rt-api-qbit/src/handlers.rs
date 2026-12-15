@@ -24,8 +24,8 @@ pub use sync_handlers::{
 
 use rt_engine::{
     EngineGlobalLimits, EnginePeerSnapshot, EnginePieceState, EngineTorrentFile,
-    EngineTorrentLimits, EngineTorrentMetadata, EngineTrackerSnapshot, OutboundTargetKind,
-    QueueMove, TorrentPeerSummary, MAX_MANUAL_PEER_ADDRESSES,
+    EngineTorrentLimits, EngineTorrentMetadata, EngineTrackerSnapshot, QueueMove,
+    TorrentPeerSummary, MAX_MANUAL_PEER_ADDRESSES,
 };
 use rt_metrics::{MemoryClass, MemoryLease};
 use rt_session::MAX_BANNED_PEERS;
@@ -6338,52 +6338,7 @@ async fn fetch_torrent_url(
     raw_url: &str,
     egress_policy: &rt_engine::OutboundEgressPolicy,
 ) -> Result<Vec<u8>, String> {
-    let url = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("only http and https torrent URLs are supported".to_owned());
-    }
-    let client = egress_policy
-        .http_client(
-            OutboundTargetKind::Webseed,
-            &url,
-            Duration::from_secs(30),
-            "TorrentNG/qBittorrent",
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| error.without_url().to_string())?;
-
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status()));
-    }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_QBIT_TORRENT_BYTES as u64)
-    {
-        return Err("torrent response is too large".to_owned());
-    }
-    let mut body = Vec::with_capacity(
-        response
-            .content_length()
-            .map(|length| length.min(MAX_QBIT_TORRENT_BYTES as u64) as usize)
-            .unwrap_or_default(),
-    );
-    let mut response = response;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| error.without_url().to_string())?
-    {
-        if body.len().saturating_add(chunk.len()) > MAX_QBIT_TORRENT_BYTES {
-            return Err("torrent response is too large".to_owned());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+    egress_policy.fetch_torrent_url(raw_url).await
 }
 
 async fn resolve_hashes(state: &AppState, hashes: Vec<String>) -> Result<Vec<String>, StatusCode> {

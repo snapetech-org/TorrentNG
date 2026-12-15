@@ -1,3 +1,4 @@
+import { SharedFiles, TransferInsights, useRemovalImpact } from './TransferInsights'
 import { SwarmSwitchPanel } from './SwarmSwitchPanel'
 import { LocalizedErrorText, LocalizedText } from '../lib/LocalizedText'
 import { interfaceTextProps, translateInterface } from '../lib/interfaceLocale'
@@ -74,6 +75,7 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
   const qc = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const impact = useRemovalImpact(confirmDelete ? t.hash : undefined)
   const [editingPath, setEditingPath] = useState(false)
   const [savePath, setSavePath] = useState(t.directory || '')
   const [newTracker, setNewTracker] = useState('')
@@ -252,6 +254,7 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
           padding: '10px 14px', background: 'color-mix(in srgb, var(--danger) 12%, var(--panel))', borderBottom: '1px solid var(--danger)',
           fontSize: 12,
         }}>
+          <SharedFiles impact={impact.data} />
           <div id="torrent-detail-delete-description" style={{ color: 'var(--danger)', marginBottom: 8 }}>
             <LocalizedText source="Delete “{name}”?" parameters={{ name: t.name }} undParameters={['name']} />
           </div>
@@ -261,7 +264,7 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
               color: 'var(--danger)', padding: '3px 10px', fontSize: 11,
               cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.55 : 1,
             }}><LocalizedText source="Remove torrent (keep files)" /></button>
-            <button type="button" disabled={busy} onClick={() => remove(true)} style={{
+            <button type="button" disabled={busy || impact.isLoading || Boolean(impact.data?.shared_files)} onClick={() => remove(true)} style={{
               background: 'color-mix(in srgb, var(--danger) 28%, var(--surface-2))', border: 'none', borderRadius: 4,
               color: 'var(--danger)', padding: '3px 10px', fontSize: 11,
               cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.55 : 1,
@@ -292,6 +295,7 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
           </div>
         </div>
 
+        <TransferInsights key={t.hash} hash={t.hash} />
         {/* Stats grid */}
         <div className="tng-two-col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 14 }}>
           {[

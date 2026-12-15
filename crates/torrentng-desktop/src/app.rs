@@ -43,7 +43,7 @@ pub enum DetailTab {
 #[derive(Default)]
 pub struct AddDialog {
     pub text: String,
-    pub file: Option<(String, Vec<u8>)>,
+    pub files: Vec<(String, Vec<u8>)>,
     pub save_path: String,
     pub start: bool,
 }
@@ -68,6 +68,8 @@ pub struct App {
     ev_tx: Sender<Event>,
     engine: Arc<AsyncMutex<Option<LocalEngine>>>,
 
+    pub confirm_close: bool,
+    pub quit: bool,
     pub view: ViewState,
     pub facets: HashMap<String, u64>,
     pub transfer: TransferInfo,
@@ -113,6 +115,8 @@ impl App {
             events,
             ev_tx,
             engine: Arc::new(AsyncMutex::new(None)),
+            confirm_close: false,
+            quit: false,
             view: ViewState {
                 spec: ViewSpec {
                     descending: true,
@@ -140,6 +144,16 @@ impl App {
             sent_active: true,
             cfg,
         };
+        let out = Out::new(app.ev_tx.clone(), cc.egui_ctx.clone());
+        let dir = config::config_dir();
+        app.rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                for args in crate::open::take_requests(&dir) {
+                    out.send(Event::OpenInputs(args));
+                }
+            }
+        });
         if app.cfg.setup_done && (app.cfg.mode == BackendMode::Remote || app.cfg.local.autostart) {
             app.connect(&cc.egui_ctx);
         } else if app.cfg.setup_done {
@@ -413,9 +427,25 @@ impl App {
                 }
                 Event::EngineFailed(m) => self.conn = Conn::Failed(m),
                 Event::FilePicked(f) => {
-                    if let (Some(add), Some(f)) = (&mut self.add, f) {
-                        add.file = Some(f);
+                    if let Some(add) = &mut self.add {
+                        if add
+                            .files
+                            .iter()
+                            .map(|(_, bytes)| bytes.len())
+                            .sum::<usize>()
+                            + f.1.len()
+                            <= crate::open::MAX_BATCH
+                        {
+                            add.files.push(f);
+                        } else {
+                            self.toast("Stage up to 64 MiB of torrent files at a time");
+                        }
                     }
+                }
+                Event::OpenInputs(args) => {
+                    self.stage_inputs(args);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
             }
         }
@@ -455,32 +485,44 @@ impl App {
         }
     }
 
-    fn handle_drops(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        for f in dropped {
-            let Some(path) = f.path else { continue };
-            if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+    pub fn stage_inputs(&mut self, inputs: Vec<String>) {
+        for value in inputs {
+            let add = self.add.get_or_insert_with(|| AddDialog {
+                start: true,
+                ..Default::default()
+            });
+            if value
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("magnet:?"))
             {
-                match std::fs::read(&path) {
-                    Ok(bytes) if bytes.len() <= 16 * 1024 * 1024 => {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let dlg = self.add.get_or_insert_with(|| AddDialog {
-                            start: true,
-                            ..Default::default()
-                        });
-                        dlg.file = Some((name, bytes));
+                if !add.text.is_empty() {
+                    add.text.push('\n');
+                }
+                add.text.push_str(&value);
+            } else if let Some(path) = crate::open::local_path(&value) {
+                match crate::open::read_file(&path) {
+                    Ok(file)
+                        if add.files.iter().map(|(_, b)| b.len()).sum::<usize>() + file.1.len()
+                            <= crate::open::MAX_BATCH =>
+                    {
+                        add.files.push(file)
                     }
-                    Ok(_) => self.toast("Ignored: .torrent file is larger than 16 MiB"),
-                    Err(e) => self.toast(format!("Cannot read {}: {e}", path.display())),
+                    Ok(_) => self.toast("Stage up to 64 MiB of torrent files at a time"),
+                    Err(error) => self.toast(format!("Cannot open torrent: {error}")),
                 }
             }
         }
+    }
+
+    fn handle_drops(&mut self, ctx: &egui::Context) {
+        let paths = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.as_ref()?.to_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        });
+        self.stage_inputs(crate::open::inputs(paths));
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -518,24 +560,31 @@ impl App {
         self.rt.spawn(async move {
             let picked = rfd::AsyncFileDialog::new()
                 .add_filter("Torrent", &["torrent"])
-                .pick_file()
+                .pick_files()
                 .await;
-            let result = match picked {
-                Some(h) => {
-                    let name = h.file_name();
-                    let bytes = h.read().await;
-                    (bytes.len() <= 16 * 1024 * 1024).then_some((name, bytes))
+            let mut total = 0;
+            for handle in picked.unwrap_or_default() {
+                match crate::open::read_file(handle.path()) {
+                    Ok(file) => {
+                        total += file.1.len();
+                        if total > crate::open::MAX_BATCH {
+                            out.send(Event::Notice(
+                                "Stage up to 64 MiB of torrent files at a time".into(),
+                            ));
+                            break;
+                        }
+                        out.send(Event::FilePicked(file));
+                    }
+                    Err(e) => out.send(Event::Notice(format!("Cannot read torrent: {e}"))),
                 }
-                None => None,
-            };
-            out.send(Event::FilePicked(result));
+            }
         });
     }
 
     pub fn submit_add(&mut self) {
         let Some(dlg) = self.add.take() else { return };
         let mut n = 0;
-        if let Some((name, bytes)) = dlg.file {
+        for (name, bytes) in dlg.files {
             self.send(Command::Add {
                 source: AddSource::File { name, bytes },
                 save_path: dlg.save_path.clone(),
@@ -572,6 +621,14 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quit
+            && self.is_local()
+            && matches!(self.conn, Conn::Online | Conn::Connecting | Conn::Starting)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
         self.drain_events(ctx);
         self.debounce_search(ctx);
         self.handle_drops(ctx);
@@ -584,6 +641,16 @@ impl eframe::App for App {
         }
 
         crate::ui::show(self, ctx);
+        if self.confirm_close {
+            egui::Window::new("Keep transfers running?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER,[0.0,0.0]).show(ctx,|ui|{
+                ui.label("Quitting stops local downloads and seeding. Minimize to keep them running.");
+                ui.horizontal(|ui|{
+                    if ui.button("Minimize").clicked(){self.confirm_close=false;ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));}
+                    if ui.button("Quit and stop transfers").clicked(){self.quit=true;ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
+                    if ui.button("Cancel").clicked(){self.confirm_close=false;}
+                });
+            });
+        }
 
         self.toasts
             .retain(|(_, at)| at.elapsed() < Duration::from_secs(6));

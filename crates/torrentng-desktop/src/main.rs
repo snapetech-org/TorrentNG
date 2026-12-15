@@ -13,6 +13,17 @@ fn main() -> eframe::Result {
         )
         .init();
 
+    let inputs = torrentng_desktop::open::inputs(
+        std::env::args_os()
+            .skip(1)
+            .filter_map(|arg| arg.into_string().ok()),
+    );
+    let _owner =
+        match torrentng_desktop::open::claim(&torrentng_desktop::config::config_dir(), &inputs) {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(eframe::Error::AppCreation(Box::new(error))),
+        };
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_title("TorrentNG")
         .with_app_id("torrentng-desktop")
@@ -30,6 +41,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "TorrentNG",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = App::new(cc);
+            app.stage_inputs(inputs);
+            Ok(Box::new(app))
+        }),
     )
 }

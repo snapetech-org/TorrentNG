@@ -52,6 +52,11 @@ pub enum Command {
         hashes: Vec<String>,
         action: &'static str,
     },
+    FilePriority {
+        hash: String,
+        index: u32,
+        priority: u8,
+    },
     Remove {
         hashes: Vec<String>,
         delete_files: bool,
@@ -93,7 +98,8 @@ pub enum Event {
         token: String,
     },
     EngineFailed(String),
-    FilePicked(Option<(String, Vec<u8>)>),
+    FilePicked((String, Vec<u8>)),
+    OpenInputs(Vec<String>),
 }
 
 /// Event sink that wakes the UI.
@@ -408,15 +414,32 @@ impl Controller {
                 }
                 self.after_mutation().await;
             }
+            Command::FilePriority {
+                hash,
+                index,
+                priority,
+            } => match self.client.file_priority(&hash, index, priority).await {
+                Ok(()) => match self.client.detail(&hash).await {
+                    Ok(d) => self.out.send(Event::Detail(Box::new(d))),
+                    Err(e) => self.handle_err(e),
+                },
+                Err(e) => self
+                    .out
+                    .send(Event::Notice(format!("Priority update failed: {e}"))),
+            },
             Command::Remove {
                 hashes,
                 delete_files,
             } => {
                 let mut failed = 0;
+                let mut first_error = String::new();
                 for h in &hashes {
                     if let Err(e) = self.client.remove(h, delete_files).await {
                         if matches!(e, ApiError::Unauthorized) {
                             return self.finish_err(e);
+                        }
+                        if failed == 0 {
+                            first_error = e.to_string();
                         }
                         failed += 1;
                     }
@@ -424,7 +447,10 @@ impl Controller {
                 self.out.send(Event::Notice(if failed == 0 {
                     format!("Removed {} torrent(s)", hashes.len())
                 } else {
-                    format!("Remove: {failed} of {} failed", hashes.len())
+                    format!(
+                        "{failed} of {} removals unconfirmed. {first_error}",
+                        hashes.len()
+                    )
                 }));
                 self.after_mutation().await;
             }

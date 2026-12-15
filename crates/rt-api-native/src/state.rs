@@ -256,6 +256,7 @@ impl std::ops::DerefMut for AppState {
 pub struct AppStateInner {
     pub registry: Arc<RwLock<SessionRegistry>>,
     pub engine: Option<EngineHandle>,
+    pub egress_policy: rt_engine::OutboundEgressPolicy,
     pub api_tokens: Arc<Vec<String>>,
     pub auth_credentials: Arc<RwLock<AuthCredentials>>,
     pub configured_auth_credentials: AuthCredentials,
@@ -307,6 +308,7 @@ impl AppState {
         Self(Arc::new(AppStateInner {
             registry,
             engine,
+            egress_policy: Default::default(),
             api_tokens: Arc::new(api_tokens),
             auth_credentials: Arc::new(RwLock::new(default_credentials.clone())),
             configured_auth_credentials: default_credentials,

@@ -137,6 +137,57 @@ impl Default for OutboundEgressPolicy {
 }
 
 impl OutboundEgressPolicy {
+    /// Import bounded metainfo through the same outbound policy on every API.
+    pub async fn fetch_torrent_url(&self, raw_url: &str) -> Result<Vec<u8>, String> {
+        const MAX_TORRENT_BYTES: usize = 16 * 1024 * 1024;
+        let url = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err("only http and https torrent URLs are supported".to_owned());
+        }
+        let client = self
+            .http_client(
+                OutboundTargetKind::Webseed,
+                &url,
+                Duration::from_secs(30),
+                "TorrentNG",
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|error| error.without_url().to_string())?;
+
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status()));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_TORRENT_BYTES as u64)
+        {
+            return Err("torrent response is too large".to_owned());
+        }
+        let mut body = Vec::with_capacity(
+            response
+                .content_length()
+                .map(|length| length.min(MAX_TORRENT_BYTES as u64) as usize)
+                .unwrap_or_default(),
+        );
+        let mut response = response;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| error.without_url().to_string())?
+        {
+            if body.len().saturating_add(chunk.len()) > MAX_TORRENT_BYTES {
+                return Err("torrent response is too large".to_owned());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
     pub fn from_config(config: &TrackerConfig) -> Self {
         Self {
             allow_http_trackers: config.allow_http_trackers,

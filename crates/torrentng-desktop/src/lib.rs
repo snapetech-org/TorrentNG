@@ -9,6 +9,7 @@ pub mod backend;
 pub mod config;
 pub mod fmt;
 pub mod model;
+pub mod open;
 pub mod sync;
 pub mod theme;
 pub mod ui;

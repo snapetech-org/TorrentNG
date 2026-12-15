@@ -10,6 +10,7 @@ import { SavedViewsBar } from './components/SavedViewsBar'
 import { TorrentDetail } from './components/TorrentDetail'
 import { TorrentSelectionPanel } from './components/TorrentSelectionPanel'
 import { isDetailPosition, type DetailPosition } from './components/DetailDockControls'
+import { SharedFiles, useRemovalImpact } from './components/TransferInsights'
 import { AddTorrentDialog } from './components/AddTorrentDialog'
 import { CategoriesPanel } from './components/CategoriesPanel'
 import { TorrentSidebar } from './components/TorrentSidebar'
@@ -1589,6 +1590,7 @@ function DeleteDialog({ pending, busy, onCancel, onRemove, onRemoveFiles }: {
   onRemoveFiles: () => void
 }) {
   const dialogRef = useDialogFocus(onCancel)
+  const { data: impact, isLoading } = useRemovalImpact(pending.hashes.length === 1 ? pending.hashes[0] : undefined)
 
   return (
     <div className="tng-modal-backdrop" role="presentation" onMouseDown={e => {
@@ -1620,13 +1622,14 @@ function DeleteDialog({ pending, busy, onCancel, onRemove, onRemoveFiles }: {
             marginTop: 10, color: 'var(--faint)', fontSize: 12, lineHeight: 1.45,
             border: '1px solid var(--border)', borderRadius: 6, background: 'var(--surface)', padding: 9,
           }}>
+            <SharedFiles impact={impact} />
             <LocalizedText source="Removing only the torrent keeps downloaded files. Deleting files removes the saved payload from disk." /></div>
         </div>
         <div style={{ padding: 14, display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
           {busy && <div role="status" aria-live="polite" style={{ flex: '1 0 100%', color: 'var(--faint)', fontSize: 12 }}><LocalizedText source="Removing…" /></div>}
           <button type="button" className="tng-delete-cancel-action" onClick={onCancel} disabled={busy} data-dialog-initial-focus><LocalizedText source="Cancel" /></button>
           <button type="button" className="tng-delete-action tng-delete-action-keep-files" onClick={onRemove} disabled={busy}><LocalizedText source="Remove torrent (keep files)" /></button>
-          <button type="button" className="tng-delete-action tng-delete-action-delete-files" onClick={onRemoveFiles} disabled={busy}><LocalizedText source="Delete torrent + files" /></button>
+          <button type="button" className="tng-delete-action tng-delete-action-delete-files" onClick={onRemoveFiles} disabled={busy || isLoading || Boolean(impact?.shared_files)}><LocalizedText source="Delete torrent + files" /></button>
         </div>
       </div>
     </div>

@@ -356,6 +356,33 @@ async function del(path: string, body?: object): Promise<void> {
   if (!res.ok) throw new Error(`API ${res.status}: ${path}`)
 }
 
+export interface RemovalImpact {
+  logical_bytes: number
+  shared_bytes: number
+  exclusive_paths_bytes: number
+  shared_files: number
+  other_torrents: string[]
+  owners_truncated: boolean
+}
+
+export interface TorrentLimits {
+  sequential_download: boolean
+  seed_ratio_limit: number | null
+  seed_idle_limit: number | null
+  download_limit: number | null
+  upload_limit: number | null
+}
+
+async function waitForStorageJob(jobId: string) {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const job = await get<Job>(`/jobs/${encodeURIComponent(jobId)}`)
+    if (job.state === 'completed') return
+    if (job.state === 'failed' || job.state === 'cancelled') throw new Error(job.error || job.state)
+    await new Promise(resolve => setTimeout(resolve, Math.min(125 * (attempt + 1), 1000)))
+  }
+  throw new Error('Storage job is still pending. Check Jobs before retrying.')
+}
+
 async function removeTorrent(path: string): Promise<{ payloadDeleted: boolean }> {
   const res = await fetch(BASE + path, {
     method: 'DELETE',
@@ -364,6 +391,11 @@ async function removeTorrent(path: string): Promise<{ payloadDeleted: boolean }>
   })
   if (res.status === 401) throw new AuthError()
   if (!res.ok) throw new Error(`API ${res.status}: ${path}`)
+  if (res.status === 202) {
+    const { job_id } = await res.json() as { job_id?: string }
+    if (!job_id) throw new Error('Removal is pending. Check Jobs before retrying.')
+    await waitForStorageJob(job_id)
+  }
   return { payloadDeleted: res.headers.get('x-tng-payload-deleted') !== 'false' }
 }
 
@@ -969,6 +1001,7 @@ interface FilesResponse {
 }
 
 interface TorrentNgTorrentFile {
+  verified_bytes?: number
   file_index?: number
   index?: number
   path: string
@@ -986,10 +1019,12 @@ async function torrentNgTorrentFiles(hash: string): Promise<TorrentFile[]> {
       index: file.index ?? ('file_index' in file ? file.file_index ?? 0 : 0),
       path: file.path,
       size_bytes: size,
-      completed_chunks: 0,
-      size_chunks: Math.ceil(size / 16384),
+      // Native verified bytes preserve the exact fraction even for a short
+      // final piece. Bridge reports its own pair of chunk counters.
+      completed_chunks: 'completed_chunks' in file ? file.completed_chunks : file.verified_bytes ?? 0,
+      size_chunks: 'size_chunks' in file ? file.size_chunks : size,
       priority: file.priority,
-      is_created: true,
+      is_created: 'is_created' in file ? file.is_created : true,
     }
   })
 }
@@ -1032,26 +1067,46 @@ export const api = {
     stop:       (hash: string) => post(`/torrents/${hash}/stop`),
     recheck:    (hash: string) => post(`/torrents/${hash}/recheck`),
     reannounce: (hash: string) => post(`/torrents/${hash}/reannounce`),
+    diagnose: (hash: string) => get<{reasons: string[]; next_actions: string[]}>(`/torrents/${hash}/diagnostics`),
+    timeline: (hash: string) => get<{id: number; timestamp: number; kind: string; payload?: {from?: string; to?: string}}[]>('/session-events', {torrent: hash, limit: 10}),
+    removalImpact: (hash: string) => get<RemovalImpact>(`/torrents/${hash}/removal-impact`),
+    limits: (hash: string) => get<TorrentLimits>(`/torrents/${hash}/limits`),
     remove: (hash: string, deleteFiles = false) =>
       removeTorrent(`/torrents/${hash}?delete_files=${deleteFiles}`),
 
-    update: (hash: string, body: { save_path?: string }) =>
-      put(`/torrents/${hash}`, body),
+    update: async (hash: string, body: { save_path?: string }) => {
+      const result = await put<{job_id?: string} | undefined>(`/torrents/${hash}`, body)
+      if (result?.job_id) await waitForStorageJob(result.job_id)
+    },
 
     rename: (hash: string, name: string) =>
       put(`/torrents/${hash}`, { name }),
 
-    setLocation: (hashes: string[], location: string) =>
-      post('/bulk/set-location', { hashes, save_path: location, dry_run: false }),
+    setLocation: async (hashes: string[], location: string) => {
+      const result = await post<BulkResult>('/bulk/set-location', { hashes, save_path: location, dry_run: false })
+      if (result?.errors?.length) throw new Error(result.errors[0])
+      for (const id of result?.pending_jobs ?? []) await waitForStorageJob(id)
+    },
 
-    setShareLimits: (hashes: string[], ratioLimit: number, seedingTimeLimit: number) =>
-      Promise.all(hashes.map(hash => put(`/torrents/${hash}/limits`, {
-        seed_ratio_limit: ratioLimit < 0 ? null : ratioLimit,
-        seed_idle_limit: seedingTimeLimit < 0 ? null : seedingTimeLimit,
-      }))).then(() => undefined),
+    setShareLimits: async (hashes: string[], ratioLimit?: number, idleMinutes?: number) => {
+      if (ratioLimit !== undefined && (!Number.isFinite(ratioLimit) || ratioLimit < -1)) throw new Error('Invalid ratio limit')
+      if (idleMinutes !== undefined && (!Number.isSafeInteger(idleMinutes) || idleMinutes < -1)) throw new Error('Invalid idle minutes')
+      if (ratioLimit === undefined && idleMinutes === undefined) throw new Error('Enter a limit to change')
+      const changes = {
+        ...(ratioLimit === undefined ? {} : { seed_ratio_limit: ratioLimit < 0 ? null : ratioLimit }),
+        ...(idleMinutes === undefined ? {} : { seed_idle_limit: idleMinutes < 0 ? null : idleMinutes }),
+      }
+      for (const hash of hashes) await put(`/torrents/${hash}/limits`, changes)
+    },
 
-    toggleSequential: (hashes: string[]) =>
-      Promise.all(hashes.map(hash => put(`/torrents/${hash}/limits`, { sequential_download: true }))).then(() => undefined),
+    toggleSequential: async (hashes: string[]) => {
+      for (const hash of hashes) {
+        const path = `/torrents/${hash}/limits`
+        const current = await get<TorrentLimits>(path)
+        if (typeof current.sequential_download !== 'boolean') throw new Error('Sequential mode is unavailable')
+        await put(path, { sequential_download: !current.sequential_download })
+      }
+    },
 
     trackers: async (hash: string): Promise<Tracker[]> =>
       (await get<TrackersResponse>(`/torrents/${hash}/trackers`)).trackers,
@@ -1087,7 +1142,7 @@ export const api = {
       if (savePath) fd.append('save_path', savePath)
       if (category) fd.append('category', category)
       fd.append('start', start ? 'true' : 'false')
-      return post('/torrents', fd)
+      return post<{ info_hash?: string }>('/torrents', fd)
     },
 
     addMagnet: (magnet: string, savePath = '', category = '', start = true) => {
@@ -1096,7 +1151,7 @@ export const api = {
       if (savePath) fd.append('save_path', savePath)
       if (category) fd.append('category', category)
       fd.append('start', start ? 'true' : 'false')
-      return post('/torrents', fd)
+      return post<{ info_hash?: string }>('/torrents', fd)
     },
   },
 

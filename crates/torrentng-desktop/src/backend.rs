@@ -26,6 +26,7 @@ const BIN_NAME: &str = if cfg!(windows) {
 const PID_FILE: &str = "engine.pid";
 
 pub struct LocalEngine {
+    _session_lock: std::fs::File,
     child: Child,
     pid_file: PathBuf,
     pub url: String,
@@ -232,6 +233,8 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
     for d in [&session, &download] {
         std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     }
+    let session_lock = crate::open::lock_file(&data, "engine.lock")
+        .map_err(|e| format!("The local session is already open or cannot be locked: {e}"))?;
     reap_stale(&data, Duration::from_secs(15)).await;
     let port = free_port().map_err(|e| format!("no free loopback port: {e}"))?;
     let token = new_token();
@@ -284,6 +287,7 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
     Ok(LocalEngine {
+        _session_lock: session_lock,
         child,
         pid_file,
         url,

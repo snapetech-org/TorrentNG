@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+compat-transmission = []
+compat-deluge = []
 jemalloc-stats = ["dep:tikv-jemalloc-ctl", "tikv-jemalloc-ctl/stats"]
 
 [dependencies]
