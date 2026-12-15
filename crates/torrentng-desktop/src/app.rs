@@ -76,6 +76,7 @@ pub struct App {
     ev_tx: Sender<Event>,
     engine: Arc<AsyncMutex<Option<LocalEngine>>>,
 
+    pub editor: Option<Box<crate::editor::Editor>>,
     pub tools: crate::tools::Toolbox,
     pub confirm_close: bool,
     pub quit: bool,
@@ -151,6 +152,7 @@ impl App {
             add: None,
             rates: None,
             review: None,
+            editor: None,
             tools: Default::default(),
             settings: None,
             remove: None,
@@ -214,6 +216,7 @@ impl App {
     /// (Re)establish the backend from the current config.
     pub fn connect(&mut self, ctx: &egui::Context) {
         self.stop_controller();
+        self.editor = None;
         self.review = None;
         self.diagnosis = None;
         self.rates = None;
@@ -368,6 +371,7 @@ impl App {
     }
 
     fn selection_changed(&mut self) {
+        self.editor = None;
         self.diagnosis = None;
         self.detail = None;
         if self.selected.len() == 1 {
@@ -461,6 +465,11 @@ impl App {
                 Event::Detail(d) => {
                     if self.selected.len() == 1 && self.selected.contains(&d.summary.info_hash) {
                         self.detail = Some(*d);
+                    }
+                }
+                Event::EditReady(edit) => {
+                    if self.selected.len() == 1 && self.selected.contains(&edit.hash) {
+                        self.editor = Some(edit);
                     }
                 }
                 Event::Diagnosis(hash, message) => {

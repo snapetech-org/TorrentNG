@@ -20,7 +20,7 @@ pub enum ApiError {
     Http { status: u16, message: String },
     #[error("cannot reach the server: {0}")]
     Network(String),
-    #[error("file cleanup: {0}")]
+    #[error("storage job: {0}")]
     Cleanup(String),
     #[error("unexpected response: {0}")]
     Decode(String),
@@ -307,6 +307,32 @@ impl Client {
         .map(|_| ())
     }
 
+    pub async fn editor(&self, hash: &str) -> Result<crate::editor::Editor, ApiError> {
+        let engine: serde_json::Value = Self::json(self.req(Method::GET, "/api/v1/engine")).await?;
+        Ok(crate::editor::Editor::new(
+            self.detail(hash).await?,
+            engine["backend"]["capabilities"].clone(),
+        ))
+    }
+
+    pub async fn apply_edit(&self, edit: &crate::editor::Editor) -> Result<(), ApiError> {
+        let (method, suffix, body) = edit
+            .request(&self.detail(&edit.hash).await?)
+            .map_err(|s| ApiError::Decode(s.into()))?;
+        let response = self
+            .req(method, &format!("/api/v1/torrents/{}{suffix}", edit.hash))
+            .json(&body)
+            .send()
+            .await?;
+        if edit.op.tracker() && !response.status().is_success() {
+            return Err(ApiError::Http {
+                status: response.status().as_u16(),
+                message: "Tracker edit rejected. Check the URL and site rules.".into(),
+            });
+        }
+        self.finish_storage_job(Self::check(response).await?).await
+    }
+
     pub async fn remove(&self, hash: &str, delete_files: bool) -> Result<(), ApiError> {
         let response = Self::check(
             self.req(Method::DELETE, &format!("/api/v1/torrents/{hash}"))
@@ -315,6 +341,9 @@ impl Client {
                 .await?,
         )
         .await?;
+        self.finish_storage_job(response).await
+    }
+    async fn finish_storage_job(&self, response: Response) -> Result<(), ApiError> {
         if response.status() != StatusCode::ACCEPTED {
             return Ok(());
         }
@@ -328,11 +357,13 @@ impl Client {
             error: Option<String>,
         }
         let id = response.json::<Receipt>().await?.job_id;
-        if !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        if id.is_empty()
+            || id.len() > 256
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
         {
-            return Err(ApiError::Decode("invalid cleanup job id".into()));
+            return Err(ApiError::Decode("invalid storage job id".into()));
         }
         for _ in 0..20 {
             let job: Job = Self::json(self.req(Method::GET, &format!("/api/v1/jobs/{id}"))).await?;
@@ -345,7 +376,7 @@ impl Client {
             }
         }
         Err(ApiError::Cleanup(format!(
-            "Cleanup {id} is still pending. Check its status before retrying."
+            "Storage job {id} is still pending. Check its status before retrying."
         )))
     }
 

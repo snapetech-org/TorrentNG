@@ -117,6 +117,19 @@ using a local tracker. The test restarts the receiver partway through, checks th
 bytes and removes both temporary libraries on exit. Normal peer listener settings
 still apply. It does not join a public swarm. [Practice details](PRACTICE.md)
 
+## Edit a transfer
+
+Select one torrent and open **Details → Edit**. You can change the library
+name, assign or clear a category, add or remove a tag, or move the data to a
+folder on the connected server. Changing the name or category alone leaves the
+files in place. Use **Move data** to change their location. A pending move can
+take longer than the dialog waits. Check the job ID on the server before retrying.
+
+Tracker entries show their host and position. Paste a complete replacement URL
+from the tracker if needed. Keep the last tracker on a private torrent. Actions
+the connected server does not advertise are disabled. If another client changes
+the metadata, reopen the editor and review the new values before submitting.
+
 ## Desktop tools
 
 The packaged desktop includes the matching helper scripts. They need Python
@@ -201,9 +214,10 @@ dock with General / Files / Trackers. Not in v1:
 
 - Connecting to a **WebUI Bridge** (`torrentng`): the app speaks the native
   `torrentngd` API only. Use the browser WebUI that the bridge serves.
-- Categories, tags, RSS, workflows, ratio groups, storage tools, and crash-safety
-  settings: use the WebUI on a Server, or tune the engine through its config.
-- System tray, start-at-login, and `.torrent`/`magnet:` file association.
+- Use the WebUI or engine configuration to manage RSS and workflow definitions,
+  ratio groups, server storage policies and crash-safety settings.
+- System tray, start-at-login and platform-specific handling of file associations
+  vary by package. See the installation instructions above.
 - Signed/notarised macOS and Windows installers.
 
 ## Build from source

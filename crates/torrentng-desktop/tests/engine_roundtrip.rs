@@ -181,6 +181,83 @@ async fn local_engine_lifecycle_and_delta_stream() {
     let paused = client.detail(&staged).await.unwrap();
     assert_eq!(paused.files[1].priority, 0);
     assert_eq!(paused.summary.state, "paused");
+    use torrentng_desktop::editor::Operation::*;
+    let mut old = client.editor(&staged).await.unwrap();
+    old.op = Category;
+    old.value = "old category".into();
+    let mut edit = old.clone();
+    edit.value = "Examples".into();
+    client.apply_edit(&edit).await.unwrap();
+    assert_eq!(
+        client
+            .detail(&staged)
+            .await
+            .unwrap()
+            .summary
+            .category
+            .as_deref(),
+        Some("Examples")
+    );
+    assert!(client
+        .apply_edit(&old)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("changed"));
+    let mut edit = client.editor(&staged).await.unwrap();
+    edit.op = Rename;
+    edit.value = "My display name".into();
+    client.apply_edit(&edit).await.unwrap();
+    assert_eq!(
+        client.detail(&staged).await.unwrap().summary.name,
+        "My display name"
+    );
+    let mut edit = client.editor(&staged).await.unwrap();
+    edit.op = AddTag;
+    edit.value = "archive".into();
+    client.apply_edit(&edit).await.unwrap();
+    assert_eq!(
+        client.detail(&staged).await.unwrap().summary.tags,
+        ["archive"]
+    );
+    edit = client.editor(&staged).await.unwrap();
+    edit.op = DropTag;
+    client.apply_edit(&edit).await.unwrap();
+    assert!(client
+        .detail(&staged)
+        .await
+        .unwrap()
+        .summary
+        .tags
+        .is_empty());
+    edit = client.editor(&staged).await.unwrap();
+    edit.op = AddTracker;
+    edit.value = "http://127.0.0.1:39592/private-test/announce".into();
+    assert!(!format!("{edit:?}").contains("private-test"));
+    client.apply_edit(&edit).await.unwrap();
+    assert_eq!(client.detail(&staged).await.unwrap().trackers, [edit.value]);
+    edit = client.editor(&staged).await.unwrap();
+    edit.op = ChangeTracker;
+    edit.value = "http://127.0.0.1:39592/second/announce".into();
+    client.apply_edit(&edit).await.unwrap();
+    assert_eq!(client.detail(&staged).await.unwrap().trackers, [edit.value]);
+    edit = client.editor(&staged).await.unwrap();
+    edit.op = DropTracker;
+    assert!(client
+        .apply_edit(&edit)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("last private"));
+    edit = client.editor(&staged).await.unwrap();
+    edit.op = Move;
+    edit.value = dir.path().join("dl").join("archive").display().to_string();
+    std::fs::create_dir_all(&edit.value).unwrap();
+    client.apply_edit(&edit).await.unwrap();
+    assert_eq!(
+        client.detail(&staged).await.unwrap().summary.save_path,
+        edit.value
+    );
     client.remove(&staged, false).await.unwrap();
 
     reader.abort();

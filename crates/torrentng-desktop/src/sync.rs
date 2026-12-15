@@ -52,6 +52,8 @@ pub enum Command {
         hashes: Vec<String>,
         action: &'static str,
     },
+    OpenEditor(String),
+    ApplyEdit(Box<crate::editor::Editor>),
     Diagnose(String),
     ReadRates,
     SetRates(crate::api::Rates),
@@ -98,6 +100,7 @@ pub enum Event {
     Facets(Facets),
     Detail(Box<TorrentDetail>),
     Rates(crate::api::Rates),
+    EditReady(Box<crate::editor::Editor>),
     Diagnosis(String, String),
     FolderPicked(String),
     ReviewStarted(String, bool),
@@ -424,6 +427,20 @@ impl Controller {
                         hashes.len()
                     )));
                 }
+                self.after_mutation().await;
+            }
+            Command::OpenEditor(hash) => match self.client.editor(&hash).await {
+                Ok(editor) => self.out.send(Event::EditReady(Box::new(editor))),
+                Err(e) => self
+                    .out
+                    .send(Event::Notice(format!("Cannot read editing options: {e}"))),
+            },
+            Command::ApplyEdit(edit) => {
+                self.out
+                    .send(Event::Notice(match self.client.apply_edit(&edit).await {
+                        Ok(()) => "Change saved.".to_owned(),
+                        Err(e) => format!("Could not confirm the change. {e}"),
+                    }));
                 self.after_mutation().await;
             }
             Command::Diagnose(hash) => {

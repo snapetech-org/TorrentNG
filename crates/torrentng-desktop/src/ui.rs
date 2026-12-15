@@ -15,6 +15,14 @@ const ROW_HEIGHT: f32 = 36.0;
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     app.tools.show(ctx);
+    if let Some(mut editor) = app.editor.take() {
+        let (keep, save) = editor.show(ctx);
+        if save {
+            app.send(Command::ApplyEdit(editor));
+        } else if keep {
+            app.editor = Some(editor);
+        }
+    }
     let p = theme::palette(ctx);
     if app.conn == Conn::Setup {
         egui::CentralPanel::default()
@@ -569,6 +577,13 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 ] {
                     ui.selectable_value(&mut app.detail_tab, tab, label);
                 }
+                if let Some(detail) = app.detail.as_ref().filter(|d| {
+                    app.selected.len() == 1 && app.selected.contains(&d.summary.info_hash)
+                }) {
+                    if ui.button("Edit…").clicked() {
+                        app.send(Command::OpenEditor(detail.summary.info_hash.clone()));
+                    }
+                }
             });
             ui.separator();
             ui.style_mut().interaction.selectable_labels = true;
@@ -833,10 +848,17 @@ fn detail_trackers(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if d.trackers.is_empty() {
-                ui.label(RichText::new("No trackers (DHT/PEX only).").color(p.faint));
+                ui.label(
+                    RichText::new(if d.is_private {
+                        "No trackers. Private discovery is restricted."
+                    } else {
+                        "No trackers."
+                    })
+                    .color(p.faint),
+                );
             }
             for t in &d.trackers {
-                ui.label(t);
+                ui.label(crate::editor::endpoint(t));
             }
         });
 }
