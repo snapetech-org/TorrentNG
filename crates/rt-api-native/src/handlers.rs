@@ -1077,6 +1077,7 @@ enum NativeTorrentAddSource {
 }
 
 struct NativeTorrentAddInput {
+    metadata_only: bool,
     source: NativeTorrentAddSource,
     save_path: Option<PathBuf>,
     paused: bool,
@@ -1185,6 +1186,7 @@ fn native_torrent_add_input_from_json(
         source,
         save_path: normalize_optional_text(Some(request.save_path)).map(PathBuf::from),
         paused: !request.start.unwrap_or(true),
+        metadata_only: false,
         category: normalize_optional_text(request.category),
         tags: request.tags.unwrap_or_default(),
     })
@@ -1202,6 +1204,7 @@ async fn native_torrent_add_input_from_multipart(
     let mut save_path = None;
     let mut category = None;
     let mut start = true;
+    let mut metadata_only = false;
     let mut source = None;
 
     loop {
@@ -1235,6 +1238,17 @@ async fn native_torrent_add_input_from_multipart(
             "category" => {
                 let value = read_native_multipart_text(field, MAX_NATIVE_API_LABEL_BYTES).await?;
                 category = Some(value);
+            }
+            "metadata_only" => {
+                metadata_only = match read_native_multipart_text(field, 5).await?.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(native_torrent_add_bad_request(
+                            "metadata_only must be true or false",
+                        ))
+                    }
+                };
             }
             "start" => {
                 let value = read_native_multipart_text(field, 5).await?;
@@ -1300,7 +1314,8 @@ async fn native_torrent_add_input_from_multipart(
     Ok(NativeTorrentAddInput {
         source,
         save_path: normalize_optional_text(save_path).map(PathBuf::from),
-        paused: !start,
+        paused: !start || metadata_only,
+        metadata_only,
         category: normalize_optional_text(category),
         tags: Vec::new(),
     })
@@ -1380,7 +1395,11 @@ pub async fn add_torrent(
                 .add_magnet_with_labels(
                     magnet,
                     request.save_path,
-                    request.paused,
+                    if request.metadata_only {
+                        rt_engine::command::MagnetStart::MetadataOnly
+                    } else {
+                        request.paused.into()
+                    },
                     request.category,
                     request.tags,
                 )
@@ -2981,6 +3000,24 @@ pub async fn patch_torrent_files(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
 
+    // A single priority selection is one state transition. Avoid one DB
+    // transaction and one piece-picker rebuild per selected file.
+    if let Some(priority) = req.files[0].priority {
+        if req
+            .files
+            .iter()
+            .all(|f| f.priority == Some(priority) && f.path.is_none())
+        {
+            let ids = req.files.into_iter().map(|f| f.index).collect();
+            return match engine
+                .update_file_priorities(info_hash, ids, priority)
+                .await
+            {
+                Ok(_) => StatusCode::NO_CONTENT.into_response(),
+                Err(e) => api_bad_request(e),
+            };
+        }
+    }
     let mut failures = Vec::new();
     for item in req.files {
         let mut changed = false;

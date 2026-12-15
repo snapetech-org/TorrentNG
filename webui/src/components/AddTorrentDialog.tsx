@@ -6,7 +6,10 @@ import { useQueryClient, useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 
+import { ChooseFiles } from './ChooseFiles'
+
 interface Props {
+  native?: boolean
   onClose: () => void
 }
 
@@ -16,7 +19,7 @@ const INPUT: React.CSSProperties = {
   width: '100%', boxSizing: 'border-box',
 }
 
-export function AddTorrentDialog({ onClose }: Props) {
+export function AddTorrentDialog({ onClose, native }: Props) {
   const qc = useQueryClient()
   const [url, setUrl] = useState('')
   const [savePath, setSavePath] = useState('')
@@ -27,7 +30,8 @@ export function AddTorrentDialog({ onClose }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
-  const dialogRef = useDialogFocus(onClose)
+  const [review, setReview] = useState('')
+  const dialogRef = useDialogFocus(() => { if (!busy) onClose() })
   const { t, textProps } = useInterfaceLanguage()
 
   const { data: categories = [] } = useQuery({ queryKey: ['categories'], queryFn: api.categories.list })
@@ -55,6 +59,23 @@ export function AddTorrentDialog({ onClose }: Props) {
     e.preventDefault()
     setDragOver(false)
     if (!busy) addFiles(e.dataTransfer.files)
+  }
+
+  async function preview() {
+    setBusy(true)
+    setError(null)
+    try {
+      const result = files.length
+        ? await api.torrents.addFile(files[0], effectiveSavePath, category, false)
+        : await api.torrents.addMagnet(url.trim(), effectiveSavePath, category, false, true)
+      if (!result.info_hash) throw new Error('missing hash')
+      setReview(result.info_hash)
+    } catch {
+      setError(t('Could not open for selection. Check the source, destination and library for duplicates.'))
+    } finally {
+      void qc.invalidateQueries({ queryKey: ['torrents'] })
+      setBusy(false)
+    }
   }
 
   async function submit() {
@@ -107,8 +128,8 @@ export function AddTorrentDialog({ onClose }: Props) {
       }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div>
-              <h2 id="add-torrent-title" {...textProps('Add torrent')} style={{ margin: 0, fontWeight: 800, fontSize: 15, color: 'var(--text)' }}>{t('Add torrent')}</h2>
-            <div id="add-torrent-description" {...textProps('Stage files, magnets, or HTTP torrent URLs')} style={{ color: 'var(--faint)', fontSize: 12, marginTop: 2 }}>{t('Stage files, magnets, or HTTP torrent URLs')}</div>
+              <h2 id="add-torrent-title" {...textProps('Add torrent')} style={{ margin: 0, fontWeight: 800, fontSize: 15, color: 'var(--text)' }}>{t(review ? 'Choose files' : 'Add torrent')}</h2>
+            <div id="add-torrent-description" {...textProps('Stage files, magnets, or HTTP torrent URLs')} style={{ color: 'var(--faint)', fontSize: 12, marginTop: 2 }}>{t(review ? 'Review the contents before starting' : 'Stage files, magnets, or HTTP torrent URLs')}</div>
           </div>
           <button
             type="button"
@@ -123,6 +144,7 @@ export function AddTorrentDialog({ onClose }: Props) {
           >✕</button>
         </div>
 
+        {review ? <ChooseFiles hash={review} start={start} path={effectiveSavePath} busy={busy} setBusy={setBusy} onClose={onClose} /> : <>
         {/* Drag-drop zone */}
         <div
           className="tng-dropzone"
@@ -305,6 +327,7 @@ export function AddTorrentDialog({ onClose }: Props) {
             color: 'var(--faint)', padding: '6px 16px', fontSize: 13, cursor: 'pointer',
             opacity: busy ? 0.5 : 1,
           }} {...textProps('Cancel')}>{t('Cancel')}</button>
+          {native && urlCount + files.length === 1 && <button type="button" disabled={busy} className="tng-picker-open" onClick={preview}>{t('Choose files')}</button>}
           <button type="button" onClick={submit} disabled={!canSubmit} {...textProps(busy ? 'Adding…' : 'Add')} style={{
             background: 'var(--accent-soft)', border: '1px solid var(--accent)', borderRadius: 5,
             color: 'var(--accent-text)', padding: '6px 20px', fontSize: 13,
@@ -313,6 +336,7 @@ export function AddTorrentDialog({ onClose }: Props) {
             {t(busy ? 'Adding…' : 'Add')}
           </button>
         </div>
+        </>}
       </div>
     </div>
   )

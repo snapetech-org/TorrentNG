@@ -19,6 +19,25 @@ use crate::TorrentActivityTier;
 
 pub type CmdResult<T> = Result<T, String>;
 
+/// MetadataOnly persists a paused placeholder *before* permitting peer
+/// discovery. A crash or closing the picker cannot start a payload download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MagnetStart {
+    Download,
+    Paused,
+    MetadataOnly,
+}
+
+impl From<bool> for MagnetStart {
+    fn from(paused: bool) -> Self {
+        if paused {
+            Self::Paused
+        } else {
+            Self::Download
+        }
+    }
+}
+
 // Add requests can retain raw/parsed metainfo or a large magnet tracker list
 // across the bounded engine command mailbox and asynchronous preparation. Keep
 // that whole admission chain bounded so many large requests cannot accumulate
@@ -1330,7 +1349,7 @@ pub(crate) enum EngineCmd {
         /// engine mailbox and until its fields are compacted or transferred.
         input_memory_lease: MemoryLease,
         save_path: Option<PathBuf>,
-        paused: bool,
+        mode: MagnetStart,
         category: Option<String>,
         tags: Vec<String>,
         reply: oneshot::Sender<CmdResult<String>>,

@@ -1229,6 +1229,7 @@ export function App() {
               )}
               {query.data && (
                 <TorrentTable
+                  onAdd={() => setAddOpen(true)}
                   torrents={torrents}
                   total={total}
                   selected={selected}
@@ -1314,7 +1315,7 @@ export function App() {
         onTogglePex={() => toggleSessionFeature('pex')}
       />
 
-      {addOpen && <AddTorrentDialog onClose={() => setAddOpen(false)} />}
+      {addOpen && <AddTorrentDialog native={health?.native_engine} onClose={() => setAddOpen(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
       {contextMenu && (
         <TorrentContextMenu

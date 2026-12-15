@@ -2702,21 +2702,14 @@ impl Engine {
                 magnet,
                 input_memory_lease,
                 save_path,
-                paused,
+                mode,
                 category,
                 tags,
                 reply,
             } => {
                 let _add_guard = add_guard;
                 let result = self
-                    .add_magnet(
-                        magnet,
-                        input_memory_lease,
-                        save_path,
-                        paused,
-                        category,
-                        tags,
-                    )
+                    .add_magnet(magnet, input_memory_lease, save_path, mode, category, tags)
                     .await;
                 let _ = reply.send(result);
             }
@@ -3625,10 +3618,14 @@ impl Engine {
             EngineCmd::GetRemovalImpact { info_hash, reply } => {
                 let db = self.db_executor();
                 spawn_engine_query(reply, async move {
-                    db.run("removal_impact", move |conn| {
-                        crate::ownership::impact(conn, info_hash)
-                    })
-                    .await
+                    let report = db
+                        .run("removal_impact", move |conn| {
+                            crate::ownership::impact(conn, info_hash)
+                        })
+                        .await?;
+                    tokio::task::spawn_blocking(move || report.measure())
+                        .await
+                        .map_err(|e| e.to_string())
                 });
             }
             EngineCmd::GetTorrentMetadata { info_hash, reply } => {
@@ -16397,6 +16394,15 @@ mod tests {
 
     #[tokio::test]
     async fn private_magnet_completion_removes_provisional_dht_and_preserves_pause() {
+        check_private_magnet_pause(false).await;
+    }
+
+    #[tokio::test]
+    async fn metadata_only_add_persists_pause_through_magnet_completion() {
+        check_private_magnet_pause(true).await;
+    }
+
+    async fn check_private_magnet_pause(preview: bool) {
         let temp = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.storage.download_dir = temp.path().join("downloads");
@@ -16462,7 +16468,11 @@ mod tests {
                 magnet,
                 test_metadata_lease(1),
                 Some(engine.config.storage.download_dir.clone()),
-                false,
+                if preview {
+                    crate::command::MagnetStart::MetadataOnly
+                } else {
+                    crate::command::MagnetStart::Download
+                },
                 None,
                 Vec::new(),
             )
@@ -16476,23 +16486,25 @@ mod tests {
             Some(DhtCommand::AddTorrent(torrent)) if torrent.info_hash == info_hash_bytes
         ));
 
-        // Simulate the metadata task disappearing just as the user pauses the
-        // torrent. The durable placeholder update succeeds, but command
-        // delivery fails; DHT must still follow the durable Paused state.
-        let (pause_reply, pause_result) = oneshot::channel();
-        assert!(
-            engine
-                .handle_cmd(EngineCmd::PauseTorrent {
-                    info_hash: info_hash.clone(),
-                    reply: pause_reply,
-                })
-                .await
-        );
-        assert!(pause_result.await.unwrap().is_err());
-        assert!(matches!(
-            dht_rx.recv().await,
-            Some(DhtCommand::RemoveTorrent { info_hash: hash, .. }) if hash == info_hash_bytes
-        ));
+        if !preview {
+            // Simulate the metadata task disappearing just as the user pauses the
+            // torrent. The durable placeholder update succeeds, but command
+            // delivery fails; DHT must still follow the durable Paused state.
+            let (pause_reply, pause_result) = oneshot::channel();
+            assert!(
+                engine
+                    .handle_cmd(EngineCmd::PauseTorrent {
+                        info_hash: info_hash.clone(),
+                        reply: pause_reply,
+                    })
+                    .await
+            );
+            assert!(pause_result.await.unwrap().is_err());
+            assert!(matches!(
+                dht_rx.recv().await,
+                Some(DhtCommand::RemoveTorrent { info_hash: hash, .. }) if hash == info_hash_bytes
+            ));
+        }
         assert_eq!(
             registry.read().await.get(&info_hash).unwrap().state,
             TorrentState::Paused

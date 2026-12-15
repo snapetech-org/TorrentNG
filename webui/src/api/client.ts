@@ -357,6 +357,9 @@ async function del(path: string, body?: object): Promise<void> {
 }
 
 export interface RemovalImpact {
+  estimated_reclaim_bytes?: number | null
+  linked_files?: number
+  unmeasured_files?: number
   logical_bytes: number
   shared_bytes: number
   exclusive_paths_bytes: number
@@ -1145,9 +1148,10 @@ export const api = {
       return post<{ info_hash?: string }>('/torrents', fd)
     },
 
-    addMagnet: (magnet: string, savePath = '', category = '', start = true) => {
+    addMagnet: (magnet: string, savePath = '', category = '', start = true, metadataOnly = false) => {
       const fd = new FormData()
       fd.append('magnet', magnet)
+      if (metadataOnly) fd.append('metadata_only', 'true')
       if (savePath) fd.append('save_path', savePath)
       if (category) fd.append('category', category)
       fd.append('start', start ? 'true' : 'false')

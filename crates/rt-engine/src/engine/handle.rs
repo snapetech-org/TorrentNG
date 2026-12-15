@@ -144,7 +144,7 @@ impl EngineHandle {
         &self,
         magnet: MagnetLink,
         save_path: Option<std::path::PathBuf>,
-        paused: bool,
+        mode: impl Into<crate::command::MagnetStart>,
         category: Option<String>,
         tags: Vec<String>,
     ) -> CmdResult<String> {
@@ -164,7 +164,7 @@ impl EngineHandle {
             magnet,
             input_memory_lease,
             save_path,
-            paused,
+            mode: mode.into(),
             category,
             tags,
             reply,

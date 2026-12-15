@@ -345,10 +345,14 @@ impl Engine {
         mut magnet: MagnetLink,
         _input_memory_lease: MemoryLease,
         save_path: Option<std::path::PathBuf>,
-        paused: bool,
+        mode: impl Into<crate::command::MagnetStart>,
         category: Option<String>,
         tags: Vec<String>,
     ) -> CmdResult<String> {
+        use crate::command::MagnetStart;
+        let mode = mode.into();
+        let paused = mode != MagnetStart::Download;
+        let wait_for_user = mode == MagnetStart::Paused;
         validate_magnet_input(&magnet)?;
         validate_category_value(category.as_deref())?;
         validate_save_path_value(save_path.as_deref())?;
@@ -486,15 +490,15 @@ impl Engine {
                 metadata_identity,
                 info_hash_hex.clone(),
                 trackers,
-                paused,
-                if paused {
+                wait_for_user,
+                if wait_for_user {
                     TorrentState::Paused
                 } else {
                     TorrentState::MetadataPending
                 },
                 metadata_task_memory,
             );
-            if !paused {
+            if !wait_for_user {
                 self.register_dht_torrent(metadata_identity.wire_hash(), &info_hash_hex)
                     .await;
             }

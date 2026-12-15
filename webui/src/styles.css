@@ -1793,3 +1793,18 @@ summary:hover {
     text-shadow: none !important;
   }
 }
+
+.tng-picker { display: grid; gap: 12px; min-width: 0; font-size: 13px; }
+.tng-picker p { margin: 0; color: var(--muted); }
+.tng-picker [role="alert"] { color: var(--warning); }
+.tng-picker > div:not(.tng-picker-list) { display: flex; flex-wrap: wrap; gap: 8px; }
+.tng-picker :is(button, input[type="search"]), .tng-picker-open, .tng-empty-state button {
+  border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--surface); padding: 8px 10px; color: var(--text); font: inherit;
+}
+.tng-picker button, .tng-picker-open, .tng-empty-state button { cursor: pointer; color: var(--accent-text); }
+.tng-picker :disabled { opacity: .5; cursor: default; }
+.tng-picker-list { max-height: 32dvh; overflow: auto; }
+.tng-picker-list label { display: flex; align-items: center; gap: 8px; padding-block: 9px; border-bottom: 1px solid var(--border); }
+.tng-picker-list bdi { flex: 1; overflow-wrap: anywhere; }
+.tng-picker small { overflow-wrap: anywhere; color: var(--muted); }

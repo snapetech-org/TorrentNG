@@ -72,6 +72,15 @@ pub(crate) fn protect(
 
 #[derive(Debug, serde::Serialize)]
 pub struct RemovalImpact {
+    /// Allocated blocks for single-link regular files on Unix. Reflinks,
+    /// filesystem snapshots and concurrent changes can lower actual savings.
+    pub estimated_reclaim_bytes: Option<u64>,
+    pub linked_files: usize,
+    pub unmeasured_files: usize,
+    #[serde(skip)]
+    probes: Vec<PathBuf>,
+    #[serde(skip)]
+    roots: Vec<PathBuf>,
     pub logical_bytes: u64,
     pub shared_bytes: u64,
     pub shared_files: usize,
@@ -84,10 +93,10 @@ pub(crate) fn impact(db: &Connection, hash: String) -> Result<RemovalImpact, Str
     let torrent = rt_db::get(db, &hash).map_err(|e| e.to_string())?;
     let files = rt_db::list_torrent_files(db, &hash).map_err(|e| e.to_string())?;
     let paths: HashMap<_, _> = files
-        .into_iter()
+        .iter()
         .map(|file| {
             (
-                key(&Path::new(&torrent.save_path).join(file.path)),
+                key(&Path::new(&torrent.save_path).join(&file.path)),
                 file.length.max(0) as u64,
             )
         })
@@ -110,7 +119,32 @@ pub(crate) fn impact(db: &Connection, hash: String) -> Result<RemovalImpact, Str
         .iter()
         .map(|p| paths[p])
         .fold(0u64, u64::saturating_add);
+    let roots = rt_db::list_storage_roots(db)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|root| PathBuf::from(root.path))
+        .collect();
+    let mut probes = Vec::new();
+    let mut unmeasured_files = 0;
+    for file in files {
+        let path = Path::new(&torrent.save_path).join(&file.path);
+        if shared.contains(&key(&path)) {
+            continue;
+        }
+        if probes.len() >= 4096
+            || rt_path::SafeRelPath::from_slash_separated(&file.path, cfg!(windows)).is_err()
+        {
+            unmeasured_files += 1;
+        } else {
+            probes.push(path);
+        }
+    }
     Ok(RemovalImpact {
+        probes,
+        roots,
+        unmeasured_files,
+        estimated_reclaim_bytes: None,
+        linked_files: 0,
         logical_bytes,
         shared_bytes,
         shared_files: shared.len(),
@@ -120,9 +154,81 @@ pub(crate) fn impact(db: &Connection, hash: String) -> Result<RemovalImpact, Str
     })
 }
 
+impl RemovalImpact {
+    /// Always run outside the DB executor and the engine actor.
+    pub(crate) fn measure(mut self) -> Self {
+        let paths = std::mem::take(&mut self.probes);
+        let roots = std::mem::take(&mut self.roots);
+        let Ok(authority) =
+            crate::storage_authority::ServerStorageRoots::from_configured_paths(roots)
+        else {
+            self.unmeasured_files += paths.len();
+            return self;
+        };
+        #[cfg(unix)]
+        let mut bytes = 0u64;
+        for path in paths {
+            if authority.authorize_path(&path).is_err() {
+                self.unmeasured_files += 1;
+                continue;
+            }
+            match std::fs::symlink_metadata(&path) {
+                #[cfg(unix)]
+                Ok(meta) if meta.is_file() => {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.nlink() > 1 {
+                        self.linked_files += 1;
+                    } else {
+                        bytes = bytes.saturating_add(meta.blocks().saturating_mul(512));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                _ => self.unmeasured_files += 1,
+            }
+        }
+        #[cfg(unix)]
+        {
+            self.estimated_reclaim_bytes = Some(bytes);
+        }
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(unix)]
+    fn exclude_hardlinks_and_missing_paths_from_reclaim_estimate() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        std::fs::write(&a, [1u8; 4096]).unwrap();
+        std::fs::write(&b, [1u8; 4096]).unwrap();
+        std::fs::hard_link(&b, root.path().join("other")).unwrap();
+        let result = RemovalImpact {
+            probes: vec![a.clone(), b, root.path().join("missing")],
+            roots: vec![root.path().to_owned()],
+            estimated_reclaim_bytes: None,
+            linked_files: 0,
+            unmeasured_files: 0,
+            logical_bytes: 0,
+            shared_bytes: 0,
+            shared_files: 0,
+            other_torrents: BTreeSet::new(),
+            owners_truncated: false,
+            exclusive_paths_bytes: 0,
+        }
+        .measure();
+        assert_eq!(
+            result.estimated_reclaim_bytes,
+            Some(a.metadata().unwrap().blocks() * 512)
+        );
+        assert_eq!(result.linked_files, 1);
+        assert_eq!(result.unmeasured_files, 0);
+    }
+
     #[test]
     fn ownership_includes_nested_skipped_files_and_rechecks_late_claims() {
         let db = Connection::open_in_memory().unwrap();

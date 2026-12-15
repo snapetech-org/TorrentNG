@@ -9,6 +9,7 @@ import type { MediaInferenceMode } from './AppearancePanel'
 import { maskAnnounceUrl } from '../lib/maskUrl'
 
 interface Props {
+  onAdd?: () => void
   torrents: TorrentSummary[]
   total: number
   selected: Set<string>
@@ -369,6 +370,7 @@ function loadWidths(): Partial<Record<ColKey, number>> {
 }
 
 export function TorrentTable({
+  onAdd,
   torrents, total, selected, params, onSelect, onSelectAll, onSelectAllMatching, isSelectingAllMatching,
   onDetail, onContextMenu, onSort, onLoadMore, onJumpTo, pageOffset, hasMore, isFetchingMore, detailHash, mediaInference,
 }: Props) {
@@ -714,8 +716,9 @@ export function TorrentTable({
               background: 'var(--surface)', padding: '18px 22px', display: 'grid', gap: 6,
               maxWidth: 360,
             }}>
-              <span style={{ color: 'var(--text)', fontWeight: 700 }}><LocalizedText source="No torrents match this view" /></span>
-              <span>{hasFilters ? <LocalizedText source="Clear filters or change the search text." /> : <LocalizedText source="Add a torrent to populate the table." />}</span>
+              <span style={{ color: 'var(--text)', fontWeight: 700 }}>{hasFilters ? <LocalizedText source="No torrents match this view" /> : <LocalizedText source="Start your first download" />}</span>
+              <span>{hasFilters ? <LocalizedText source="Clear filters or change the search text." /> : <LocalizedText source="Choose a file or paste a link. Finished downloads can keep sharing until you pause them." />}</span>
+              {!hasFilters && onAdd && <button type="button" onClick={onAdd}><LocalizedText source="Open a torrent or paste a magnet" /></button>}
             </div>
           </div>
         )}
