@@ -853,7 +853,8 @@ impl DhtTask {
                 }
             };
             let resolution =
-                tokio::time::timeout(resolve_timeout, tokio::net::lookup_host(&node)).await;
+                tokio::time::timeout(resolve_timeout, crate::outbound_resolver::bootstrap(&node))
+                    .await;
             drop(dns_permit);
             let addrs = match resolution {
                 Ok(Ok(addrs)) => addrs,
@@ -2022,7 +2023,7 @@ impl DhtV6Task {
             };
             let resolution = timeout(
                 remaining.min(DHT_BOOTSTRAP_NODE_TIMEOUT),
-                tokio::net::lookup_host(&node),
+                crate::outbound_resolver::bootstrap(&node),
             )
             .await;
             drop(dns_permit);

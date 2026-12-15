@@ -216,7 +216,7 @@ async fn public_observation(
             };
             if let Ok(Ok(addresses)) = timeout(
                 Duration::from_secs(1),
-                tokio::net::lookup_host(host.as_str()),
+                crate::outbound_resolver::bootstrap(host.as_str()),
             )
             .await
             {

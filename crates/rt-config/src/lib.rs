@@ -91,6 +91,10 @@ pub struct DaemonConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkConfig {
+    /// Opt-in native VPN adapter. Refuse startup without its matching firewall.
+    pub vpn_interface: Option<String>,
+    /// Literal-IP HTTPS resolver that supports DNS JSON.
+    pub vpn_dns_https: Option<String>,
     /// TCP port to listen for incoming peer connections.
     pub listen_port: u16,
     /// Maximum total peer connections across all torrents.
@@ -558,6 +562,8 @@ impl Default for DaemonConfig {
 impl Default for NetworkConfig {
     fn default() -> Self {
         NetworkConfig {
+            vpn_interface: None,
+            vpn_dns_https: None,
             listen_port: 6881,
             max_peers: 200,
             max_incoming_handshakes: 256,

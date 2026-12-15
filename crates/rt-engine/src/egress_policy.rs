@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use crate::outbound_resolver::try_acquire_dns_lookup;
 use rt_config::TrackerConfig;
-use tokio::net::lookup_host;
 use tokio::time::timeout;
 use url::Url;
 
@@ -287,16 +286,19 @@ impl OutboundEgressPolicy {
             RESOLUTION_FAILED_TOTAL.fetch_add(1, Ordering::Relaxed);
             EgressPolicyError::Resolution("DNS lookup budget exhausted".to_owned())
         })?;
-        let resolved = timeout(resolve_timeout, lookup_host((host.as_str(), port)))
-            .await
-            .map_err(|_| {
-                RESOLUTION_FAILED_TOTAL.fetch_add(1, Ordering::Relaxed);
-                EgressPolicyError::Resolution("DNS resolution timed out".to_owned())
-            })?
-            .map_err(|error| {
-                RESOLUTION_FAILED_TOTAL.fetch_add(1, Ordering::Relaxed);
-                EgressPolicyError::Resolution(error.to_string())
-            })?;
+        let resolved = timeout(
+            resolve_timeout,
+            crate::outbound_resolver::resolve(&host, port),
+        )
+        .await
+        .map_err(|_| {
+            RESOLUTION_FAILED_TOTAL.fetch_add(1, Ordering::Relaxed);
+            EgressPolicyError::Resolution("DNS resolution timed out".to_owned())
+        })?
+        .map_err(|error| {
+            RESOLUTION_FAILED_TOTAL.fetch_add(1, Ordering::Relaxed);
+            EgressPolicyError::Resolution(error.to_string())
+        })?;
         drop(_dns_permit);
         let addresses = match bounded_resolved_addresses(resolved) {
             Ok(addresses) => addresses,

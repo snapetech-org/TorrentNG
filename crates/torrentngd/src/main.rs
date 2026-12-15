@@ -39,6 +39,8 @@ mod export;
 mod migrate;
 mod remote;
 mod requirements;
+#[cfg(windows)]
+mod wfp;
 
 // `tikv-jemalloc-sys` reads this compile-time config before main(). It only
 // applies when Jemalloc is selected as the global allocator.
@@ -301,6 +303,18 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
                     anyhow::Error::msg(rt_engine::task_join_error_summary("export command", &error))
                 })?;
         }
+        #[cfg(windows)]
+        Some("vpn") => {
+            return match &argv[2..] {
+                [cmd, alias] if matches!(cmd.as_str(), "install" | "verify") => {
+                    wfp::apply(cmd, alias)
+                }
+                [cmd] if cmd == "remove" => wfp::apply(cmd, ""),
+                _ => anyhow::bail!(
+                    "usage: torrentngd vpn install|verify ADAPTER or torrentngd vpn remove"
+                ),
+            };
+        }
         Some("automation") => {
             return automation::inspect(&load_config()?.daemon.session_dir, &argv[2..])
         }
@@ -314,6 +328,50 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     }
 
     let mut config = load_base_config()?;
+    if let Some(dns) = config.network.vpn_dns_https.as_deref() {
+        rt_engine::configure_guarded_dns(dns)?;
+    }
+    if let Some(adapter) = config.network.vpn_interface.as_deref() {
+        anyhow::ensure!(
+            !adapter.is_empty() && config.network.vpn_dns_https.is_some(),
+            "VPN enforcement requires an adapter and vpn_dns_https"
+        );
+        anyhow::ensure!(
+            config
+                .daemon
+                .api_bind
+                .parse::<SocketAddr>()?
+                .ip()
+                .is_loopback(),
+            "native VPN mode requires a loopback API"
+        );
+        #[cfg(windows)]
+        wfp::apply("verify", adapter)?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::io::Read;
+            anyhow::ensure!(
+                std::env::var("TNG_PF_SUPERVISED").as_deref() == Ok(adapter.as_str()),
+                "start with the macOS PF supervisor"
+            );
+            let mut preflight = [0u8; 4];
+            std::io::stdin().read_exact(&mut preflight)?;
+            anyhow::ensure!(preflight == *b"PF1\n", "PF preflight missing");
+            // The supervisor owns the only write end. Do not orphan an
+            // unsupervised process if it is killed or loses its PF monitor.
+            std::thread::Builder::new()
+                .name("pf-supervisor".into())
+                .spawn(|| {
+                    let mut eof = [0u8; 1];
+                    let _ = std::io::stdin().read_exact(&mut eof);
+                    std::process::exit(78);
+                })?;
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        anyhow::bail!(
+            "native VPN interface policy is unavailable here. Use a guarded service on Linux"
+        );
+    }
     // Serialize startup with offline cutover, including Desktop's regenerated config.
     let _owners = ownership::acquire(&mut config)?;
     let config = Arc::new(config);
@@ -436,6 +494,22 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
 
     let shutdown_notify = Arc::new(Notify::new());
     let resource_failure = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(windows)]
+    if let Some(adapter) = config.network.vpn_interface.clone() {
+        let stop = shutdown_notify.clone();
+        let failed = resource_failure.clone();
+        std::thread::Builder::new()
+            .name("wfp-monitor".into())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if wfp::apply("verify", &adapter).is_err() {
+                    tracing::error!("VPN interface or WFP policy is unavailable. Shutting down");
+                    failed.store(true, Ordering::Release);
+                    stop.notify_one();
+                    break;
+                }
+            })?;
+    }
     if let Some(resources) = resources {
         if let Err(error) =
             resources.monitor(Arc::clone(&shutdown_notify), Arc::clone(&resource_failure))

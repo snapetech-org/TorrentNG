@@ -7,6 +7,7 @@ pub mod engine;
 mod metadata_task;
 pub(crate) mod network_budget;
 mod outbound_resolver;
+pub use outbound_resolver::configure_guarded_dns;
 mod ownership;
 mod seed_clock;
 pub use ownership::RemovalImpact;
