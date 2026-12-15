@@ -67,6 +67,26 @@ class Operations(unittest.TestCase):
         self.assertEqual(set(calls), {ops.V1 + '/torrents/' + key})
         self.assertRaises(ValueError, ops.commitments, server, config, '../bad', 'remove', 5000)
 
+    def test_replay_preserves_unknowns_and_reports_competing_targets_without_writes(self):
+        rows = [{'torrent': 'private', 'kind': 'labels_updated', 'timestamp': int(ops.time.time()),
+                 'payload': {'category': 'New', 'total_length': 1024}} for _ in range(2)]
+        rows.append(dict(rows[0], payload={}))
+        queries = []
+        def api(path):
+            queries.append(path)
+            return rows
+        rule = {'name': 'first', 'action': 'set_category', 'category': 'New', 'target_category': 'archive'}
+        move = {'name': 'move', 'action': 'set_location', 'target_path': '/private'}
+        report = ops.replay(api, 'labels_updated', 7, [rule, dict(rule, name='second', target_category='hold'), move])
+        plan = report['simulation']
+        self.assertEqual((plan['conflicting_actions'], plan['repeated_intents']), (2, 4))
+        self.assertEqual(plan['rules']['first'], {'matched': 2, 'unknown': 1, 'skipped': 0})
+        self.assertEqual((plan['known_move_bytes'], plan['moves_without_size']), (2048, 1))
+        self.assertNotIn('private', str(report))
+        self.assertEqual(len(queries), 1)
+        self.assertEqual(report['writes'], 0)
+        self.assertRaises(ValueError, ops.simulate, rows, [dict(rule, action='script')])
+
     def test_endpoint(self):
         ops.valid_endpoint('http://127.0.0.1:8080')
         ops.valid_endpoint('https://nas.invalid')

@@ -24,8 +24,39 @@ from another application. Run [the practice transfer](PRACTICE.md) separately.
 
 **Replay** counts retained events matching one kind over the requested
 period. It displays the oldest event and whether it hit the 1,000-event
-query cap. Counts can be incomplete. This is an event filter, not a
-simulation of historical workflow side effects.
+query cap. Counts can be incomplete. To check proposed category and
+location changes against one kind of event, add a TOML file.
+
+```toml
+[[rule]]
+name = "Archive"
+category = "New"
+action = "set_category"
+target_category = "Archive"
+
+[[rule]]
+name = "Sort into shows"
+category = "New"
+action = "set_category"
+target_category = "Shows"
+```
+
+```sh
+tng_ops replay labels_updated --days 7 --rules /private/proposals.toml
+```
+
+Both sample rules compete for the same category. The report names
+conflicting rules and counts repeated requests for the same change.
+Use `set_location` and `target_path` to model a move. Known move bytes
+sum one size per destination per event. Conflicting destinations count
+separately. Unknown sizes have a separate count.
+
+Only exact category and tracker filters on event payloads are supported.
+A missing historical field stays unknown. Current labels never fill a
+gap. A label update can include a tag-only change. These counts describe
+proposals for the specified event stream. They do not predict whether
+a workflow would trigger or succeed. No action is executed and the
+report omits torrent identities, destinations and tracker addresses.
 
 **Seeds** prints local hashes. Keep its output private. The ranking favors
 unfinished local ratio targets, fewer connected seeds and more connected

@@ -104,13 +104,71 @@ def doctor(api):
     return report
 
 
-def replay(api, kind, days):
+def simulate(events, rules):
+    """Evaluate only retained evidence. Never combine current state with a past event."""
+    if not isinstance(rules, list) or not 1 <= len(rules) <= 64:
+        raise ValueError('Provide 1 to 64 proposed rules')
+    targets = {'set_location': 'target_path', 'set_category': 'target_category'}
+    names = set()
+    for rule in rules:
+        target = targets.get(rule.get('action'))
+        if (not target or set(rule) - {'name', 'action', 'category', 'tracker', target}
+                or not rule.get('name') or not rule.get(target) or rule['name'] in names
+                or any(not isinstance(v, str) or not v.strip() for v in rule.values())):
+            raise ValueError('Check the name, filter and target for each proposed rule')
+        names.add(rule['name'])
+    totals = {name: {'matched': 0, 'unknown': 0, 'skipped': 0} for name in sorted(names)}
+    seen = set()
+    repeated = conflicts = missing_size = move_bytes = 0
+    pairs = Counter()
+    for event in events:
+        payload = event.get('payload')
+        payload = payload if isinstance(payload, dict) else {}
+        effects = {}
+        for rule in rules:
+            name, action = rule['name'], rule['action']
+            filters = [k for k in ('category', 'tracker') if k in rule]
+            if any(k in payload and payload[k] != rule[k] for k in filters):
+                totals[name]['skipped'] += 1
+                continue
+            if not event.get('torrent') or any(k not in payload for k in filters):
+                totals[name]['unknown'] += 1
+                continue
+            totals[name]['matched'] += 1
+            target = rule[targets[action]]
+            effects.setdefault(action, {}).setdefault(target, []).append(name)
+        for action, options in effects.items():
+            if len(options) > 1:
+                conflicts += 1
+                pairs[tuple(sorted(n for group in options.values() for n in group))] += 1
+            for target, group in options.items():
+                identity = (event['torrent'], action, target)
+                repeated += len(group) - int(identity not in seen)
+                seen.add(identity)
+                if action == 'set_location':
+                    size = payload.get('total_length')
+                    if type(size) is int and size >= 0:
+                        move_bytes += size
+                    else:
+                        missing_size += 1
+    return {'rules': totals, 'repeated_intents': repeated, 'conflicting_actions': conflicts,
+            'conflicts': [{'rules': group, 'events': n} for group, n in pairs.most_common(32)],
+            'known_move_bytes': move_bytes, 'moves_without_size': missing_size}
+
+
+def replay(api, kind, days, rules=None):
+    if days <= 0:
+        raise ValueError('Choose a positive history window')
     events = api(V1 + '/session-events?limit=1000&' + parse.urlencode({'kind': kind}))
     cutoff = int(time.time()) - 86400 * days
     matches = [e for e in events if e['timestamp'] >= cutoff and e['kind'] == kind]
-    return {'matching_events': len(matches), 'distinct_torrents': len({e['torrent'] for e in matches if e.get('torrent')}),
+    result = {'matching_events': len(matches), 'distinct_torrents': len({e['torrent'] for e in matches if e.get('torrent')}),
             'oldest_returned': min((e['timestamp'] for e in events), default=None),
             'at_query_cap': len(events) == 1000, 'history_coverage': 'retained events only', 'writes': 0}
+
+    if rules is not None:
+        result['simulation'] = simulate(matches, rules)
+    return result
 
 
 def commitments(api, config, key, action, now):
@@ -396,6 +454,7 @@ def main():
     r = commands.add_parser('replay')
     r.add_argument('kind')
     r.add_argument('--days', type=int, default=7)
+    r.add_argument('--rules', type=Path, help='TOML proposals for this event kind')
     s = commands.add_parser('seeds')
     s.add_argument('--ratio', type=float, default=1)
     s.add_argument('--limit', type=int, default=20)
@@ -424,7 +483,8 @@ def main():
     elif args.cmd == 'seeds':
         result = priorities(api, args.ratio, args.limit)
     elif args.cmd == 'replay':
-        result = replay(api, args.kind, args.days)
+        rules = tomllib.loads(args.rules.read_text())['rule'] if args.rules else None
+        result = replay(api, args.kind, args.days, rules)
     else:
         state = Ledger(args.ledger, api.url + '/' + args.cmd, args.apply)
         try:
