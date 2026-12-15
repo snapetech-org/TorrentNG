@@ -40,6 +40,11 @@ fn visit_owners(
     if paths.is_empty() {
         return Ok(());
     }
+    // A second spelling of an existing parent (a mount alias or a symlink)
+    // names the same directory entry. Compare parent identities and names,
+    // never payload inodes alone, so independent hardlinks stay independent.
+    #[cfg(unix)]
+    let mut aliases = DirectoryEntries::new(paths)?;
     let mut stmt = db.prepare("SELECT t.info_hash,t.save_path,f.path FROM torrent_files f JOIN torrents t ON t.info_hash=f.info_hash")
         .map_err(|e| e.to_string())?;
     let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
@@ -53,9 +58,68 @@ fn visit_owners(
         let path = key(&Path::new(&root).join(rel));
         if let Some(found) = path.ancestors().find(|p| paths.contains(*p)) {
             visit(found, &hash)?;
+            continue;
+        }
+        #[cfg(unix)]
+        if let Some(found) = aliases.find(&path)? {
+            visit(found, &hash)?;
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct DirectoryEntries<'a> {
+    entries: HashMap<&'a std::ffi::OsStr, HashMap<(u64, u64), &'a Path>>,
+    parents: HashMap<PathBuf, Option<(u64, u64)>>,
+}
+
+#[cfg(unix)]
+impl<'a> DirectoryEntries<'a> {
+    fn parent(&mut self, path: &Path) -> Result<Option<(u64, u64)>, String> {
+        use std::os::unix::fs::MetadataExt;
+        let Some(dir) = path.parent() else {
+            return Ok(None);
+        };
+        if let Some(hit) = self.parents.get(dir) {
+            return Ok(*hit);
+        }
+        let id = match std::fs::metadata(dir) {
+            Ok(meta) => Some((meta.dev(), meta.ino())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("Cannot verify shared file ownership: {e}")),
+        };
+        if self.parents.len() < 8192 {
+            self.parents.insert(dir.to_owned(), id);
+        }
+        Ok(id)
+    }
+    fn new(paths: &'a HashSet<PathBuf>) -> Result<Self, String> {
+        let mut index = Self::default();
+        for path in paths {
+            if let (Some(name), Some(id)) = (path.file_name(), index.parent(path)?) {
+                index.entries.entry(name).or_default().insert(id, path);
+            }
+        }
+        Ok(index)
+    }
+    fn find(&mut self, path: &Path) -> Result<Option<&'a Path>, String> {
+        for candidate in path.ancestors() {
+            let Some(name) = candidate.file_name() else {
+                continue;
+            };
+            if !self.entries.contains_key(name) {
+                continue;
+            }
+            if let Some(id) = self.parent(candidate)? {
+                if let Some(original) = self.entries[name].get(&id) {
+                    return Ok(Some(*original));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 pub(crate) fn protect(
@@ -84,28 +148,62 @@ pub struct RemovalImpact {
     pub logical_bytes: u64,
     pub shared_bytes: u64,
     pub shared_files: usize,
+    pub shared_with_selection: usize,
     pub other_torrents: BTreeSet<String>,
     pub owners_truncated: bool,
     pub exclusive_paths_bytes: u64,
 }
 
-pub(crate) fn impact(db: &Connection, hash: String) -> Result<RemovalImpact, String> {
-    let torrent = rt_db::get(db, &hash).map_err(|e| e.to_string())?;
-    let files = rt_db::list_torrent_files(db, &hash).map_err(|e| e.to_string())?;
-    let paths: HashMap<_, _> = files
-        .iter()
-        .map(|file| {
-            (
-                key(&Path::new(&torrent.save_path).join(&file.path)),
-                file.length.max(0) as u64,
-            )
-        })
-        .collect();
+pub(crate) fn impact(db: &Connection, hashes: Vec<String>) -> Result<RemovalImpact, String> {
+    let mut paths = HashMap::new();
+    let mut original = HashMap::new();
+    let mut internal = HashSet::new();
+    let mut unsafe_paths = HashSet::new();
+    let selected = hashes.into_iter().collect::<HashSet<_>>();
+    for hash in &selected {
+        let torrent = rt_db::get(db, hash).map_err(|e| e.to_string())?;
+        let files = rt_db::list_torrent_files(db, hash).map_err(|e| e.to_string())?;
+        for file in files {
+            let path = Path::new(&torrent.save_path).join(&file.path);
+            let k = key(&path);
+            if rt_path::SafeRelPath::from_slash_separated(&file.path, cfg!(windows)).is_err() {
+                unsafe_paths.insert(k.clone());
+            }
+            if paths.len() >= 250_000 {
+                return Err("Too many files to preview. Select fewer torrents.".into());
+            }
+            if original.insert(k.clone(), path).is_some() {
+                // Each delete is an independent job. Other selected owners
+                // still block the job until they have been removed.
+                internal.insert(k.clone());
+            }
+            paths.insert(k, file.length.max(0) as u64);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut identities = HashMap::new();
+        for (k, path) in &original {
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                if let Ok(m) = std::fs::metadata(parent) {
+                    if let Some(previous) = identities.insert((m.dev(), m.ino(), name), k) {
+                        internal.insert(previous.clone());
+                        internal.insert(k.clone());
+                    }
+                }
+            }
+        }
+    }
+    let shared_with_selection = internal.len();
     let keys = paths.keys().cloned().collect();
-    let mut shared = HashSet::new();
+    let mut shared = internal;
     let mut owners = BTreeSet::new();
     let mut truncated = false;
-    visit_owners(db, &keys, &[hash], |path, owner| {
+    visit_owners(db, &keys, &[], |path, owner| {
+        if selected.contains(owner) {
+            return Ok(());
+        }
         shared.insert(path.to_path_buf());
         if owners.len() < 100 {
             owners.insert(owner.to_owned());
@@ -126,14 +224,11 @@ pub(crate) fn impact(db: &Connection, hash: String) -> Result<RemovalImpact, Str
         .collect();
     let mut probes = Vec::new();
     let mut unmeasured_files = 0;
-    for file in files {
-        let path = Path::new(&torrent.save_path).join(&file.path);
-        if shared.contains(&key(&path)) {
+    for (k, path) in original {
+        if shared.contains(&k) {
             continue;
         }
-        if probes.len() >= 4096
-            || rt_path::SafeRelPath::from_slash_separated(&file.path, cfg!(windows)).is_err()
-        {
+        if probes.len() >= 4096 || unsafe_paths.contains(&k) {
             unmeasured_files += 1;
         } else {
             probes.push(path);
@@ -148,6 +243,7 @@ pub(crate) fn impact(db: &Connection, hash: String) -> Result<RemovalImpact, Str
         logical_bytes,
         shared_bytes,
         shared_files: shared.len(),
+        shared_with_selection,
         other_torrents: owners,
         owners_truncated: truncated,
         exclusive_paths_bytes: logical_bytes.saturating_sub(shared_bytes),
@@ -216,6 +312,7 @@ mod tests {
             logical_bytes: 0,
             shared_bytes: 0,
             shared_files: 0,
+            shared_with_selection: 0,
             other_torrents: BTreeSet::new(),
             owners_truncated: false,
             exclusive_paths_bytes: 0,
@@ -227,6 +324,26 @@ mod tests {
         );
         assert_eq!(result.linked_files, 1);
         assert_eq!(result.unmeasured_files, 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn parent_alias_is_shared_but_an_independent_hardlink_is_not() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("real");
+        std::fs::create_dir(&folder).unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&folder, &alias).unwrap();
+        let payload = folder.join("file");
+        std::fs::write(&payload, b"abc").unwrap();
+        std::fs::hard_link(&payload, folder.join("link")).unwrap();
+        let paths = HashSet::from([payload.clone()]);
+        let mut index = DirectoryEntries::new(&paths).unwrap();
+        assert_eq!(
+            index.find(&alias.join("file")).unwrap(),
+            Some(payload.as_path())
+        );
+        assert!(index.find(&alias.join("link")).unwrap().is_none());
     }
 
     #[test]
@@ -243,7 +360,17 @@ mod tests {
             .unwrap();
         assert!(protect(&db, &paths, &owners).unwrap_err().contains("two"));
         assert!(protect(&db, &HashSet::from([key(Path::new("/media/sub"))]), &owners).is_err());
-        let report = impact(&db, "one".into()).unwrap();
+        let bulk = impact(&db, vec!["one".into(), "two".into()]).unwrap();
+        assert_eq!(
+            (
+                bulk.shared_with_selection,
+                bulk.shared_files,
+                bulk.logical_bytes
+            ),
+            (1, 1, 3)
+        );
+        assert!(bulk.other_torrents.is_empty());
+        let report = impact(&db, vec!["one".into()]).unwrap();
         assert_eq!(
             (
                 report.shared_files,

@@ -1,16 +1,53 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { RemovalImpact } from '../api/client'
 import { LocalizedText } from '../lib/LocalizedText'
 import { formatRegionalNumber, getRegionalLocale } from '../lib/localeFormat'
 
-export function useRemovalImpact(hash?: string) {
+export function useRemovalImpact(selection?: string | string[]) {
+  const hashes = typeof selection === 'string' ? [selection] : (selection ?? [])
   return useQuery({
-    queryKey: ['removal-impact', hash],
-    queryFn: () => api.torrents.removalImpact(hash!),
-    enabled: Boolean(hash), retry: false, gcTime: 0,
+    queryKey: ['removal-impact', hashes],
+    queryFn: async () => {
+      const result = hashes.length === 1 ? await api.torrents.removalImpact(hashes[0])
+        : await api.torrents.bulkRemovalImpact(hashes)
+      if (!Number.isSafeInteger(result?.shared_files) || result.shared_files < 0 || !Array.isArray(result.other_torrents)) {
+        throw new Error('Missing ownership data')
+      }
+      return result
+    },
+    enabled: hashes.length > 0 && hashes.length <= 1024, retry: false, gcTime: 0,
   })
+}
+
+export function RemovalWarning({failed, retry, large}: {failed: boolean; retry: () => void; large?: boolean}) {
+  if (large) return <div role="alert"><LocalizedText source="Review up to 1,024 torrents at once to delete files. You can still keep the files." /></div>
+  if (!failed) return null
+  return <div role="alert"><LocalizedText source="Could not check shared files. You can still remove torrents and keep the files." />{' '}
+    <button type="button" onClick={retry}><LocalizedText source="Retry" /></button></div>
+}
+
+// Keep the original callback and target together for the entire grace
+// period. Closing the dialog, changing selection or losing consent cancels it.
+export function RemovalActions({keep, disabled, children}: {
+  keep: () => void; disabled: boolean; children: React.ReactNode
+}) {
+  const [queued, setQueued] = useState<{run: () => void} | null>(null)
+  useEffect(() => {
+    if (!queued || disabled) return
+    const timer = window.setTimeout(() => { setQueued(null); queued.run() }, 8000)
+    return () => window.clearTimeout(timer)
+  }, [queued, disabled])
+  if (queued) return <div role="status">
+    <LocalizedText source="Removing from the list in 8 seconds. Files will stay on disk." />{' '}
+    <button type="button" className="tng-delete-cancel-action" onClick={() => setQueued(null)}><LocalizedText source="Undo" /></button>{' '}
+    <button type="button" disabled={disabled} className="tng-delete-action" onClick={() => { setQueued(null); queued.run() }}><LocalizedText source="Remove now" /></button>
+  </div>
+  return <>
+    <button type="button" className="tng-delete-action tng-delete-action-keep-files" onClick={() => setQueued({run: keep})} disabled={disabled}><LocalizedText source="Remove torrent (keep files)" /></button>
+    {children}
+  </>
 }
 
 export function SharedFiles({ impact }: {impact?: RemovalImpact}) {
@@ -24,10 +61,11 @@ export function SharedFiles({ impact }: {impact?: RemovalImpact}) {
   return <div role="status" style={{ color: 'var(--warning)', fontSize: 12, padding: 8, overflowWrap: 'anywhere' }}>
     <LocalizedText source="{files} shared files · {bytes} bytes protected. Keep the files to preserve the other torrents."
       parameters={{ files: formatRegionalNumber(impact.shared_files), bytes: formatRegionalNumber(impact.shared_bytes) }} />
-    <details><summary><LocalizedText source="Other torrents using these files" /></summary>
+    {Boolean(impact.shared_with_selection) && <div><LocalizedText source="Some items in this selection use the same path. Remove extra entries with files kept first." /></div>}
+    {impact.other_torrents.length > 0 && <details><summary><LocalizedText source="Other torrents using these files" /></summary>
       {impact.other_torrents.map(hash => <div key={hash}><code>{hash}</code></div>)}
       {impact.owners_truncated && <LocalizedText source="More torrents use these files." />}
-    </details>
+    </details>}
   </div>
 }
 

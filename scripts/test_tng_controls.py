@@ -62,6 +62,23 @@ class NativeControls(unittest.TestCase):
         with self.admin.run(self.binary):
             self.assertEqual(totals(), {'cover': 11000, 'new': 0})
 
+    def test_bulk_ownership_review(self):
+        api = self.admin.call
+        route = '/api/v1/torrents/removal-impact'
+        with self.admin.run(self.binary):
+            hashes = [self.admin.add(encode({'info': {'length': 16384, 'name': name,
+                      'piece length': 16384, 'pieces': bytes([i]) * 20, 'private': 1}}))
+                      for i, name in enumerate(['same.bin', 'same.bin', 'other.bin'])]
+            view = api(route, 'POST', {'hashes': [hashes[0], hashes[2], hashes[2]]})
+            self.assertEqual(view['other_torrents'], [hashes[1]])
+            self.assertEqual((view['shared_files'], view['logical_bytes']), (1, 32768))
+            view = api(route, 'POST', {'hashes': hashes})
+            self.assertEqual(view['shared_with_selection'], 1)
+            self.assertFalse(view['other_torrents'])
+            self.rejected(400, self.admin, route, 'POST', {'hashes': []})
+            self.rejected(400, self.admin, route, 'POST', {'hashes': [hashes[0]] * 1025})
+            self.rejected(400, self.admin, route, 'POST', {'hashes': hashes + ['c' * 40]})
+
     def test_sequential_and_share_limits_survive_restart(self):
         raw = encode({'info': {'length': 16384, 'name': 'order.bin', 'piece length': 16384,
                                'pieces': bytes(20), 'private': 1}})

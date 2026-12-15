@@ -12,7 +12,7 @@ import { SavedViewsBar } from './components/SavedViewsBar'
 import { TorrentDetail } from './components/TorrentDetail'
 import { TorrentSelectionPanel } from './components/TorrentSelectionPanel'
 import { isDetailPosition, type DetailPosition } from './components/DetailDockControls'
-import { SharedFiles, useRemovalImpact } from './components/TransferInsights'
+import { SharedFiles, useRemovalImpact, RemovalActions, RemovalWarning } from './components/TransferInsights'
 import { AddTorrentDialog } from './components/AddTorrentDialog'
 import { CategoriesPanel } from './components/CategoriesPanel'
 import { TorrentSidebar } from './components/TorrentSidebar'
@@ -1635,7 +1635,8 @@ function DeleteDialog({ pending, hiddenCount, busy, onCancel, onRemove, onRemove
   const dialogRef = useDialogFocus(onCancel)
   const [allowHidden, setAllowHidden] = useState(false)
   const needsReview = hiddenCount > 0 && !allowHidden
-  const { data: impact, isLoading } = useRemovalImpact(pending.hashes.length === 1 ? pending.hashes[0] : undefined)
+  const preview = useRemovalImpact(pending.hashes)
+  const impact = preview.data
 
   return (
     <div className="tng-modal-backdrop" role="presentation" onMouseDown={e => {
@@ -1671,14 +1672,16 @@ function DeleteDialog({ pending, hiddenCount, busy, onCancel, onRemove, onRemove
               <input type="checkbox" checked={allowHidden} onChange={event => setAllowHidden(event.target.checked)} />
               <LocalizedText source="Include {count} selected torrents outside the loaded list" parameters={{count: hiddenCount}} />
             </label>}
+            <RemovalWarning failed={preview.isError} retry={() => void preview.refetch()} large={pending.hashes.length > 1024} />
             <SharedFiles impact={impact} />
             <LocalizedText source="Removing only the torrent keeps downloaded files. Deleting files removes the saved payload from disk." /></div>
         </div>
         <div style={{ padding: 14, display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
           {busy && <div role="status" aria-live="polite" style={{ flex: '1 0 100%', color: 'var(--faint)', fontSize: 12 }}><LocalizedText source="Removing…" /></div>}
           <button type="button" className="tng-delete-cancel-action" onClick={onCancel} disabled={busy} data-dialog-initial-focus><LocalizedText source="Cancel" /></button>
-          <button type="button" className="tng-delete-action tng-delete-action-keep-files" onClick={onRemove} disabled={busy || needsReview}><LocalizedText source="Remove torrent (keep files)" /></button>
-          <button type="button" className="tng-delete-action tng-delete-action-delete-files" onClick={onRemoveFiles} disabled={busy || needsReview || isLoading || Boolean(impact?.shared_files)}><LocalizedText source="Delete torrent + files" /></button>
+          <RemovalActions key={JSON.stringify([pending.hashes, needsReview])} keep={onRemove} disabled={busy || needsReview}>
+            <button type="button" className="tng-delete-action tng-delete-action-delete-files" onClick={onRemoveFiles} disabled={busy || needsReview || !preview.isSuccess || preview.isFetching || impact?.shared_files !== 0}><LocalizedText source="Delete torrent + files" /></button>
+          </RemovalActions>
         </div>
       </div>
     </div>

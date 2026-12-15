@@ -1633,6 +1633,28 @@ pub struct DeleteTorrentQuery {
     pub delete_files: bool,
 }
 
+#[derive(Deserialize)]
+pub struct RemovalPreviewRequest {
+    hashes: Vec<String>,
+}
+
+pub async fn bulk_removal_impact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<RemovalPreviewRequest>,
+) -> impl IntoResponse {
+    if let Some(response) = require_mutation_auth(&state, &headers) {
+        return response;
+    }
+    let Some(engine) = &state.engine else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match engine.bulk_removal_impact(request.hashes).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(ApiError::bad_request(error))).into_response(),
+    }
+}
+
 pub async fn removal_impact(
     State(state): State<AppState>,
     Path(hash): Path<String>,

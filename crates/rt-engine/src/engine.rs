@@ -3615,12 +3615,12 @@ impl Engine {
                 }
             }
 
-            EngineCmd::GetRemovalImpact { info_hash, reply } => {
+            EngineCmd::GetRemovalImpact { hashes, reply } => {
                 let db = self.db_executor();
                 spawn_engine_query(reply, async move {
                     let report = db
                         .run("removal_impact", move |conn| {
-                            crate::ownership::impact(conn, info_hash)
+                            crate::ownership::impact(conn, hashes)
                         })
                         .await?;
                     tokio::task::spawn_blocking(move || report.measure())

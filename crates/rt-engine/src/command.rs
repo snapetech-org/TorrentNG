@@ -1511,9 +1511,9 @@ pub(crate) enum EngineCmd {
         info_hash: String,
         reply: oneshot::Sender<CmdResult<()>>,
     },
-    /// Read persisted metainfo for API detail/file/tracker views.
+    /// Preview unique paths and shared owners in one catalogue scan.
     GetRemovalImpact {
-        info_hash: String,
+        hashes: Vec<String>,
         reply: oneshot::Sender<CmdResult<crate::RemovalImpact>>,
     },
     GetTorrentMetadata {

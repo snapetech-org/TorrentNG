@@ -217,6 +217,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/torrents/:hash/trackers",
             get(list_torrent_trackers).patch(patch_torrent_trackers),
         )
+        .route("/api/v1/torrents/removal-impact",post(crate::handlers::bulk_removal_impact))
         .route("/api/v1/torrents/:hash/removal-impact",get(crate::handlers::removal_impact))
         .route("/api/v1/torrents/:hash/diagnostics", get(diagnose_torrent))
         .route("/api/v1/events", get(stream_events))

@@ -246,9 +246,22 @@ impl EngineHandle {
     }
 
     pub async fn removal_impact(&self, info_hash: String) -> CmdResult<crate::RemovalImpact> {
-        let info_hash = canonical_info_hash_checked(info_hash)?;
+        self.bulk_removal_impact(vec![info_hash]).await
+    }
+
+    pub async fn bulk_removal_impact(
+        &self,
+        hashes: Vec<String>,
+    ) -> CmdResult<crate::RemovalImpact> {
+        if hashes.is_empty() || hashes.len() > 1024 {
+            return Err("Review between 1 and 1024 torrents at a time.".into());
+        }
+        let hashes = hashes
+            .into_iter()
+            .map(canonical_info_hash_checked)
+            .collect::<Result<Vec<_>, _>>()?;
         let (reply, rx) = tokio::sync::oneshot::channel();
-        self.send_command(EngineCmd::GetRemovalImpact { info_hash, reply })
+        self.send_command(EngineCmd::GetRemovalImpact { hashes, reply })
             .await?;
         await_engine_reply(rx).await
     }

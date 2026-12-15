@@ -1,5 +1,5 @@
 import { selectionProgress } from '../lib/fileProgress'
-import { SharedFiles, TransferInsights, useRemovalImpact } from './TransferInsights'
+import { RemovalActions, RemovalWarning, SharedFiles, TransferInsights, useRemovalImpact } from './TransferInsights'
 import { SwarmSwitchPanel } from './SwarmSwitchPanel'
 import { LocalizedErrorText, LocalizedText } from '../lib/LocalizedText'
 import { interfaceTextProps, translateInterface } from '../lib/interfaceLocale'
@@ -259,21 +259,17 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
           padding: '10px 14px', background: 'color-mix(in srgb, var(--danger) 12%, var(--panel))', borderBottom: '1px solid var(--danger)',
           fontSize: 12,
         }}>
+          <RemovalWarning failed={impact.isError} retry={() => void impact.refetch()} />
           <SharedFiles impact={impact.data} />
           <div id="torrent-detail-delete-description" style={{ color: 'var(--danger)', marginBottom: 8 }}>
             <LocalizedText source="Delete “{name}”?" parameters={{ name: t.name }} undParameters={['name']} />
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
-            <button type="button" disabled={busy} onClick={() => remove(false)} style={{
-              background: 'color-mix(in srgb, var(--danger) 18%, var(--surface-2))', border: 'none', borderRadius: 4,
-              color: 'var(--danger)', padding: '3px 10px', fontSize: 11,
-              cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.55 : 1,
-            }}><LocalizedText source="Remove torrent (keep files)" /></button>
-            <button type="button" disabled={busy || impact.isLoading || Boolean(impact.data?.shared_files)} onClick={() => remove(true)} style={{
-              background: 'color-mix(in srgb, var(--danger) 28%, var(--surface-2))', border: 'none', borderRadius: 4,
-              color: 'var(--danger)', padding: '3px 10px', fontSize: 11,
-              cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.55 : 1,
-            }}><LocalizedText source="Delete torrent + files" /></button>
+            <RemovalActions key={t.hash} keep={() => void remove(false)} disabled={busy}>
+              <button type="button" className="tng-delete-action tng-delete-action-delete-files" disabled={busy || !impact.isSuccess || impact.isFetching || impact.data?.shared_files !== 0} onClick={() => remove(true)}>
+                <LocalizedText source="Delete torrent + files" />
+              </button>
+            </RemovalActions>
             <button type="button" disabled={busy} onClick={() => setConfirmDelete(false)} style={{
               background: 'none', border: '1px solid var(--border-strong)', borderRadius: 4,
               color: 'var(--faint)', padding: '3px 8px', fontSize: 11,

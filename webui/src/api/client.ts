@@ -363,6 +363,7 @@ export interface RemovalImpact {
   logical_bytes: number
   shared_bytes: number
   exclusive_paths_bytes: number
+  shared_with_selection?: number
   shared_files: number
   other_torrents: string[]
   owners_truncated: boolean
@@ -1077,6 +1078,7 @@ export const api = {
     reannounce: (hash: string) => post(`/torrents/${hash}/reannounce`),
     diagnose: (hash: string) => get<{reasons: string[]; next_actions: string[]}>(`/torrents/${hash}/diagnostics`),
     timeline: (hash: string) => get<{id: number; timestamp: number; kind: string; payload?: {from?: string; to?: string}}[]>('/session-events', {torrent: hash, limit: 10}),
+    bulkRemovalImpact: (hashes: string[]) => post<RemovalImpact>('/torrents/removal-impact', {hashes}),
     removalImpact: (hash: string) => get<RemovalImpact>(`/torrents/${hash}/removal-impact`),
     setRates: (hash: string, limits: {download_limit: number; upload_limit: number}) =>
       put(`/torrents/${hash}/limits`, limits),
