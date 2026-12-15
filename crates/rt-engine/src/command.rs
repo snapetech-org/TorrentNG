@@ -488,6 +488,14 @@ pub struct EngineStats {
     pub storage_peer_read_shared_hits: u64,
     pub storage_peer_read_nowait_hits: u64,
     pub storage_peer_read_nowait_fallbacks: u64,
+    /// Scatter blocks fully read with RWF_NOWAIT on storage workers.
+    pub storage_peer_read_worker_hits: u64,
+    /// Scatter worker attempts returning EAGAIN.
+    pub storage_peer_read_worker_misses: u64,
+    /// Worker scatter groups returning EAGAIN on every block.
+    pub storage_peer_read_worker_cold_groups: u64,
+    /// Worker scatter groups with both a full cache hit and EAGAIN.
+    pub storage_peer_read_worker_mixed_groups: u64,
     pub storage_peer_read_elevator_enabled: u64,
     pub storage_peer_read_elevator_queue_depth: u64,
     pub storage_peer_read_elevator_queued: u64,
@@ -1037,6 +1045,18 @@ impl EngineStats {
         self.storage_peer_read_nowait_fallbacks = self
             .storage_peer_read_nowait_fallbacks
             .saturating_add(storage.peer_read_nowait_fallbacks);
+        self.storage_peer_read_worker_hits = self
+            .storage_peer_read_worker_hits
+            .saturating_add(storage.peer_read_worker_hits);
+        self.storage_peer_read_worker_misses = self
+            .storage_peer_read_worker_misses
+            .saturating_add(storage.peer_read_worker_misses);
+        self.storage_peer_read_worker_cold_groups = self
+            .storage_peer_read_worker_cold_groups
+            .saturating_add(storage.peer_read_worker_cold_groups);
+        self.storage_peer_read_worker_mixed_groups = self
+            .storage_peer_read_worker_mixed_groups
+            .saturating_add(storage.peer_read_worker_mixed_groups);
         self.storage_peer_read_elevator_enabled = self
             .storage_peer_read_elevator_enabled
             .saturating_add(if storage.peer_read_elevator_enabled {
@@ -2046,6 +2066,10 @@ mod tests {
             peer_read_shared_hits: 13,
             peer_read_nowait_hits: 32,
             peer_read_nowait_fallbacks: 33,
+            peer_read_worker_hits: 70,
+            peer_read_worker_misses: 71,
+            peer_read_worker_cold_groups: 72,
+            peer_read_worker_mixed_groups: 73,
             peer_read_elevator_enabled: true,
             peer_read_elevator_queue_depth: 14,
             peer_read_elevator_queued: 15,
@@ -2182,6 +2206,10 @@ mod tests {
         assert_eq!(stats.storage_peer_read_shared_hits, 13);
         assert_eq!(stats.storage_peer_read_nowait_hits, 32);
         assert_eq!(stats.storage_peer_read_nowait_fallbacks, 33);
+        assert_eq!(stats.storage_peer_read_worker_hits, 70);
+        assert_eq!(stats.storage_peer_read_worker_misses, 71);
+        assert_eq!(stats.storage_peer_read_worker_cold_groups, 72);
+        assert_eq!(stats.storage_peer_read_worker_mixed_groups, 73);
         assert_eq!(stats.storage_peer_read_cache_evictions, 29);
         assert_eq!(stats.storage_peer_read_elevator_enabled, 1);
         assert_eq!(stats.storage_peer_read_elevator_queue_depth, 14);

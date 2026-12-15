@@ -54,6 +54,7 @@ pub(super) enum Prefetch {
     Off,
     Always,
     Adaptive,
+    OnMiss,
 }
 
 #[cfg(target_os = "linux")]
@@ -66,6 +67,7 @@ impl Prefetch {
         match setting {
             Some("1") => Self::Always,
             Some("adaptive") => Self::Adaptive,
+            Some("miss") => Self::OnMiss,
             _ => Self::Off,
         }
     }
@@ -104,6 +106,43 @@ fn probe_ranges(
         done += 1;
     }
     done
+}
+
+// This pass runs on a worker, after opening a fresh lease. Unlike an
+// abandoned inline probe, the lease and frame never change between the
+// probe and the blocking reads. Short blocks must be overwritten in full.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct WorkerProbe {
+    ready: u8,
+    missing: u8,
+    issued: u8,
+}
+
+#[cfg(target_os = "linux")]
+fn probe_worker(
+    bytes: &mut [u8],
+    offsets: &[u64],
+    block_len: usize,
+    mut read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
+    mut hint: impl FnMut(u64) -> bool,
+) -> WorkerProbe {
+    debug_assert_eq!(bytes.len(), offsets.len() * block_len);
+    debug_assert!(offsets.len() <= u8::BITS as usize);
+    let mut probe = WorkerProbe::default();
+    for (i, (block, &offset)) in bytes.chunks_exact_mut(block_len).zip(offsets).enumerate() {
+        match read(block, offset) {
+            Ok(n) if n == block_len => probe.ready |= 1 << i,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                probe.missing += 1;
+                probe.issued += u8::from(hint(offset));
+            }
+            // A short read, unsupported descriptor or unexpected error
+            // gives no evidence of a cache miss. Finish with exact reads.
+            _ => break,
+        }
+    }
+    probe
 }
 
 impl Read {
@@ -211,30 +250,74 @@ impl Read {
         // Mount, device, queue and frame permits are already held.
         #[cfg(target_os = "linux")]
         let hint = match self.prefetch {
-            Prefetch::Off => false,
+            Prefetch::Off | Prefetch::OnMiss => false,
             Prefetch::Always => true,
             Prefetch::Adaptive => file.scatter_history().take_hint(),
         };
         #[cfg(target_os = "linux")]
-        if hint {
-            let mut issued = 0u64;
-            for &offset in &self.offsets[..self.count] {
-                issued += u64::from(advise_page_cache(
-                    file.as_file(),
-                    offset,
-                    self.block_len,
-                    PageCacheAdvice::WillNeed,
-                ));
+        let ready = if self.prefetch == Prefetch::OnMiss {
+            let result = probe_worker(
+                frame.as_mut_slice(),
+                &self.offsets[..self.count],
+                self.block_len,
+                |block, offset| preadv2_nowait(file.as_file(), block, offset),
+                |offset| {
+                    advise_page_cache(
+                        file.as_file(),
+                        offset,
+                        self.block_len,
+                        PageCacheAdvice::WillNeed,
+                    )
+                },
+            );
+            let hits = result.ready.count_ones() as usize;
+            counters
+                .peer_read_worker_hits
+                .fetch_add(hits as u64, Ordering::Relaxed);
+            counters
+                .peer_read_worker_misses
+                .fetch_add(u64::from(result.missing), Ordering::Relaxed);
+            if result.missing as usize == self.count {
+                counters
+                    .peer_read_worker_cold_groups
+                    .fetch_add(1, Ordering::Relaxed);
+            } else if result.missing != 0 && hits != 0 {
+                counters
+                    .peer_read_worker_mixed_groups
+                    .fetch_add(1, Ordering::Relaxed);
             }
             counters
                 .page_cache_advise_willneed
-                .fetch_add(issued, Ordering::Relaxed);
-            if issued < self.count as u64 {
+                .fetch_add(u64::from(result.issued), Ordering::Relaxed);
+            counters
+                .page_cache_advise_failures
+                .fetch_add(u64::from(result.missing - result.issued), Ordering::Relaxed);
+            result.ready
+        } else {
+            if hint {
+                let mut issued = 0u64;
+                for &offset in &self.offsets[..self.count] {
+                    issued += u64::from(advise_page_cache(
+                        file.as_file(),
+                        offset,
+                        self.block_len,
+                        PageCacheAdvice::WillNeed,
+                    ));
+                }
                 counters
-                    .page_cache_advise_failures
-                    .fetch_add(self.count as u64 - issued, Ordering::Relaxed);
+                    .page_cache_advise_willneed
+                    .fetch_add(issued, Ordering::Relaxed);
+                if issued < self.count as u64 {
+                    counters
+                        .page_cache_advise_failures
+                        .fetch_add(self.count as u64 - issued, Ordering::Relaxed);
+                }
             }
-        }
+            0u8
+        };
+        #[cfg(not(target_os = "linux"))]
+        let ready = 0u8;
+        let mut completed = ready.count_ones() as usize;
         // Sample only the worker's unhinted range loop. Queueing, opening,
         // frame acquisition and path revalidation are outside the interval.
         #[cfg(target_os = "linux")]
@@ -255,8 +338,11 @@ impl Read {
                     length: self.block_len as u64,
                 }),
             );
+            if ready & (1 << i) != 0 {
+                continue;
+            }
             crate::backend::read_exact_at(file.as_file(), block, offset).map_err(|error| {
-                self.record_backend(i);
+                self.record_backend(completed);
                 if error.kind() == io::ErrorKind::UnexpectedEof {
                     StorageError::ShortIo {
                         path: self.path.display().to_string(),
@@ -267,7 +353,9 @@ impl Read {
                     StorageError::io(self.path.display().to_string(), error)
                 }
             })?;
+            completed += 1;
         }
+        debug_assert_eq!(completed, self.count);
         #[cfg(target_os = "linux")]
         let elapsed = sample.map(|start| start.elapsed());
         self.record_backend(self.count);
@@ -376,7 +464,7 @@ impl MountScheduler {
             let probe_start = Instant::now();
             let result = read.try_nowait(&self.peer_read_cache_epoch);
             self.warm_read
-                .record(result.is_some(), probe_start.elapsed());
+                .record_scatter(result.is_some(), probe_start.elapsed());
             if let Some(result) = result {
                 self.counters
                     .peer_read_nowait_hits
@@ -591,5 +679,57 @@ mod tests {
         });
         assert_eq!(done, 3);
         assert_eq!(frame, [12, 12, 12, 12, 0, 0, 0, 0, 4, 4, 4, 4]);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod worker_tests {
+    use super::*;
+
+    #[test]
+    fn worker_hints_only_would_block_and_keeps_noncontiguous_hits() {
+        let mut data = [0; 32];
+        let mut hints = Vec::new();
+        let probe = probe_worker(
+            &mut data,
+            &[12, 0, 8, 16, 4, 20, 24, 28],
+            4,
+            |out, offset| {
+                if matches!(offset, 0 | 16) {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                out.fill(offset as u8);
+                Ok(out.len())
+            },
+            |offset| {
+                hints.push(offset);
+                offset != 16
+            },
+        );
+        assert_eq!(hints, [0, 16]);
+        assert_eq!(probe.ready, 0b11110101);
+        assert_eq!((probe.missing, probe.issued), (2, 1));
+        assert_eq!(&data[28..], &[28; 4]);
+    }
+
+    #[test]
+    fn worker_does_not_treat_short_reads_and_errors_as_cache_misses() {
+        for short in [true, false] {
+            let mut data = [0; 12];
+            let probe = probe_worker(
+                &mut data,
+                &[4, 0, 8],
+                4,
+                |out, offset| match offset {
+                    4 => Ok(out.len()),
+                    0 if short => Ok(2),
+                    0 => Err(io::ErrorKind::Unsupported.into()),
+                    _ => panic!("stop probing after an inconclusive read"),
+                },
+                |_| panic!("no advice"),
+            );
+            assert_eq!(probe.ready, 1);
+            assert_eq!(probe.missing, 0);
+        }
     }
 }

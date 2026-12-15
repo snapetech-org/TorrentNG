@@ -395,6 +395,14 @@ pub struct StorageIoStats {
     pub peer_read_shared_hits: u64,
     /// Inline attempts that fell back to the normal storage path.
     pub peer_read_nowait_fallbacks: u64,
+    /// Scatter blocks fully read with RWF_NOWAIT on storage workers.
+    pub peer_read_worker_hits: u64,
+    /// Scatter worker attempts returning EAGAIN.
+    pub peer_read_worker_misses: u64,
+    /// Worker scatter groups returning EAGAIN on every block.
+    pub peer_read_worker_cold_groups: u64,
+    /// Worker scatter groups with both a full cache hit and EAGAIN.
+    pub peer_read_worker_mixed_groups: u64,
     pub peer_read_elevator_enabled: bool,
     pub peer_read_elevator_queue_depth: usize,
     pub peer_read_elevator_queued: usize,
@@ -500,6 +508,10 @@ impl Default for StorageIoStats {
             peer_read_shared_hits: 0,
             peer_read_nowait_hits: 0,
             peer_read_nowait_fallbacks: 0,
+            peer_read_worker_hits: 0,
+            peer_read_worker_misses: 0,
+            peer_read_worker_cold_groups: 0,
+            peer_read_worker_mixed_groups: 0,
             peer_read_elevator_enabled: false,
             peer_read_elevator_queue_depth: 0,
             peer_read_elevator_queued: 0,
@@ -1299,6 +1311,10 @@ struct StorageCounters {
     peer_read_shared_hits: AtomicU64,
     peer_read_nowait_hits: AtomicU64,
     peer_read_nowait_fallbacks: AtomicU64,
+    peer_read_worker_hits: AtomicU64,
+    peer_read_worker_misses: AtomicU64,
+    peer_read_worker_cold_groups: AtomicU64,
+    peer_read_worker_mixed_groups: AtomicU64,
     peer_read_elevator_queue_full: AtomicU64,
     peer_read_elevator_batches: AtomicU64,
     peer_read_elevator_coalesced_requests: AtomicU64,
@@ -1345,6 +1361,10 @@ impl Default for StorageCounters {
             peer_read_shared_hits: AtomicU64::new(0),
             peer_read_nowait_hits: AtomicU64::new(0),
             peer_read_nowait_fallbacks: AtomicU64::new(0),
+            peer_read_worker_hits: AtomicU64::new(0),
+            peer_read_worker_misses: AtomicU64::new(0),
+            peer_read_worker_cold_groups: AtomicU64::new(0),
+            peer_read_worker_mixed_groups: AtomicU64::new(0),
             peer_read_elevator_queue_full: AtomicU64::new(0),
             peer_read_elevator_batches: AtomicU64::new(0),
             peer_read_elevator_coalesced_requests: AtomicU64::new(0),
@@ -4426,6 +4446,19 @@ impl MountScheduler {
             peer_read_nowait_fallbacks: self
                 .counters
                 .peer_read_nowait_fallbacks
+                .load(Ordering::Relaxed),
+            peer_read_worker_hits: self.counters.peer_read_worker_hits.load(Ordering::Relaxed),
+            peer_read_worker_misses: self
+                .counters
+                .peer_read_worker_misses
+                .load(Ordering::Relaxed),
+            peer_read_worker_cold_groups: self
+                .counters
+                .peer_read_worker_cold_groups
+                .load(Ordering::Relaxed),
+            peer_read_worker_mixed_groups: self
+                .counters
+                .peer_read_worker_mixed_groups
                 .load(Ordering::Relaxed),
             peer_read_elevator_enabled: self.peer_read_elevator_enabled,
             peer_read_elevator_queue_depth: self.peer_read_elevator_queue_depth,
@@ -13897,6 +13930,41 @@ mod tests {
             swept_at,
             "warm hits within the sweep interval must not rescan the cache"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn worker_probe_keeps_order_and_credit_and_never_publishes_partial_frames() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pieces");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        let mut scheduler = scatter_scheduler();
+        scheduler.scatter_prefetch = scatter::Prefetch::OnMiss;
+        let read = scheduler
+            .read_peer_scatter(&path, &[12, 0, 8, 0], 4, IoRequestPriority::normal())
+            .await
+            .unwrap();
+        assert_eq!(read.as_slice(), b"mnopabcdijklabcd");
+        drop(read);
+        assert_storage_admission_released(&scheduler);
+        let stats = scheduler.stats();
+        let index = class_index(IoClass::PeerRead);
+        assert_eq!(stats.backend_read_ops_by_class[index], 4);
+        assert_eq!(stats.bytes_read_by_class[index], 16);
+        assert!(stats.peer_read_worker_hits + stats.peer_read_worker_misses <= 4);
+        assert_eq!(
+            stats.page_cache_advise_willneed + stats.page_cache_advise_failures,
+            stats.peer_read_worker_misses
+        );
+        std::fs::write(&path, b"abcde").unwrap();
+        assert!(matches!(
+            scheduler
+                .read_peer_scatter(&path, &[0, 4, 0], 4, IoRequestPriority::normal())
+                .await,
+            Err(StorageError::ShortIo { .. })
+        ));
+        assert_eq!(scheduler.stats().bytes_read_by_class[index], 16);
+        assert_storage_admission_released(&scheduler);
     }
 
     #[cfg(target_os = "linux")]

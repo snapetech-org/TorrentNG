@@ -17,6 +17,12 @@ pub(crate) struct Policy {
     resident_only: bool,
     recent: bool,
     retained: bool,
+    sequential_budget: ProbeBudget,
+    scatter_budget: ProbeBudget,
+}
+
+#[derive(Debug, Default)]
+struct ProbeBudget {
     skip: AtomicU32,
     misses: AtomicU32,
 }
@@ -25,8 +31,10 @@ impl Policy {
     pub(crate) fn new(setting: Option<&str>, fs: Option<&str>, network: bool) -> Self {
         let eligible = matches!(fs, Some("ext4" | "xfs" | "btrfs" | "tmpfs"));
         let setting = setting.map(str::trim).map(str::to_ascii_lowercase);
+        let local_scatter = matches!(fs, Some("ext4" | "xfs" | "btrfs"));
         let enabled = !network
             && match setting.as_deref() {
+                Some("hybrid") => local_scatter,
                 Some("auto" | "resident" | "recent" | "retained") => eligible,
                 Some("1" | "true" | "yes" | "on") => true,
                 _ => false,
@@ -34,13 +42,13 @@ impl Policy {
         Self {
             enabled,
             scatter: !network
-                && setting.as_deref() == Some("scatter")
-                && matches!(fs, Some("ext4" | "xfs" | "btrfs")),
+                && matches!(setting.as_deref(), Some("scatter" | "hybrid"))
+                && local_scatter,
             resident_only: matches!(setting.as_deref(), Some("resident" | "recent" | "retained")),
             recent: enabled && matches!(setting.as_deref(), Some("recent" | "retained")),
             retained: enabled && setting.as_deref() == Some("retained"),
-            skip: AtomicU32::new(0),
-            misses: AtomicU32::new(0),
+            sequential_budget: ProbeBudget::default(),
+            scatter_budget: ProbeBudget::default(),
         }
     }
 
@@ -60,18 +68,28 @@ impl Policy {
     /// metadata call, allocation and eviction while lookups are backed off.
     /// The last skipped request primes a candidate for the next probe.
     pub(crate) fn save_scatter(&self) -> bool {
-        self.retained && self.skip.load(Ordering::Relaxed) == 0
+        self.retained && self.sequential_budget.skip.load(Ordering::Relaxed) == 0
     }
 
     pub(crate) fn probe(&self) -> bool {
-        self.enabled && self.budget_allows_probe()
+        self.enabled && self.sequential_budget.allows_probe()
     }
 
     pub(crate) fn probe_scatter(&self) -> bool {
-        self.scatter && self.budget_allows_probe()
+        self.scatter && self.scatter_budget.allows_probe()
     }
 
-    fn budget_allows_probe(&self) -> bool {
+    pub(crate) fn record(&self, hit: bool, elapsed: Duration) {
+        self.sequential_budget.record(hit, elapsed, false);
+    }
+
+    pub(crate) fn record_scatter(&self, hit: bool, elapsed: Duration) {
+        self.scatter_budget.record(hit, elapsed, true);
+    }
+}
+
+impl ProbeBudget {
+    fn allows_probe(&self) -> bool {
         let mut left = self.skip.load(Ordering::Relaxed);
         while left > 0 {
             match self.skip.compare_exchange_weak(
@@ -87,9 +105,9 @@ impl Policy {
         true
     }
 
-    pub(crate) fn record(&self, hit: bool, elapsed: Duration) {
+    fn record(&self, hit: bool, elapsed: Duration, scatter: bool) {
         if elapsed >= Duration::from_millis(1) {
-            if self.scatter && hit {
+            if scatter && hit {
                 // A complete but slow group can include a scheduling pause.
                 // Give workers the next 16 groups, doubling on consecutive
                 // slow probes. A fast hit restores the short first cooldown.
@@ -328,11 +346,11 @@ mod tests {
             assert!(!p.probe() && !p.recent() && !p.retained());
             for _ in 0..3 {
                 assert!(p.probe_scatter());
-                p.record(false, Duration::ZERO);
+                p.record_scatter(false, Duration::ZERO);
             }
             assert!((0..16).all(|_| !p.probe_scatter()));
             assert!(p.probe_scatter());
-            p.record(true, Duration::from_millis(2));
+            p.record_scatter(true, Duration::from_millis(2));
             assert!(!p.probe_scatter());
         }
     }
@@ -343,16 +361,16 @@ mod tests {
         let scatter = Policy::new(Some("scatter"), Some("ext4"), false);
         for cooldown in [16, 32, 64, 128, 256, 512, 1024, 1024] {
             assert!(scatter.probe_scatter());
-            scatter.record(true, slow);
+            scatter.record_scatter(true, slow);
             assert!((0..cooldown).all(|_| !scatter.probe_scatter()));
         }
         assert!(scatter.probe_scatter());
-        scatter.record(true, Duration::ZERO);
+        scatter.record_scatter(true, Duration::ZERO);
         assert!(scatter.probe_scatter());
-        scatter.record(true, slow);
+        scatter.record_scatter(true, slow);
         assert!((0..16).all(|_| !scatter.probe_scatter()));
         assert!(scatter.probe_scatter());
-        scatter.record(false, slow);
+        scatter.record_scatter(false, slow);
         assert!((0..1024).all(|_| !scatter.probe_scatter()));
         assert!(scatter.probe_scatter());
 
@@ -360,5 +378,28 @@ mod tests {
         sequential.record(true, slow);
         assert!((0..1024).all(|_| !sequential.probe()));
         assert!(sequential.probe());
+    }
+
+    #[test]
+    fn hybrid_stream_and_scatter_cooldowns_are_independent_and_local_only() {
+        for fs in [None, Some("nfs"), Some("tmpfs"), Some("other")] {
+            let p = Policy::new(Some("hybrid"), fs, false);
+            assert!(!p.probe() && !p.probe_scatter());
+        }
+        let remote = Policy::new(Some("hybrid"), Some("ext4"), true);
+        assert!(!remote.probe() && !remote.probe_scatter());
+        for fs in ["ext4", "xfs", "btrfs"] {
+            let p = Policy::new(Some("hybrid"), Some(fs), false);
+            assert!(p.probe() && p.probe_scatter());
+            assert!(!p.retained() && !p.recent() && !p.resident_only());
+            p.record(false, Duration::from_millis(2));
+            assert!(p.probe_scatter());
+            p.record_scatter(true, Duration::from_millis(2));
+            assert!((0..1024).all(|_| !p.probe()));
+            assert!(p.probe());
+            p.record(true, Duration::ZERO);
+            assert!((0..16).all(|_| !p.probe_scatter()));
+            assert!(p.probe_scatter());
+        }
     }
 }
