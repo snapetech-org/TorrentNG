@@ -163,7 +163,11 @@ def report(rows, candidate, labels, repeats, cases):
         handoff = row.get("handoff")
         if handoff is not None and (handoff not in ("queue", "wake", "both") or identity[1] != "torrentngd"):
             raise ValueError("Invalid peer handoff mode")
-        identity += (drain, retained, *modes, handoff)
+        next_turn = row.get("next_turn", False)
+        if (type(next_turn) is not bool
+                or (next_turn and (identity[1] != "torrentngd" or any(identity[3:6])))):
+            raise ValueError("Selective turn wake requires automatic TorrentNG pacing")
+        identity += (drain, retained, *modes, handoff, next_turn)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
                                     or identity[1] != "torrentngd"):

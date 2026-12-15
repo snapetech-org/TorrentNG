@@ -316,6 +316,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
     if label in args.scatter:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter[label])
+    if label in args.next_turn:
+        env["TNG_UPLOAD_TURN_WAKE"] = "next"
     if label in args.pace:
         env["TNG_UPLOAD_PACED_BATCH"] = "1"
     if label in args.recent:
@@ -409,7 +411,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     handoff_stats = handoff_totals(log, peers, handoff)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
-                    feedback_prefetch=label in args.feedback_prefetch,
+                    next_turn=label in args.next_turn, feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
                     one_arena=label in args.one_arena, trim_startup=label in args.trim_startup,
@@ -537,6 +539,8 @@ def main():
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
                    help="Set a named TorrentNG client's scattered read group size to 0, 2, 4 or 8")
     p.add_argument("--wide", action="append", default=[], help="Allow 16-block groups for a named TorrentNG client")
+    p.add_argument("--next-turn", action="append", default=[],
+                   help="Wake one eligible automatic upload waiter for a named TorrentNG client")
     p.add_argument("--fair", action="append", default=[], help="Enable funded turns for a named TorrentNG client")
     p.add_argument("--pace", action="append", default=[], help="Allow short pre-admission waits for a lone sender")
     p.add_argument("--recent", action="append", default=[],
@@ -572,6 +576,8 @@ def main():
         p.error("Choose only one of --hybrid-nowait, --scatter-nowait, --retained, --recent, --resident, --nowait per client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
+    if set(args.next_turn) & set(args.pace + args.fair + args.wide):
+        p.error("--next-turn requires automatic TorrentNG pacing")
     if set(args.vector) & set(args.verify_chunks):
         p.error("Choose --vector or --verify-chunks for each client")
     prefetch_modes = [set(mode) for mode in (args.prefetch, args.adaptive_prefetch, args.miss_prefetch,
@@ -585,7 +591,7 @@ def main():
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch
                   + args.hybrid_nowait + args.one_arena + args.trim_startup + args.miss_prefetch
-                  + args.share + args.pace + args.wide + args.fair + args.nowait
+                  + args.share + args.pace + args.wide + args.fair + args.nowait + args.next_turn
                   + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)
     if not set(controlled) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
         p.error("Experimental storage, pacing and allocator settings require a named TorrentNG client")

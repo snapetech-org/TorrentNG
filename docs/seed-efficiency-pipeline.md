@@ -362,7 +362,8 @@ force ordinary admission. The following alternatives are opt-in.
   waits and missing listeners keep the ordinary broadcast. Limits,
   refunds, cancellation and membership changes still wake all affected
   waiters. Omit this variable for the default broadcast. Use `--next-turn`
-  in live traces. The report checks that the mode stays fixed per label.
+  in live traces or `--next-turn LABEL` in a sweep. Use automatic pacing
+  for that client. Both reports check that the mode stays fixed per label.
 
 - `TNG_UPLOAD_SEED_SLOTS=auto` lets a completed torrent use up to seven
   regular upload slots plus the optimistic slot. Only automatic pacing in

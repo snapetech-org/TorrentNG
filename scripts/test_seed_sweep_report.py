@@ -167,6 +167,24 @@ class SweepReport(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=flag):
                     sweep.report(broken, "new", ["old", "new"], 10, [1])
 
+    def test_selective_turn_wake_is_fixed_per_automatic_native_client(self):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row["next_turn"] = True
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(next_turn=1), dict(kind="rtorrent"), dict(paced=True),
+                       dict(wide=True), dict(fair=True)):
+            broken = copy.deepcopy(rows)
+            for row in broken:
+                if row["client"] == "new":
+                    row.update(change)
+            with self.assertRaisesRegex(ValueError, "Selective turn"):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+        del rows[-2]["next_turn"]
+        with self.assertRaisesRegex(ValueError, "Client changed"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_worker_feedback_is_always_paired_with_cache_only_reads(self):
         rows = sample()
         for row in rows:
