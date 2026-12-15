@@ -1,7 +1,7 @@
 import { getRegionalLocale } from '../lib/localeFormat'
 import { useInterfaceLanguage } from '../lib/interfaceLocale'
 import { LocalizedText } from '../lib/LocalizedText'
-import { useEffect, useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ListParams } from '../api/client'
 import { maskAnnounceUrl } from '../lib/maskUrl'
 
@@ -60,15 +60,27 @@ export function FilterBar({ params, onChange }: Props) {
     params.tracker && ['Tracker', params.tracker, 'tracker'],
   ].filter(Boolean) as Array<[string, string, keyof ListParams]>
 
-  useEffect(() => {
-    if (search === (params.filter ?? '')) return
-    const t = setTimeout(() => onChange({ filter: search, offset: 0 }), 200)
-    return () => clearTimeout(t)
-  }, [search, params.filter, onChange])
+  const pending = useRef<number | undefined>(undefined)
 
-  useEffect(() => {
+  // Only typing schedules a query. A saved view or Quick Find updates the
+  // input without queuing its previous value during an expensive render.
+  useLayoutEffect(() => {
     setSearch(params.filter ?? '')
+    return () => window.clearTimeout(pending.current)
   }, [params.filter])
+
+  function editSearch(value: string) {
+    window.clearTimeout(pending.current)
+    setSearch(value)
+    if (value !== (params.filter ?? '')) {
+      pending.current = window.setTimeout(() => onChange({ filter: value, offset: 0 }), 200)
+    }
+  }
+
+  function clearSearch() {
+    window.clearTimeout(pending.current)
+    setSearch('')
+  }
 
   return (
     <div className="tng-filterbar" role="region" aria-label={t('Torrent filters')} {...textProps('Torrent filters')} style={{
@@ -93,7 +105,7 @@ export function FilterBar({ params, onChange }: Props) {
           type="search"
           placeholder={t('Search torrents')}
           value={search}
-          onChange={e => setSearch(e.target.value)}
+          onChange={e => editSearch(e.target.value)}
           style={{
             flex: 1,
             minWidth: 0,
@@ -123,7 +135,7 @@ export function FilterBar({ params, onChange }: Props) {
           type="button"
           aria-label={t('Clear torrent search')}
           onClick={() => {
-            setSearch('')
+            clearSearch()
             onChange({ filter: undefined, offset: 0 })
           }}
           style={{
@@ -234,7 +246,7 @@ export function FilterBar({ params, onChange }: Props) {
                   type="button"
                   aria-label={t('Clear {label} filter', { label: t(label) })}
                   onClick={() => {
-                    if (key === 'filter') setSearch('')
+                    if (key === 'filter') clearSearch()
                     onChange({ [key]: undefined, offset: 0 })
                   }}
                   style={{

@@ -242,7 +242,12 @@ export function CrashSafetyPanel() {
   const [draft, setDraft] = useState<CrashSafetySettings | null>(null)
   const [weakText, setWeakText] = useState('')
   const [strongText, setStrongText] = useState('')
-  const [saved, setSaved] = useState<'applied' | 'reset' | null>(null)
+  const [saved, setSaved] = useState<{ kind: 'applied' | 'reset' } | null>(null)
+  useEffect(() => {
+    if (!saved) return
+    const timer = window.setTimeout(() => setSaved(null), 2500)
+    return () => window.clearTimeout(timer)
+  }, [saved])
   const [checkPath, setCheckPath] = useState('')
   const ids = { title: useId(), status: useId(), form: useId() }
 
@@ -282,8 +287,7 @@ export function CrashSafetyPanel() {
     setWeakText(result.settings.weak_mount_paths.join('\n'))
     setStrongText(result.settings.strong_mount_paths.join('\n'))
     check.reset() // a previous answer described the old settings
-    setSaved(kind)
-    setTimeout(() => setSaved(null), 2500)
+    setSaved({ kind })
   }
   const apply = useMutation({
     mutationFn: (settings: CrashSafetySettings) => api.settings.putCrashSafety(settings),
@@ -582,8 +586,8 @@ export function CrashSafetyPanel() {
               <LocalizedText source="Reset to config file" /></button>
           )}
           <span role="status" aria-live="polite" style={{ minHeight: 18 }}>
-            {saved === 'applied' && <Pill tone="ok"><LocalizedText source="Applied" /></Pill>}
-            {saved === 'reset' && <Pill tone="ok"><LocalizedText source="Reset" /></Pill>}
+            {saved?.kind === 'applied' && <Pill tone="ok"><LocalizedText source="Applied" /></Pill>}
+            {saved?.kind === 'reset' && <Pill tone="ok"><LocalizedText source="Reset" /></Pill>}
           </span>
         </div>
         <div style={subtleStyle}>
