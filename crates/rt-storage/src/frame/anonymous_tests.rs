@@ -288,7 +288,7 @@ const CHUNK: usize = crate::verify::VERIFY_READ_CHUNK_BYTES as usize;
 
 fn automatic(cap: usize) -> FramePool {
     let mut pool = FramePool::new(cap as u64);
-    pool.anonymous_policy = AnonymousPolicy::from_setting(None);
+    pool.anonymous_policy = AnonymousPolicy::from_setting(Some("auto".as_ref()));
     pool
 }
 
@@ -386,6 +386,7 @@ fn automatic_reuses_until_pressure_or_last_owner() {
 fn anonymous_policy_preserves_force_and_disable_settings() {
     use AnonymousPolicy::*;
     let parse = |s: &str| AnonymousPolicy::from_setting(Some(s.as_ref()));
+    assert_eq!(AnonymousPolicy::from_setting(None), Disabled);
     assert_eq!(parse("1"), AllOversize);
     assert_eq!(parse("auto"), RecheckChunks);
     assert_eq!(parse("0"), Disabled);

@@ -161,6 +161,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
     env = {"TNG_STORAGE_SHARE_PEER_READS": "1"} if label in args.share else {}
     if label in args.vector:
         env["TNG_STORAGE_ANON_LARGE_FRAMES"] = "0"
+    if label in args.verify_chunks:
+        env["TNG_STORAGE_ANON_LARGE_FRAMES"] = "auto"
     if label in args.two_arenas:
         env["MALLOC_ARENA_MAX"] = "2"
     if label in args.scatter:
@@ -232,7 +234,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     storage_after=gauges, peer_cache_mib=args.peer_cache_mib.get(label),
                     scatter=args.scatter.get(label), two_arenas=label in args.two_arenas,
-                    vector=label in args.vector,
+                    vector=label in args.vector, verify_chunks=label in args.verify_chunks,
                     wide=label in args.wide, shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
                     nowait=label in args.nowait, resident=label in args.resident, recent=label in args.recent,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
@@ -303,6 +305,8 @@ def main():
     p.add_argument("--peer-cache-mib", action="append", default=[],
                    help="Set a TorrentNG scheduler cache budget with LABEL=MiB (0–64)")
     p.add_argument("--vector", action="append", default=[], help="Disable anonymous frames for LABEL")
+    p.add_argument("--verify-chunks", action="append", default=[],
+                   help="Use scoped 1 MiB verification maps for LABEL")
     p.add_argument("--two-arenas", action="append", default=[],
                    help="Set MALLOC_ARENA_MAX=2 for a named TorrentNG client on glibc")
     p.add_argument("--client-cpus")
@@ -345,8 +349,10 @@ def main():
         p.error("--recent, --resident and --nowait are mutually exclusive for the same client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
+    if set(args.vector) & set(args.verify_chunks):
+        p.error("Choose --vector or --verify-chunks for each client")
     controlled = (args.share + args.pace + args.wide + args.fair + args.nowait
-                  + args.resident + args.recent + args.two_arenas + args.vector)
+                  + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)
     if not set(controlled) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
         p.error("Experimental storage, pacing and allocator settings require a named TorrentNG client")
     if not (1 <= args.repeats <= 100 and 0 <= args.seed < 2**64 and 1 <= args.timeout <= 3600):

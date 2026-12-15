@@ -118,8 +118,9 @@ def report(rows, candidate, labels, repeats, cases):
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
                                     or identity[1] != "torrentngd"):
             raise ValueError("Invalid scattered read setting")
-        allocator = (row.get("two_arenas", False), row.get("vector", False))
-        if any(type(flag) is not bool for flag in allocator) or (any(allocator) and identity[1] != "torrentngd"):
+        allocator = (row.get("two_arenas", False), row.get("vector", False), row.get("verify_chunks", False))
+        if (any(type(flag) is not bool for flag in allocator) or all(allocator[1:])
+                or (any(allocator) and identity[1] != "torrentngd")):
             raise ValueError("Invalid allocator treatment")
         cache = row.get("peer_cache_mib")
         if cache is not None and (type(cache) is not int or not 0 <= cache <= 64 or identity[1] != "torrentngd"):

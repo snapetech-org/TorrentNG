@@ -69,10 +69,11 @@ enum AnonymousPolicy {
 impl AnonymousPolicy {
     fn from_setting(value: Option<&std::ffi::OsStr>) -> Self {
         match value {
-            None => Self::RecheckChunks,
+            // Scoped mappings save resident memory, but post-verification
+            // upload latency regressed in paired trials. Keep them opt-in.
             Some(v) if v == "auto" => Self::RecheckChunks,
             Some(v) if v == "1" => Self::AllOversize,
-            Some(_) => Self::Disabled,
+            _ => Self::Disabled,
         }
     }
 

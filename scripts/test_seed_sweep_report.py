@@ -49,7 +49,10 @@ class SweepReport(unittest.TestCase):
         rows[0].update(two_arenas=True, vector=True)
         with self.assertRaises(ValueError):
             sweep.report(rows, "new", ["new", "old"], 10, [1])
-        rows[0].update(two_arenas=True, kind="rtorrent")
+        rows[0].update(verify_chunks=True)
+        with self.assertRaisesRegex(ValueError, "allocator"):
+            sweep.report(rows, "new", ["new", "old"], 10, [1])
+        rows[0].update(two_arenas=True, verify_chunks=False, kind="rtorrent")
         with self.assertRaisesRegex(ValueError, "allocator"):
             sweep.report(rows, "new", ["new", "old"], 10, [1])
 

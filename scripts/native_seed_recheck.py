@@ -80,6 +80,8 @@ def measure(args, client, folder, fixture, torrent, ih, digest):
     name, kind, binary = client
     phases = PhasePages()
     env = {"TNG_STORAGE_ANON_LARGE_FRAMES": "0"} if name in args.vector else {}
+    if name in args.verify_chunks:
+        env["TNG_STORAGE_ANON_LARGE_FRAMES"] = "auto"
     if name in args.two_arenas:
         env["MALLOC_ARENA_MAX"] = "2"
     item = seed.start_client(client, folder, fixture, torrent, ih, 60,
@@ -126,20 +128,24 @@ def measure(args, client, folder, fixture, torrent, ih, digest):
             item["log"].close()
 
 
-def validate(clients, vector, rechecks, two_arenas=()):
+def validate(clients, vector, rechecks, two_arenas=(), verify_chunks=()):
     names = {name for name, _, _ in clients}
     tng = {name for name, kind, _ in clients if kind == "torrentngd"}
     if len(names) != len(clients) or len(names) < 2 or not all(
             re.fullmatch("[a-zA-Z0-9_-]+", name) for name in names):
         raise ValueError("Use at least two unique safe client names")
-    if not (set(vector) | set(two_arenas)) <= tng or (rechecks and names != tng):
-        raise ValueError("Only TorrentNG supports --two-arenas, --vector and repeated rechecks")
+    if set(vector) & set(verify_chunks):
+        raise ValueError("Choose --vector or --verify-chunks for each client")
+    if not (set(vector) | set(two_arenas) | set(verify_chunks)) <= tng or (rechecks and names != tng):
+        raise ValueError("Only TorrentNG supports allocator settings and repeated rechecks")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--client", action="append", type=seed.parse_client, required=True)
     p.add_argument("--vector", action="append", default=[], help="Disable anonymous frames for LABEL")
+    p.add_argument("--verify-chunks", action="append", default=[],
+                   help="Use scoped 1 MiB verification maps for LABEL")
     p.add_argument("--two-arenas", action="append", default=[],
                    help="Set MALLOC_ARENA_MAX=2 for a named TorrentNG client on glibc")
     p.add_argument("--client-cpus")
@@ -153,7 +159,7 @@ def main():
             and 16 <= args.mib <= 2048 and 0 <= args.seed < 2**64):
         p.error("Invalid repeat count, recheck count, fixture size or seed")
     try:
-        validate(args.client, args.vector, args.rechecks, args.two_arenas)
+        validate(args.client, args.vector, args.rechecks, args.two_arenas, args.verify_chunks)
     except ValueError as exc:
         p.error(str(exc))
     orders = balanced_orders(len(args.client), args.repeats, args.seed)
