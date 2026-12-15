@@ -48,7 +48,10 @@ const QBIT_LIVE_PROJECTION_MAX_ENTRIES: usize = 200;
 const MAX_TORRENT_LIST_OFFSET: usize = 1_000_000;
 const QBIT_LIST_INITIAL_CAPACITY: usize = 256;
 const QBIT_LIMIT_PROJECTION_CONCURRENCY: usize = 64;
-const QBIT_LIVE_PROJECTION_CONCURRENCY: usize = 64;
+// Rows without stored tracker details can each trigger a metadata read.
+// Leave room in the engine's shared 4-reader, 32-waiter queue for other
+// clients even when every row on an interactive page needs that fallback.
+const QBIT_LIVE_PROJECTION_CONCURRENCY: usize = 8;
 const QBIT_PEER_SUMMARY_DEADLINE: Duration = Duration::from_millis(400);
 const QBIT_PEER_SUMMARY_BATCH_SIZE: usize = 128;
 const MAX_QBIT_MUTATION_ITEMS: usize = 16_384;
