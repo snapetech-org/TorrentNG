@@ -76,6 +76,7 @@ pub struct App {
     pub cfg_path: PathBuf,
     pub journal: crate::recovery::Journal,
     pub activity: bool,
+    pub schedule: crate::schedule::Schedule,
     pub job_states: HashMap<String, String>,
     pub review_start: HashMap<String, bool>,
     pub source_results: Vec<String>,
@@ -139,6 +140,7 @@ impl App {
             conn: Conn::Setup,
             journal: crate::recovery::Journal::open(&config::config_dir(), &cfg),
             activity: false,
+            schedule: Default::default(),
             job_states: HashMap::new(),
             review_start: HashMap::new(),
             source_results: Vec::new(),
@@ -244,6 +246,7 @@ impl App {
         self.source_results.clear();
         self.job_states.clear();
         self.activity = false;
+        self.schedule.open = false;
         self.history = None;
         self.remove = None;
         self.editor = None;

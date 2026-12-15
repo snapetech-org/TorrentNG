@@ -4395,10 +4395,76 @@ pub async fn delete_saved_json<S: JsonStore>(
     list_json_map::<S>(State(state)).await.into_response()
 }
 
+/// A trusted in-process extension. Network clients cannot assert scheduler identity.
+#[derive(Clone)]
+pub struct AutomationOrigin {
+    pub job: String,
+    pub receipt: String,
+    pub scheduled: Vec<String>,
+}
+
+// Check only rules actually selected for unattended execution. A manual run
+// remains available even if two scheduled rules would undo each other.
+fn scheduled_conflict(map: &JsonMap, current: &str, ids: &[String]) -> bool {
+    let mut categories = Vec::new();
+    let mut moves = Vec::new();
+    for id in ids {
+        let Some(v) = map.get(id).filter(|v| v["enabled"] != false) else {
+            continue;
+        };
+        let source = v["category"].as_str().unwrap_or("").trim();
+        if v["action"] == "set_location" {
+            let target = v["target_path"]
+                .as_str()
+                .or_else(|| v["save_path"].as_str())
+                .unwrap_or("");
+            moves.push((id, source, target));
+        } else if let Some(target) = v["target_category"].as_str() {
+            if source != target {
+                categories.push((id, source, target));
+            }
+        }
+    }
+    for edges in [&moves, &categories] {
+        for (id, source, target) in edges {
+            if *id != current {
+                continue;
+            }
+            if edges.iter().any(|(_, other, dest)| {
+                dest != target && (other == source || other.is_empty() || source.is_empty())
+            }) {
+                return true;
+            }
+        }
+    }
+    for (id, source, target) in &categories {
+        if *id != current || source.is_empty() {
+            continue;
+        }
+        let mut pending = vec![*target];
+        let mut seen = HashSet::new();
+        while let Some(next) = pending.pop() {
+            if next == *source {
+                return true;
+            }
+            if seen.insert(next) {
+                pending.extend(
+                    categories
+                        .iter()
+                        .filter(|(_, from, _)| *from == next)
+                        .map(|(_, _, to)| *to),
+                );
+            }
+        }
+    }
+    false
+}
+
 pub async fn run_json_workflow<S: JsonStore>(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    origin: Option<axum::Extension<AutomationOrigin>>,
     Json(req): Json<DryRunRequest>,
 ) -> impl IntoResponse {
     if let Some(response) = require_mutation_auth(&state, &headers) {
@@ -4406,7 +4472,16 @@ pub async fn run_json_workflow<S: JsonStore>(
     }
     let dry_run = req.dry_run.unwrap_or(false);
     let value = match load_json_map::<S>(&state).await {
-        Ok(items) => items.get(&id).cloned(),
+        Ok(items) => {
+            if let Some(context) = &origin {
+                if scheduled_conflict(&items, &id, &context.scheduled) {
+                    return api_bad_request(
+                        "recurring rules contain a cycle or incompatible targets".to_owned(),
+                    );
+                }
+            }
+            items.get(&id).cloned()
+        }
         Err(error) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -4445,7 +4520,7 @@ pub async fn run_json_workflow<S: JsonStore>(
         )
             .into_response();
     }
-    let matched = match matching_hashes_for_json_rule(&state, &value).await {
+    let mut matched = match matching_hashes_for_json_rule(&state, &value).await {
         Ok(matched) => matched,
         Err(WorkflowMatchError::TooMany) => {
             return api_payload_too_large(format!(
@@ -4460,6 +4535,22 @@ pub async fn run_json_workflow<S: JsonStore>(
                 .into_response()
         }
     };
+    if origin.is_some() {
+        let reg = state.registry.read().await;
+        let category = native_workflow_target_category(&value);
+        let target = value["target_path"]
+            .as_str()
+            .or_else(|| value["save_path"].as_str());
+        matched.retain(|hash| {
+            reg.get(hash).is_some_and(|row| {
+                if value["action"] == "set_location" {
+                    target != Some(row.save_path.as_str())
+                } else {
+                    row.category != category
+                }
+            })
+        });
+    }
     let matched_total = matched.len();
     let matched_sample = matched
         .iter()
@@ -4511,8 +4602,13 @@ pub async fn run_json_workflow<S: JsonStore>(
         errors_total: outcome.errors_total,
         dry_run,
     };
+    let run_id = workflow_run_id("run", started_at);
     let run = serde_json::json!({
-        "id": workflow_run_id("run", started_at),
+        "id":run_id,
+        "actor":if origin.is_some(){"daemon"}else{"api"},
+        "reason":if dry_run{"preview"}else if origin.is_some(){"schedule"}else{"manual_request"},
+        "correlation_id":origin.as_ref().map_or(run_id.as_str(),|o|o.receipt.as_str()),
+        "job":origin.as_ref().map(|o|o.job.as_str()),
         "rule_id": id,
         "rule_name": rule_name,
         "action": action_name,
@@ -14731,6 +14827,35 @@ mod tests {
         assert_eq!(result["applied_total"], 0);
         assert_eq!(result["errors_total"], 0);
         assert_eq!(workflow_runs.read().await.len(), 1);
+    }
+
+    #[test]
+    fn unattended_cycles_and_ambiguous_moves_are_blocked() {
+        let mut rules = JsonMap::new();
+        for (id, from, to) in [
+            ("one", "a", "b"),
+            ("two", "b", "c"),
+            ("three", "c", "a"),
+            ("four", "d", "e"),
+        ] {
+            rules.insert(
+                id.into(),
+                serde_json::json!({"category":from,"target_category":to}),
+            );
+        }
+        let scheduled = vec!["one".into(), "two".into(), "three".into(), "four".into()];
+        assert!(scheduled_conflict(&rules, "one", &scheduled));
+        assert!(!scheduled_conflict(&rules, "four", &scheduled));
+        assert!(!scheduled_conflict(&rules, "one", &scheduled[..2]));
+        for (id, path) in [("one", "/a"), ("two", "/b")] {
+            rules.insert(
+                id.into(),
+                serde_json::json!({"action":"set_location","target_path":path}),
+            );
+        }
+        assert!(scheduled_conflict(&rules, "one", &scheduled));
+        rules.get_mut("two").unwrap()["enabled"] = serde_json::json!(false);
+        assert!(!scheduled_conflict(&rules, "one", &scheduled));
     }
 
     #[test]

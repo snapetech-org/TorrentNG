@@ -47,6 +47,7 @@ pub struct LocalConfig {
     pub listen_port: u16,
     /// Start the engine when the app opens (otherwise use the toolbar button).
     pub autostart: bool,
+    pub automation: bool,
     pub memory_cap_mb: u64,
 }
 
@@ -58,6 +59,7 @@ impl Default for LocalConfig {
             download_dir: String::new(),
             listen_port: 6881,
             autostart: true,
+            automation: false,
             memory_cap_mb: 256,
         }
     }

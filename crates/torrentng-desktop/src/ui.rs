@@ -36,6 +36,7 @@ fn named(response: egui::Response, label: &str) -> egui::Response {
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let lang = app.cfg.language;
     app.tools.show(ctx);
+    app.schedule.show(ctx);
     crate::history::show(app, ctx);
     if let Some(mut editor) = app.editor.take() {
         let (keep, save) = editor.show(ctx);
@@ -206,6 +207,9 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                                 .clicked()
                             {
                                 app.activity = true;
+                            }
+                            if app.is_local() && ui.button("Automation").clicked() {
+                                app.schedule.open(&app.cfg.local);
                             }
                             let mut d = app.cfg.show_detail;
                             if ui
@@ -1393,6 +1397,11 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                     &mut cfg.local.autostart,
                     lang.text("Start the engine when the app opens"),
                 );
+                ui.checkbox(
+                    &mut cfg.local.automation,
+                    "Run the saved local automation schedule",
+                );
+                ui.label("Create and validate the schedule in Automation before enabling it.");
             } else {
                 ui.label(RichText::new(lang.text("Port, memory, engine detection, and autostart use their defaults. You can change them later in Settings.")).small());
             }

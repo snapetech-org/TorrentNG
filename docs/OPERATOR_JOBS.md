@@ -445,6 +445,49 @@ Run `torrentngd automation` against the same daemon configuration to see
 status, Unix time and the last 100 receipt IDs. The ledger lives in
 `automation.sqlite` in the session directory. An interrupted or rejected
 submission stays unconfirmed. Check the actual library before releasing
-one with `torrentngd automation retry RECEIPT`. Stop the daemon before doing
-this to avoid an in-flight submission. Completed watch and feed receipts
+one with `torrentngd automation retry RECEIPT`. The worker rejects
+this during a submission. Completed watch and feed receipts
 survive restart and torrent removal. Changing a job ID creates new receipts.
+
+### Weekly calendar and saved feeds
+
+Open **Automation** while using a local engine. Add a time window, choose
+weekdays, set a time zone such as `America/Regina` and enter upload and
+download limits. Validate and save, then enable the local automation
+schedule in Settings. Restart the engine to reload subsequent edits.
+Desktop writes a private `automation.json` next to its engine configuration.
+The daemon checks the proposed file before Desktop replaces the old one.
+The editor preserves existing jobs and the original `quiet` window.
+
+Servers accept an optional `calendar` array of up to 32 windows with the
+same fields as `quiet`. The lowest nonzero active limit wins independently
+in each direction. On Linux only, a window may also require a discharging
+battery with `"on_battery": true`, an interface in the up state with
+`"interface_up": "eth0"` or an active ALSA playback stream with
+`"audio_playing": true`. All conditions must hold. Missing signals leave
+the window inactive. Audio activity can include unrelated applications.
+Use marker files for playback on another device.
+
+The optional feed fields `"save_results": true` and `"inbox_only": true`
+enable local search without submitting any transfer. The Desktop feed editor
+uses both. The server contacts the selected feed even in inbox-only mode.
+Keep the schedule private because it contains source URLs. The local ledger
+stores a title excerpt, info hash, job, timestamp and receipt key. Titles
+can reveal interests. Scans trim saved results to 5,000 entries and 30 days.
+A disabled source can leave earlier results on disk.
+
+```sh
+torrentngd automation validate /private/automation.json
+torrentngd automation inbox "search words"
+torrentngd automation review
+torrentngd automation actions RECEIPT
+```
+
+**Review jobs** shows recent uncertain submissions. Check the server first,
+then release an item for the next scan. Release fails during submission.
+Unattended category cycles, competing targets and moves to the current
+location are checked before dispatch. The workflow run records the actor,
+reason and correlation ID. Scheduled runs use the job receipt as the ID.
+The action log retains the API's bounded samples and pending job IDs.
+For a large action, compare the samples with the full totals in workflow
+history. A queued job can still fail after acceptance.

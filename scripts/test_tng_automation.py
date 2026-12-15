@@ -29,7 +29,7 @@ class Feed(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(
             b"<rss><channel><item><title>Practice</title><link>magnet:?xt=urn:btih:"
-            + b"1" * 40
+            + (b"2" if self.path == "/search" else b"1") * 40
             + b"&amp;dn=Example</link></item></channel></rss>"
         )
 
@@ -83,7 +83,21 @@ class Automation(unittest.TestCase):
             {
                 "id": "news",
                 "every_seconds": 5,
-                "task": {"kind": "feed", "url": f"http://127.0.0.1:{server.server_port}/"},
+                "task": {
+                    "kind": "feed",
+                    "url": f"http://127.0.0.1:{server.server_port}/",
+                    "save_results": True,
+                },
+            },
+            {
+                "id": "search",
+                "every_seconds": 5,
+                "task": {
+                    "kind": "feed",
+                    "url": f"http://127.0.0.1:{server.server_port}/search",
+                    "save_results": True,
+                    "inbox_only": True,
+                },
             },
             {"id": "sort", "every_seconds": 5, "task": {"kind": "workflow", "rule": "sort"}},
         ]
@@ -138,6 +152,22 @@ class Automation(unittest.TestCase):
                     all(r["state"] in ("pausedDL", "stoppedDL", "metaDL", "stoppedUP") for r in items())
                 )
                 self.assertEqual(set(server.auth), {None})
+                saved = subprocess.check_output([binary, "automation", "inbox", "prac"], text=True)
+                self.assertNotIn("magnet:", saved)
+                self.assertNotIn(session.token, saved)
+                self.assertEqual(
+                    {json.loads(row)["hash"] for row in saved.splitlines()}, {"1" * 40, "2" * 40}
+                )
+                self.assertFalse(query("SELECT key FROM receipts WHERE job='search'"))
+                runs = session.call("/api/v1/workflow-runs")
+                applied = next(r for r in runs if r["applied_total"] and r["rule_id"] == "sort")
+                self.assertEqual(
+                    (applied["actor"], applied["reason"], applied["job"]), ("daemon", "schedule", "sort")
+                )
+                evidence = subprocess.check_output(
+                    [binary, "automation", "actions", applied["correlation_id"]], text=True
+                )
+                self.assertIn("applied", evidence)
                 self.assertEqual(
                     query(
                         "select count(*) from receipts where status='applied' and kind in ('watch','feed')"
@@ -163,6 +193,16 @@ class Automation(unittest.TestCase):
                 receipts = subprocess.check_output([binary, "automation"], text=True)
                 self.assertIn(key, receipts)
                 self.assertNotIn(session.token, receipts)
+                from tng_state import lease
+
+                with lease(db.parent / ".automation-submit.lock"):
+                    self.assertNotEqual(
+                        subprocess.run(
+                            [binary, "automation", "retry", key], capture_output=True, check=False
+                        ).returncode,
+                        0,
+                    )
+                self.assertIn(key, subprocess.check_output([binary, "automation", "review"], text=True))
                 subprocess.run([binary, "automation", "retry", key], check=True, capture_output=True)
                 wait_for(
                     lambda: query("select key from receipts where status='unconfirmed'") == [(key,)],

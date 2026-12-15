@@ -253,7 +253,11 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
     let log =
         std::fs::File::create(&log_path).map_err(|e| format!("cannot open engine log: {e}"))?;
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
-    let mut child = Command::new(&bin)
+    let mut command = Command::new(&bin);
+    if local.automation {
+        command.env("TORRENTNG_AUTOMATION_FILE", crate::schedule::file(local));
+    }
+    let mut child = command
         .env("TORRENTNGD_CONFIG", &cfg_path)
         .env("TORRENTNGD_DESKTOP_READY", &ready)
         .stdin(Stdio::null())

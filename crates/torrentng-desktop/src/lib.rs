@@ -14,6 +14,7 @@ pub mod locale;
 pub mod model;
 pub mod open;
 pub mod recovery;
+pub mod schedule;
 pub mod sync;
 pub mod theme;
 mod tools;

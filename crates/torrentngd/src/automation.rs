@@ -26,6 +26,8 @@ pub(crate) struct Plan {
     #[serde(default)]
     jobs: Vec<Job>,
     quiet: Option<Quiet>,
+    #[serde(default)]
+    calendar: Vec<Quiet>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +48,10 @@ enum Task {
     },
     Feed {
         url: String,
+        #[serde(default)]
+        save_results: bool,
+        #[serde(default)]
+        inbox_only: bool,
     },
     Workflow {
         rule: String,
@@ -62,6 +68,10 @@ struct Quiet {
     upload_kib: u32,
     #[serde(default)]
     when_present: Vec<PathBuf>,
+    on_battery: Option<bool>,
+    interface_up: Option<String>,
+    #[serde(default)]
+    audio_playing: bool,
 }
 fn minute(text: &str) -> Result<i16> {
     let (h, m) = text.split_once(':').context("use HH:MM")?;
@@ -90,12 +100,63 @@ impl Quiet {
                 return Ok(false);
             }
         }
+        if let Some(name) = &self.interface_up {
+            let path = Path::new("/sys/class/net").join(name).join("operstate");
+            if !std::fs::read_to_string(path).is_ok_and(|v| v.trim() == "up") {
+                return Ok(false);
+            }
+        }
+        if self
+            .on_battery
+            .is_some_and(|required| battery_state() != Some(required))
+        {
+            return Ok(false);
+        }
+        if self.audio_playing && !audio_playing() {
+            return Ok(false);
+        }
         Ok(true)
     }
     fn limits(&self) -> Value {
         json!({"speed_limits_mode":true,"download_limit":i64::from(self.download_kib)*1024,"upload_limit":i64::from(self.upload_kib)*1024})
     }
 }
+fn battery_state() -> Option<bool> {
+    let mut detected = false;
+    for entry in std::fs::read_dir("/sys/class/power_supply").ok()?.flatten() {
+        let dir = entry.path();
+        if !std::fs::read_to_string(dir.join("type")).is_ok_and(|v| v.trim() == "Battery") {
+            continue;
+        }
+        if let Ok(status) = std::fs::read_to_string(dir.join("status")) {
+            match status.trim() {
+                "Discharging" => return Some(true),
+                "Charging" | "Full" | "Not charging" => detected = true,
+                _ => {}
+            }
+        }
+    }
+    detected.then_some(false)
+}
+fn audio_playing() -> bool {
+    fn children(dir: &Path, prefix: &'static str) -> impl Iterator<Item = PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(move |e| e.file_name().to_string_lossy().starts_with(prefix))
+            .map(|e| e.path())
+    }
+    children(Path::new("/proc/asound"), "card")
+        .flat_map(|p| children(&p, "pcm"))
+        .filter(|p| p.to_string_lossy().ends_with('p'))
+        .flat_map(|p| children(&p, "sub"))
+        .any(|s| {
+            std::fs::read_to_string(s.join("status"))
+                .is_ok_and(|v| v.lines().any(|line| line.trim() == "state: RUNNING"))
+        })
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=96).contains(&id.len())
         && id
@@ -107,12 +168,37 @@ impl Plan {
         let Some(path) = std::env::var_os("TORRENTNG_AUTOMATION_FILE") else {
             return Ok(None);
         };
-        let raw = rt_storage::read_file_no_follow_limited(Path::new(&path), 256 * 1024)?;
+        Self::read(Path::new(&path)).map(Some)
+    }
+    fn read(path: &Path) -> Result<Self> {
+        let raw = rt_storage::read_file_no_follow_limited(path, 256 * 1024)?;
         // Keep feed credentials and paths out of startup errors.
         let plan: Self = serde_json::from_slice(&raw)
             .map_err(|e| anyhow::anyhow!("invalid automation settings at line {}", e.line()))?;
         plan.validate()?;
-        Ok(Some(plan))
+        Ok(plan)
+    }
+    fn target(&self, now: Timestamp) -> Result<Option<Value>> {
+        // The tightest nonzero cap wins independently in each direction.
+        let mut active: Option<Value> = None;
+        for q in self.quiet.iter().chain(&self.calendar) {
+            if !q.active(now)? {
+                continue;
+            }
+            let limits = q.limits();
+            if let Some(ref mut merged) = active {
+                for field in ["download_limit", "upload_limit"] {
+                    let old = merged[field].as_i64().unwrap_or_default();
+                    let new = limits[field].as_i64().unwrap_or_default();
+                    if old == 0 || (new > 0 && new < old) {
+                        merged[field] = json!(new);
+                    }
+                }
+            } else {
+                active = Some(limits)
+            }
+        }
+        Ok(active)
     }
     fn validate(&self) -> Result<()> {
         ensure!(self.jobs.len() <= 32, "too many automation jobs");
@@ -134,7 +220,15 @@ impl Plan {
                         && category.as_ref().is_none_or(|s| s.len() <= 128),
                     "invalid watch paths or category"
                 ),
-                Task::Feed { url } => {
+                Task::Feed {
+                    url,
+                    save_results,
+                    inbox_only,
+                } => {
+                    ensure!(
+                        !*inbox_only || *save_results,
+                        "inbox-only feeds need saved results"
+                    );
                     let parsed = url::Url::parse(url)?;
                     ensure!(
                         parsed.username().is_empty()
@@ -149,7 +243,17 @@ impl Plan {
                 Task::Workflow { rule } => ensure!(valid_id(rule), "invalid workflow ID"),
             }
         }
-        if let Some(q) = &self.quiet {
+        ensure!(self.calendar.len() <= 32, "too many calendar windows");
+        for q in self.quiet.iter().chain(&self.calendar) {
+            ensure!(
+                q.interface_up.as_deref().is_none_or(valid_id),
+                "invalid interface"
+            );
+            ensure!(
+                cfg!(target_os = "linux")
+                    || (q.interface_up.is_none() && q.on_battery.is_none() && !q.audio_playing),
+                "hardware conditions require Linux"
+            );
             TimeZone::get(&q.timezone)?;
             ensure!(
                 !q.days.is_empty()
@@ -167,12 +271,21 @@ impl Plan {
         dir: &Path,
     ) -> Result<tokio::sync::oneshot::Sender<()>> {
         let db = ledger(dir)?;
+        let submission = dir.join(".automation-submit.lock");
         let token = uuid::Uuid::new_v4().simple().to_string();
         state.api_tokens = Arc::new(vec![token.clone()]);
         let egress = state.egress_policy;
         let api = Api {
             router: rt_api_native::build_router(state),
             token,
+            workflow_ids: self
+                .jobs
+                .iter()
+                .filter_map(|j| match &j.task {
+                    Task::Workflow { rule } => Some(rule.clone()),
+                    _ => None,
+                })
+                .collect(),
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let runtime = tokio::runtime::Handle::current();
@@ -186,6 +299,7 @@ impl Plan {
                         db,
                         api,
                         egress,
+                        submission,
                         seen: HashMap::new(),
                     };
                     tokio::select! {biased; _=rx=>{},_=runner.run(self)=>{}}
@@ -197,20 +311,33 @@ impl Plan {
 struct Api {
     router: Router,
     token: String,
+    workflow_ids: Vec<String>,
 }
 impl Api {
     async fn call(&self, method: &str, path: &str, data: Value) -> Result<Value> {
+        self.dispatch(method, path, data, None).await
+    }
+    async fn dispatch(
+        &self,
+        method: &str,
+        path: &str,
+        data: Value,
+        origin: Option<rt_api_native::handlers::AutomationOrigin>,
+    ) -> Result<Value> {
         let body = if data.is_null() {
             Body::empty()
         } else {
             Body::from(serde_json::to_vec(&data)?)
         };
-        let req = Request::builder()
+        let mut req = Request::builder()
             .method(method)
             .uri(format!("/api/v1/{path}"))
             .header("authorization", format!("Bearer {}", self.token))
             .header("content-type", "application/json")
             .body(body)?;
+        if let Some(context) = origin {
+            req.extensions_mut().insert(context);
+        }
         let response = self.router.clone().oneshot(req).await.unwrap();
         ensure!(response.status().is_success(), "job rejected");
         let raw = to_bytes(response.into_body(), 1024 * 1024).await?;
@@ -228,10 +355,28 @@ fn ledger(root: &Path) -> Result<Connection> {
     conn.execute_batch("PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS receipts(key TEXT PRIMARY KEY, job TEXT, kind TEXT, status TEXT, stamp INTEGER);
         CREATE TABLE IF NOT EXISTS runs(job TEXT PRIMARY KEY, stamp INTEGER, status TEXT);
-        CREATE TABLE IF NOT EXISTS quiet(id INTEGER PRIMARY KEY, value TEXT);")?;
+        CREATE TABLE IF NOT EXISTS quiet(id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS feed_results(key TEXT PRIMARY KEY, job TEXT, stamp INTEGER, title TEXT, hash TEXT);
+        CREATE TABLE IF NOT EXISTS actions(receipt TEXT, subject TEXT, outcome TEXT, PRIMARY KEY(receipt,subject,outcome));
+        CREATE INDEX IF NOT EXISTS feed_age ON feed_results(stamp);
+        CREATE INDEX IF NOT EXISTS receipts_age ON receipts(kind,status,stamp);
+        CREATE TRIGGER IF NOT EXISTS clear_receipt_actions AFTER DELETE ON receipts BEGIN
+          DELETE FROM actions WHERE receipt=old.key;
+        END;")?;
     Ok(conn)
 }
 pub(crate) fn inspect(root: &Path, args: &[String]) -> Result<()> {
+    if let [cmd, path] = args {
+        if cmd == "validate" {
+            let plan = Plan::read(Path::new(path))?;
+            println!(
+                "{} jobs, {} windows",
+                plan.jobs.len(),
+                plan.calendar.len() + usize::from(plan.quiet.is_some())
+            );
+            return Ok(());
+        }
+    }
     let db = ledger(root)?;
     match args {
         [] => {
@@ -252,11 +397,44 @@ pub(crate) fn inspect(root: &Path, args: &[String]) -> Result<()> {
                 }
             }
         }
+        [cmd] if cmd == "review" => {
+            let mut stmt=db.prepare("SELECT key,job,kind,status,stamp FROM receipts WHERE status IN ('unconfirmed','review') ORDER BY stamp DESC LIMIT 200")?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                println!(
+                    "{}",
+                    json!({"receipt":r.get::<_,String>(0)?,"job":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"timestamp":r.get::<_,i64>(4)?})
+                );
+            }
+        }
+        [cmd, search @ ..] if cmd == "inbox" && search.len() <= 1 => {
+            let mut stmt=db.prepare("SELECT f.job,f.stamp,f.title,f.hash,coalesce(r.status,'saved'),f.key FROM feed_results f LEFT JOIN receipts r ON r.key=f.key WHERE instr(lower(f.title),lower(?1))>0 ORDER BY f.stamp DESC LIMIT 200")?;
+            let mut rows = stmt.query([search.first().map(String::as_str).unwrap_or("")])?;
+            while let Some(row) = rows.next()? {
+                println!(
+                    "{}",
+                    json!({"job":row.get::<_,String>(0)?,"timestamp":row.get::<_,i64>(1)?,"title":row.get::<_,String>(2)?,"hash":row.get::<_,String>(3)?,"status":row.get::<_,String>(4)?,"receipt":row.get::<_,String>(5)?})
+                );
+            }
+        }
+        [cmd, key] if cmd == "actions" => {
+            let mut stmt = db.prepare(
+                "SELECT subject,outcome FROM actions WHERE receipt=?1 ORDER BY subject LIMIT 1000",
+            )?;
+            let mut rows = stmt.query([key])?;
+            while let Some(row) = rows.next()? {
+                println!("{} {}", row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+            }
+        }
         [cmd, key] if cmd == "retry" => {
+            let _idle = rt_storage::acquire_lease(&root.join(".automation-submit.lock"))
+                .context("automation submission in progress")?;
             ensure!(db.execute("DELETE FROM receipts WHERE key=?1 AND kind IN ('feed','watch') AND status IN ('unconfirmed','review')",[key])?==1,"no eligible receipt");
             println!("Released for the next scheduled scan.");
         }
-        _ => bail!("usage: torrentngd automation [retry RECEIPT]"),
+        _ => {
+            bail!("usage: torrentngd automation [inbox [QUERY] | actions RECEIPT | retry RECEIPT]")
+        }
     }
     Ok(())
 }
@@ -268,20 +446,18 @@ struct Override {
 }
 struct Runner {
     api: Api,
+    submission: PathBuf,
     db: Connection,
     egress: rt_engine::OutboundEgressPolicy,
     seen: HashMap<String, HashMap<PathBuf, (u64, std::time::SystemTime)>>,
 }
 impl Runner {
-    async fn quiet(&self, quiet: Option<&Quiet>, now: Timestamp) -> Result<()> {
+    async fn quiet(&self, plan: &Plan, now: Timestamp) -> Result<()> {
         let saved: Option<String> = self
             .db
             .query_row("SELECT value FROM quiet WHERE id=1", [], |r| r.get(0))
             .optional()?;
-        let target = match quiet {
-            Some(q) if q.active(now)? => Some(q.limits()),
-            _ => None,
-        };
+        let target = plan.target(now)?;
         if saved.is_none() && target.is_none() {
             return Ok(());
         }
@@ -328,7 +504,7 @@ impl Runner {
     async fn run(mut self, plan: Plan) {
         loop {
             let now = Timestamp::now();
-            if self.quiet(plan.quiet.as_ref(), now).await.is_err() {
+            if self.quiet(&plan, now).await.is_err() {
                 tracing::warn!("could not reconcile scheduled speed limits");
             }
             for job in &plan.jobs {
@@ -366,7 +542,11 @@ impl Runner {
                 self.watch(&job.id, directory, save_path, category, *start)
                     .await
             }
-            Task::Feed { url } => self.feed(&job.id, url).await,
+            Task::Feed {
+                url,
+                save_results,
+                inbox_only,
+            } => self.feed(&job.id, url, *save_results, *inbox_only).await,
         };
         self.db.execute(
             "UPDATE runs SET status=?2 WHERE job=?1",
@@ -386,6 +566,8 @@ impl Runner {
         path: &str,
         body: Value,
     ) -> Result<bool> {
+        // A simultaneous recovery request must never release a live submission.
+        let _submitting = rt_storage::acquire_lease(&self.submission)?;
         let key = receipt_key(job, identity);
         let n = self.db.execute(
             "INSERT OR IGNORE INTO receipts VALUES(?1,?2,?3,'unconfirmed',?4)",
@@ -394,13 +576,43 @@ impl Runner {
         if n == 0 {
             return Ok(false);
         }
-        let response = self.api.call("POST", path, body).await?;
+        let origin = (kind == "workflow").then(|| rt_api_native::handlers::AutomationOrigin {
+            job: job.into(),
+            receipt: key.clone(),
+            scheduled: self.api.workflow_ids.clone(),
+        });
+        let response = match self.api.dispatch("POST", path, body, origin).await {
+            Ok(v) => v,
+            Err(e) => {
+                if kind == "workflow" {
+                    self.db
+                        .execute("UPDATE receipts SET status='review' WHERE key=?1", [&key])?;
+                }
+                return Err(e);
+            }
+        };
+        let tx = self.db.unchecked_transaction()?;
+        for field in ["applied", "pending_jobs", "matched"] {
+            for subject in response[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| valid_id(s))
+            {
+                tx.execute(
+                    "INSERT OR IGNORE INTO actions VALUES(?1,?2,?3)",
+                    params![key, subject, field],
+                )?;
+            }
+        }
         let good = response["errors_total"].as_u64().unwrap_or(0) == 0
             && (kind != "feed" || response["applied_total"].as_u64().unwrap_or(0) > 0);
-        self.db.execute(
+        tx.execute(
             "UPDATE receipts SET status=?2 WHERE key=?1",
             params![key, if good { "applied" } else { "review" }],
         )?;
+        tx.commit()?;
         ensure!(good, "action needs review");
         Ok(true)
     }
@@ -475,7 +687,7 @@ impl Runner {
             |r| r.get(0),
         )?)
     }
-    async fn feed(&self, id: &str, url: &str) -> Result<()> {
+    async fn feed(&self, id: &str, url: &str, save_results: bool, inbox_only: bool) -> Result<()> {
         let bytes = self
             .egress
             .fetch_torrent_url(url)
@@ -494,7 +706,30 @@ impl Runner {
                 (_, Some(hash)) => hash.as_slice(),
                 _ => continue,
             };
-            if self.known(id, hash)? {
+            if save_results {
+                // Retain neither magnet URLs nor source URLs. Keep the first sighting.
+                let safe = title
+                    .split_whitespace()
+                    .filter(|v| !v.contains("://") && !v.contains('?') && !v.contains('='))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(256)
+                    .collect::<String>();
+                let hex = hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                self.db.execute(
+                    "INSERT OR IGNORE INTO feed_results VALUES(?1,?2,?3,?4,?5)",
+                    params![
+                        receipt_key(id, hash),
+                        id,
+                        Timestamp::now().as_second(),
+                        safe,
+                        hex
+                    ],
+                )?;
+            }
+            if inbox_only || self.known(id, hash)? {
                 continue;
             }
             let mut data = json!({"title":title,"link":link,"dry_run":true});
@@ -514,6 +749,9 @@ impl Runner {
             if count >= 32 {
                 break;
             }
+        }
+        if save_results {
+            self.db.execute("DELETE FROM feed_results WHERE stamp<?1 OR rowid IN (SELECT rowid FROM feed_results ORDER BY stamp DESC,rowid DESC LIMIT -1 OFFSET 5000)",[Timestamp::now().as_second()-30*86400])?;
         }
         ensure!(!review, "feed action needs review");
         Ok(())
@@ -569,6 +807,28 @@ fn feed_items(text: &str) -> Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn calendar_combines_limits_and_rejects_invalid_conditions() {
+        let first = json!({"timezone":"UTC","days":[1],"start":"05:00","end":"08:00","download_kib":0,"upload_kib":30});
+        let mut second = first.clone();
+        second["download_kib"] = json!(10);
+        second["upload_kib"] = json!(80);
+        let mut plan: Plan =
+            serde_json::from_value(json!({"quiet":first,"calendar":[second]})).unwrap();
+        plan.validate().unwrap();
+        let limits = plan
+            .target("2026-03-09T06:00:00Z".parse().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(limits["upload_limit"], 30720);
+        assert_eq!(limits["download_limit"], 10240);
+        assert!(plan
+            .target("2026-03-09T08:00:00Z".parse().unwrap())
+            .unwrap()
+            .is_none());
+        plan.calendar[0].interface_up = Some("../net".into());
+        assert!(plan.validate().is_err());
+    }
     #[test]
     fn overnight_is_owned_by_the_start_day_across_dst() {
         let q:Quiet=serde_json::from_value(json!({"timezone":"America/New_York","days":[6],"start":"23:00","end":"03:30","download_kib":8,"upload_kib":1})).unwrap();
