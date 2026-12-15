@@ -66,6 +66,89 @@ class FunctionOrderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "training manifest"):
             pair.select(self.order, "0001 T other")
 
+    def test_train_and_pack_keep_ordinary_and_experimental_links_separate(self):
+        self.generate()
+        out = self.root / "trained"
+        args = ["a.o", "-o", str(self.root / "executable")]
+        def link(argv, **kwargs):
+            dest = Path(argv[argv.index("-o") + 1])
+            bits = bytes([any("symbol-ordering-file" in flag for flag in argv),
+                          "-Wl,-z,pack-relative-relocs" in argv, "-Wl,--emit-relocs" in argv])
+            dest.write_bytes(bits)
+        def train(planner, folder, bolt, merge, cpus, count):
+            self.assertEqual(count, 2)
+            self.assertEqual(planner.read_bytes(), bytes([0, 0, 1]))
+            metadata = json.loads(self.sidecar.read_text())
+            metadata.update(format="torrentng-exact-layout-v1", input_binary_sha256=sha256(planner))
+            self.sidecar.write_text(json.dumps(metadata))
+            return self.order
+        def inspect(argv, **kwargs):
+            return "0 t hot\n1 T warm" if argv[0] == "nm" else "(RELR) GLIBC_ABI_DT_RELR"
+        with patch.object(pair.shutil, "which", return_value="cc"), \
+                patch.object(pair.subprocess, "check_output", side_effect=inspect), \
+                patch.object(pair.subprocess, "run", side_effect=link), \
+                patch.object(layout, "train_exact", side_effect=train):
+            pair.link_pair(args, None, out, train_parts=2, packed=True)
+        for ordered, name in enumerate(["ordinary", "ordered"]):
+            self.assertEqual((out / name).read_bytes(), bytes([ordered, 0, 0]))
+            self.assertEqual((out / (name + "-relr")).read_bytes(), bytes([ordered, 1, 0]))
+        self.assertEqual((self.root / "executable").read_bytes(), bytes([0, 0, 0]))
+        for order, count in [(None, None), (self.order, 2)]:
+            with self.assertRaisesRegex(ValueError, "exclusively"):
+                pair.link_pair(args, order, out, train_parts=count)
+
+    def test_packed_links_require_both_dynamic_table_and_loader_marker(self):
+        for info in ["(RELR)", "GLIBC_ABI_DT_RELR", ""]:
+            with patch.object(pair.subprocess, "check_output", return_value=info):
+                with self.assertRaisesRegex(ValueError, "loader ABI"):
+                    pair.verify_packed(self.binary)
+
+    def test_partitions_keep_aliases_and_number_local_symbols(self):
+        table = "0001 t local\n0001 T alias\n0002 t local\n0003 T another\n0004 R data"
+        self.assertEqual(layout.symbol_partitions(table, 2),
+                         [["local/1", "alias", "another"], ["local/2"]])
+        for count in (-1, 0, 4, 17):
+            with self.assertRaises(ValueError):
+                layout.symbol_partitions(table, count)
+
+    def test_standalone_layout_is_not_a_pgoprofile_order(self):
+        self.generate()
+        metadata = json.loads(self.sidecar.read_text())
+        metadata["format"] = "torrentng-exact-layout-v1"
+        self.sidecar.write_text(json.dumps(metadata))
+        with self.assertRaisesRegex(ValueError, "manifest|function order|format"):
+            layout.validate(self.order, self.root, self.profile)
+
+    def test_exact_order_requires_a_matching_relocation_link(self):
+        self.generate()
+        info = json.loads(self.sidecar.read_text())
+        info.update(format="torrentng-exact-layout-v1", input_binary_sha256=sha256(self.binary))
+        self.sidecar.write_text(json.dumps(info))
+        table = "0000 T warm\n0001 t hot"
+        with self.assertRaisesRegex(ValueError, "all ranked"):
+            pair.select(self.order, "0000 T warm")
+        def link(argv, **kwargs):
+            target = Path(argv[argv.index("-o") + 1])
+            target.write_bytes(self.binary.read_bytes() if "-Wl,--emit-relocs" in argv else b"linked")
+        args = ["a.o", "-fuse-ld=lld", "-o", str(self.root / "regular")]
+        with patch.object(pair.shutil, "which", return_value="cc"), \
+                patch.object(pair.subprocess, "check_output", return_value=table), \
+                patch.object(pair.subprocess, "run", side_effect=link):
+            pair.link_pair(args, self.order, self.root / "match")
+            self.assertTrue((self.root / "match/ordered").exists())
+            self.binary.write_bytes(b"other objects")
+            with self.assertRaisesRegex(ValueError, "Different linker inputs"):
+                pair.link_pair(args, self.order, self.root / "stale")
+            self.assertFalse((self.root / "stale/ordered").exists())
+
+    def test_exact_order_requires_nonempty_profiles_for_every_workload(self):
+        def run(argv, **kwargs):
+            if "-instrument" in argv:
+                (self.root / "raw/sample.fdata").write_text("one")
+        with self.assertRaisesRegex(ValueError, "per training daemon"):
+            layout.collect_profile(run, self.binary, self.root, [{"mib": 1, "mib_per_second": 1,
+                "peers": 1, "window": 1, "pattern": "random"}] * 2, self.bolt, self.bolt, None)
+
     def test_exploratory_layout_relinks_same_objects_and_keeps_original(self):
         self.generate()
         output = self.root / "pair"

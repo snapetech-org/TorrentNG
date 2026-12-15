@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generate and validate an experimental PGO link order from a pinned BOLT profile.
+"""Plan experimental PGO or exact-link function orders using BOLT.
 
-This uses BOLT as a layout planner; its rewritten output is never executed or
-installed. Every resulting build still needs independent paired qualification.
+Only instrumented training processes run BOLT code. The comparison uses
+ordinary and ordered linker outputs. Exact orders cannot enter PGO validation.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def train(pgo_profile, repo, output, target, corpus, bolt, merge_fdata, client_cpus=None, features="default", optimization_level="s"):
-    """Build an immutable input and collect the standard four-shape profile."""
+    """Build an immutable input and collect the specified training profile."""
     repo, output = Path(repo).resolve(), Path(output).resolve()
     pgo_profile = Path(pgo_profile).resolve()
     features = feature_identity(features)
@@ -79,26 +79,8 @@ def train(pgo_profile, repo, output, target, corpus, bolt, merge_fdata, client_c
         build["binary_link_args"] = ["-Clink-arg=-Wl,--emit-relocs"]
         build_path = output / "input.manifest.json"
         build_path.write_text(json.dumps(build, indent=2) + "\n")
-        raw = output / "raw"
-        raw.mkdir()
-        instrumented = output / "torrentngd.instrumented"
-        run([bolt_path, binary, "-instrument", "-o", instrumented,
-             "-instrumentation-file=" + str(raw / "profile.fdata"),
-             "-instrumentation-file-append-pid", "-instrumentation-binpath=" + str(instrumented)])
-        for index, workload in enumerate(workloads):
-            argv = [sys.executable, REPO / "scripts/native_seed_cpu_ram_probe.py", "--client",
-                    "training=torrentngd:" + str(instrumented), "--allow-single-client",
-                    "--repeats", "1", "--output", output / f"training-{index}",
-                    *workload_args(workload), *workload_environment(workload)]
-            if client_cpus:
-                argv += ["--client-cpus", client_cpus]
-            run(argv)
-        profiles = sorted(raw.glob("*.fdata*"))
-        if not profiles:
-            raise ValueError("BOLT training produced no daemon profiles")
-        merged = output / "seed.fdata"
-        with merged.open("w") as stream:
-            run([merge_path, *profiles], stdout=stream)
+        instrumented, merged = collect_profile(
+            run, binary, output, workloads, bolt_path, merge_path, client_cpus)
     if source_digest(repo) != before["source_digest"]:
         raise ValueError("source changed during layout training")
     record = {"format": "torrentng-bolt-experiment-v1", "input_binary_sha256": sha256(binary),
@@ -111,6 +93,101 @@ def train(pgo_profile, repo, output, target, corpus, bolt, merge_fdata, client_c
     profile_path.write_text(json.dumps(record, indent=2) + "\n")
     order = output / "function-order.txt"
     generate(binary, build_path, merged, profile_path, order, bolt_path)
+    return order
+
+
+def collect_profile(run, binary, output, workloads, bolt_path, merge_path, client_cpus, bolt_args=(), probe_args=()):
+    raw = output / "raw"
+    raw.mkdir()
+    instrumented = output / "torrentngd.instrumented"
+    run([bolt_path, binary, *bolt_args, "-instrument", "-o", instrumented,
+         "-instrumentation-file=" + str(raw / "profile.fdata"),
+         "-instrumentation-file-append-pid", "-instrumentation-binpath=" + str(instrumented)])
+    for index, workload in enumerate(workloads):
+        argv = [sys.executable, REPO / "scripts/native_seed_cpu_ram_probe.py", "--client",
+                "training=torrentngd:" + str(instrumented), "--allow-single-client",
+                "--repeats", "1", "--output", output / f"training-{index}",
+                *workload_args(workload), *workload_environment(workload), *probe_args]
+        if client_cpus:
+            argv += ["--client-cpus", client_cpus]
+        run(argv)
+    profiles = sorted(raw.glob("*.fdata*"))
+    if not profiles or len(profiles) != len(workloads) or not all(p.stat().st_size for p in profiles):
+        raise ValueError("Expected one nonempty BOLT profile per training daemon")
+    merged = output / "seed.fdata"
+    with merged.open("w") as stream:
+        run([merge_path, *profiles], stdout=stream)
+    return instrumented, merged
+
+
+def symbol_partitions(table, parts):
+    """Keep aliases at a shared address together. BOLT numbers local symbols."""
+    by_address, locals_seen = {}, {}
+    for line in table.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) != 3 or fields[1] not in {"T", "t"}:
+            continue
+        address, kind, name = fields
+        if kind == "t":
+            locals_seen[name] = locals_seen.get(name, 0) + 1
+            name += "/" + str(locals_seen[name])
+        by_address.setdefault(address, []).append(name)
+    if not 1 <= parts <= min(len(by_address), 16):
+        raise ValueError("Invalid number of instrumentation partitions")
+    groups = [[] for _ in range(parts)]
+    for i, names in enumerate(by_address.values()):
+        groups[i % parts].extend(names)
+    return groups
+
+
+def train_exact(binary, output, bolt, merge_fdata, client_cpus, parts=1):
+    """Produce an experimental order for this specific unprofiled link."""
+    binary, output = binary.resolve(), output.resolve()
+    bolt_path, merge_path = shutil.which(bolt), shutil.which(merge_fdata)
+    if not bolt_path or not merge_path:
+        raise ValueError("Both BOLT and merge-fdata are required")
+    binary_hash = sha256(binary)
+    corpus = REPO / "certification/benchmarks/seed-rate-corpus.json"
+    workloads = json.loads(corpus.read_text())["training"]
+    output.mkdir(parents=True, exist_ok=False)
+    with (output / "training.log").open("x") as log:
+        def run(argv, stdout=log):
+            subprocess.run([str(arg) for arg in argv], cwd=REPO, stdout=stdout, stderr=log, check=True)
+        partitions = symbol_partitions(command("nm", "-n", "--defined-only", binary), parts)
+        profiles, records = [], []
+        for index, symbols in enumerate(partitions):
+            folder = output / f"part-{index}"
+            folder.mkdir()
+            selection = folder / "symbols.txt"
+            selection.write_text("\n".join(symbols) + "\n")
+            options = ["--no-threads"]
+            if parts > 1:
+                options += ["--funcs-file-no-regex=" + str(selection)]
+            instrumented, profile = collect_profile(
+                run, binary, folder, workloads, bolt_path, merge_path, client_cpus, options,
+                ["--warmup", "0", "--cooldown", "0"])
+            profiles.append(profile)
+            records.append(dict(symbols=len(symbols), symbols_sha256=sha256(selection),
+                                binary_sha256=sha256(instrumented), profile_sha256=sha256(profile)))
+        merged = output / "seed.fdata"
+        with merged.open("x") as stream:
+            run([merge_path, *profiles], stdout=stream)
+        order = output / "function-order.txt"
+        with tempfile.TemporaryDirectory(dir=output) as scratch:
+            raw = Path(scratch) / "raw.txt"
+            run([bolt_path, binary, "--no-threads", "-o", Path(scratch) / "plan.bolt",
+                 "-data=" + str(merged), "-reorder-blocks=ext-tsp", "-reorder-functions=cdsort",
+                 "-generate-function-order=" + str(raw)])
+            names = normalize_order(raw.read_text().splitlines(), command("nm", "--defined-only", binary))
+    if sha256(binary) != binary_hash:
+        raise ValueError("Planner input changed during training")
+    order.write_text("\n".join(names) + "\n")
+    record = dict(format="torrentng-exact-layout-v1", order_sha256=sha256(order),
+                  function_count=len(names), input_binary_sha256=binary_hash,
+                  partitions=records, profile_sha256=sha256(merged),
+                  training=workloads, bolt_version=command(bolt_path, "--version"),
+                  tool_sha256=sha256(bolt_path), merge_tool_sha256=sha256(merge_path))
+    Path(str(order) + ".manifest.json").write_text(json.dumps(record, indent=2) + "\n")
     return order
 
 
@@ -240,6 +317,13 @@ def main():
     collect.add_argument("--client-cpus")
     collect.add_argument("--features", default="default")
     collect.add_argument("--opt-level", choices=("s", "3"), default="s")
+    exact = sub.add_parser("train-exact", help="Train an experimental order bound to an ELF linked with --emit-relocs")
+    exact.add_argument("--binary", type=Path, required=True)
+    exact.add_argument("--output", type=Path, required=True)
+    exact.add_argument("--bolt", default="llvm-bolt-20")
+    exact.add_argument("--merge-fdata", default="merge-fdata-20")
+    exact.add_argument("--client-cpus")
+    exact.add_argument("--parts", type=int, default=1, help="Profile interleaved groups of functions in separate processes")
     create = sub.add_parser("generate")
     for name in ("binary", "binary-manifest", "bolt-profile", "profile-manifest", "output"):
         create.add_argument("--" + name, type=Path, required=True)
@@ -256,6 +340,8 @@ def main():
     if args.operation == "train":
         print(train(args.pgo_profile, args.repo, args.output, args.target_dir,
                     args.corpus, args.bolt, args.merge_fdata, args.client_cpus, args.features, args.opt_level))
+    elif args.operation == "train-exact":
+        print(train_exact(args.binary, args.output, args.bolt, args.merge_fdata, args.client_cpus, args.parts))
     elif args.operation == "generate":
         result = generate(args.binary, args.binary_manifest, args.bolt_profile,
                           args.profile_manifest, args.output, args.bolt)
