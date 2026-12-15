@@ -643,6 +643,63 @@ Hints stay within admitted nonurgent ranges, and successful NOWAIT
 probes never use them. Reopening a file starts with no history.
 This is a separate opt-in from unconditional prefetch (`1`).
 
+### Separate warm reads from cold misses
+
+On local Linux ext4, XFS and Btrfs, `TNG_STORAGE_PEER_READ_NOWAIT=hybrid`
+applies the existing sequential and scattered policies together. They
+have independent backoff counters. A burst of cold scatter misses cannot
+disable a sequential hit. Select `--hybrid-nowait LABEL` in the sweep.
+The trace and stall probes take `--hybrid-nowait` without a label.
+
+`TNG_STORAGE_SCATTER_PREFETCH` also accepts these experimental values
+for nonurgent worker reads. All are opt-in. A worker probes the funded
+ranges into its own frame with a single file lease. It retains complete
+blocks, submits advice on EAGAIN and finishes every remaining range with
+an exact read. A short result or other error stops probing. Path and file
+identity checks still apply. A failed inline probe contributes no data
+to the worker frame.
+
+| Setting | Sweep argument | Cache advice after a miss |
+| --- | --- | --- |
+| `miss` | `--miss-prefetch LABEL` | Only the requested block. |
+| `cluster` | `--cluster-prefetch LABEL` | The aligned 128 KiB region containing each full, aligned 16 KiB miss. |
+| `extent` | `--extent-prefetch LABEL` | The first miss can cover 256 KiB for 2–3 blocks, 512 KiB for 4–7 or 1 MiB for 8. Later misses get exact hints. |
+
+Short and unaligned blocks get exact hints. The two wider modes may
+populate adjacent file pages in the kernel cache. They never return
+unrequested bytes to a peer. The total advised length is below nine
+times the group's bytes. This bounds the hints. Kernel read-ahead,
+device requests and physical reads can differ. Sparse access, peers
+that disconnect early and shared disks can make the extra I/O costly.
+Use the exact mode as a control. Trace and stall accept `--miss-prefetch`
+and `--scatter 8` to exercise the worker path with larger groups.
+
+Compare `peer_read_worker_hits`, `peer_read_worker_misses`,
+`peer_read_worker_cold_groups` and `peer_read_worker_mixed_groups` in the
+storage metrics. Hits and misses count blocks. Cold groups missed every
+block. Mixed groups had both a hit and a miss. Incomplete probes can
+contribute to neither group count. Inline hit and fallback counts stay
+separate.
+
+### Match the work before the first byte
+
+The sweep retains the first-to-last-payload score. The additional
+`full_cpu_ns` and `full_s` cover the interval from the connected
+receiver's handshake through the final payload. With several peers this
+runs from the earliest start to the latest completion. `--os-counters`
+also records bytes read before the first payload sample.
+
+Use `--vary-requests` for a fresh, shared order in each round. The fixture
+stays constant. With one receiver and OS counters, `--read-checkpoint-mib 4`
+records cumulative process read bytes after 4 MiB arrives. Outstanding
+requests and kernel read-ahead can put reads ahead of delivery. The
+probe still verifies the full payload. For a block-backed filesystem,
+`--device-counters` brackets transfer and receiver verification with
+Linux diskstats for the fixture device. The totals include other activity
+on that device. Weighted I/O milliseconds divided by elapsed milliseconds
+estimate average requests in flight, including writes. Do not use these
+device totals as per-daemon attribution.
+
 ### Measuring memory with several active torrents
 
 For a Linux comparison of executable layout and allocator settings, run
@@ -659,6 +716,14 @@ taskset -c 5-8 python3 scripts/native_seed_multitorrent.py \
   --rtorrent /absolute/path/to/rtorrent --client-cpus 1-4 \
   --repeats 4 /absolute/path/to/new-multi.jsonl
 ```
+
+The optional `--lean` switch substitutes one glibc arena, verification
+chunks, a startup trim and hybrid reads for the untreated layout arm.
+In the single-torrent sweep, use `--one-arena LABEL` or `--two-arenas LABEL`
+and optionally `--trim-startup LABEL` to isolate those settings.
+`TNG_DAEMON_TRIM_STARTUP=1` asks glibc to release free pages once after
+building the router on Linux GNU system-allocator builds. The daemon
+does no periodic trimming.
 
 Use a compatible glibc loader for RELR. The `pure` and `layout` arms
 use identical runtime controls. The `packed` arm uses the same ordered

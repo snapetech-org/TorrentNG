@@ -151,7 +151,8 @@ class SweepReport(unittest.TestCase):
             if row["client"] == "new":
                 row.update(options)
         sweep.report(rows, "new", ["old", "new"], 10, [1])
-        for flag in (*options, "scatter_nowait", "nowait", "retained", "adaptive_prefetch", "prefetch", "two_arenas"):
+        for flag in (*options, "scatter_nowait", "nowait", "retained", "adaptive_prefetch", "prefetch",
+                     "cluster_prefetch", "extent_prefetch", "two_arenas"):
             broken = copy.deepcopy(rows)
             broken[0][flag] = flag not in options
             with self.assertRaises(ValueError, msg=flag):
@@ -204,6 +205,31 @@ class SweepReport(unittest.TestCase):
         rows[0].update(two_arenas=True, verify_chunks=False, kind="rtorrent")
         with self.assertRaisesRegex(ValueError, "allocator"):
             sweep.report(rows, "new", ["new", "old"], 10, [1])
+
+    def test_request_order_may_change_by_round_but_never_by_client(self):
+        rows = sample()
+        for row in rows:
+            row.update(seed=2**64 - 1, request_seed=(row["round"] - 2) % 2**64, vary_requests=True)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(request_seed=5), dict(vary_requests=False), dict(vary_requests=1)):
+            broken = copy.deepcopy(rows)
+            broken[0].update(change)
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+
+    def test_all_clients_must_sample_reads_at_the_same_payload_offset(self):
+        rows = sample()
+        for row in rows:
+            row.update(start_read_bytes=15, checkpoint_read_bytes=31, read_checkpoint_mib=4,
+                       process=dict(ticks_per_second=100, user_ticks=12, system_ticks=10, syscr=10, syscw=4,
+                                    minor_faults=1, major_faults=0, read_bytes=16, write_bytes=0))
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(read_checkpoint_mib=8), dict(checkpoint_read_bytes=14),
+                       dict(checkpoint_read_bytes=32), dict(start_read_bytes=None), dict(device={})):
+            broken = copy.deepcopy(rows)
+            broken[0].update(change)
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
 
     def test_diskstats_use_fixture_device_and_ignore_non_cumulative_inflight(self):
         rows = ["8 0 sda 10 0 5 0 0 0 0 0 0 0 0", "8 1 sda1 32 1 7 9 8 1 3 2 77 10 14 0 0 0 0"]

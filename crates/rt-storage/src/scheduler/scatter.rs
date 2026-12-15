@@ -1,5 +1,6 @@
 //! One admitted worker turn for independent, equal-sized peer blocks.
-//! The offsets stay in request order. No bytes between ranges are read.
+//! Only requested bytes enter the frame, in request order. Optional
+//! Linux read-around advice can populate adjacent kernel cache pages.
 use super::*;
 
 pub const MAX_PEER_SCATTER_BLOCKS: usize = 8;
@@ -55,10 +56,31 @@ pub(super) enum Prefetch {
     Always,
     Adaptive,
     OnMiss,
+    Cluster,
+    Extent,
 }
 
 #[cfg(target_os = "linux")]
 impl Prefetch {
+    // Only called after a real worker cache miss. Keep unaligned, partial
+    // and small requests exact. Never let tiny requests amplify read-ahead.
+    fn miss_range(self, offset: u64, len: usize, count: usize, first: bool) -> (u64, usize) {
+        if len != MAX_BLOCK_BYTES || !offset.is_multiple_of(MAX_BLOCK_BYTES as u64) {
+            return (offset, len);
+        }
+        let width = match self {
+            // One 128 KiB neighborhood per missing aligned block.
+            Self::Cluster => 8 * MAX_BLOCK_BYTES,
+            // Spend the wider hint only on the first miss. A group of
+            // 2/4/8 gets at most 256/512/1024 KiB plus exact later hints.
+            Self::Extent if first && (2..=MAX_PEER_SCATTER_BLOCKS).contains(&count) => {
+                (8 * MAX_BLOCK_BYTES) << count.ilog2()
+            }
+            _ => return (offset, len),
+        };
+        (offset & !(width as u64 - 1), width)
+    }
+
     pub(super) fn new(setting: Option<&str>, topology: Option<&StorageTopology>) -> Self {
         if !topology.is_some_and(|t| matches!(t.fs_type.as_deref(), Some("ext4" | "xfs" | "btrfs")))
         {
@@ -68,6 +90,8 @@ impl Prefetch {
             Some("1") => Self::Always,
             Some("adaptive") => Self::Adaptive,
             Some("miss") => Self::OnMiss,
+            Some("cluster") => Self::Cluster,
+            Some("extent") => Self::Extent,
             _ => Self::Off,
         }
     }
@@ -250,24 +274,29 @@ impl Read {
         // Mount, device, queue and frame permits are already held.
         #[cfg(target_os = "linux")]
         let hint = match self.prefetch {
-            Prefetch::Off | Prefetch::OnMiss => false,
+            Prefetch::Off | Prefetch::OnMiss | Prefetch::Cluster | Prefetch::Extent => false,
             Prefetch::Always => true,
             Prefetch::Adaptive => file.scatter_history().take_hint(),
         };
         #[cfg(target_os = "linux")]
-        let ready = if self.prefetch == Prefetch::OnMiss {
+        let ready = if matches!(
+            self.prefetch,
+            Prefetch::OnMiss | Prefetch::Cluster | Prefetch::Extent
+        ) {
+            let mut first = true;
             let result = probe_worker(
                 frame.as_mut_slice(),
                 &self.offsets[..self.count],
                 self.block_len,
                 |block, offset| preadv2_nowait(file.as_file(), block, offset),
                 |offset| {
-                    advise_page_cache(
-                        file.as_file(),
+                    let (offset, len) = self.prefetch.miss_range(
                         offset,
                         self.block_len,
-                        PageCacheAdvice::WillNeed,
-                    )
+                        self.count,
+                        std::mem::take(&mut first),
+                    );
+                    advise_page_cache(file.as_file(), offset, len, PageCacheAdvice::WillNeed)
                 },
             );
             let hits = result.ready.count_ones() as usize;
@@ -685,6 +714,42 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 mod worker_tests {
     use super::*;
+
+    #[test]
+    fn read_around_is_aligned_bounded_and_only_on_full_misses() {
+        let block = MAX_BLOCK_BYTES;
+        let offset = 95 * block as u64;
+        for count in 2..=MAX_PEER_SCATTER_BLOCKS {
+            for mode in [Prefetch::OnMiss, Prefetch::Cluster, Prefetch::Extent] {
+                let mut total = 0;
+                for i in 0..count {
+                    let (start, len) = mode.miss_range(offset, block, count, i == 0);
+                    assert!(start <= offset && start + len as u64 >= offset + block as u64);
+                    assert_eq!(start % len as u64, 0);
+                    assert!(len <= 1024 * 1024);
+                    total += len;
+                    if mode == Prefetch::OnMiss || (mode == Prefetch::Extent && i > 0) {
+                        assert_eq!((start, len), (offset, block));
+                    }
+                }
+                assert!(total < count * block * 9);
+                for (start, len) in [(offset, 1), (offset, block - 1), (offset + 1, block)] {
+                    assert_eq!(mode.miss_range(start, len, count, true), (start, len));
+                }
+            }
+        }
+        assert_eq!(
+            Prefetch::Cluster.miss_range(offset, block, 8, true).1,
+            128 << 10
+        );
+        assert_eq!(
+            Prefetch::Extent.miss_range(offset, block, 8, true).1,
+            1 << 20
+        );
+        for setting in ["cluster", "extent"] {
+            assert_eq!(Prefetch::new(Some(setting), None), Prefetch::Off);
+        }
+    }
 
     #[test]
     fn worker_hints_only_would_block_and_keeps_noncontiguous_hits() {

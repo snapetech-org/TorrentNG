@@ -125,7 +125,8 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Invalid upload drain or retained-read treatment")
         prefetch = row.get("prefetch", False)
         adaptive = row.get("adaptive_prefetch", False)
-        modes = (prefetch, adaptive, row.get("miss_prefetch", False))
+        modes = (prefetch, adaptive, row.get("miss_prefetch", False),
+                 row.get("cluster_prefetch", False), row.get("extent_prefetch", False))
         if (any(type(mode) is not bool for mode in modes) or sum(modes) > 1
                 or (any(modes) and identity[1] != "torrentngd")):
             raise ValueError("Invalid prefetch treatment")
@@ -168,8 +169,24 @@ def report(rows, candidate, labels, repeats, cases):
         if threads is not None:
             validate_threads(threads, row["cpu_ns"])
         timings = row.get("request_timings")
+        checkpoint = row.get("read_checkpoint_mib", 0)
+        measured = row.get("checkpoint_read_bytes")
+        if (type(checkpoint) is not int or not 0 <= checkpoint < spec["mib"]
+                or (not checkpoint and measured is not None)
+                or (checkpoint and (spec["peers"] != 1 or type(measured) is not int
+                                     or type(row.get("start_read_bytes")) is not int
+                                     or not counters or "read_bytes" not in counters
+                                     or not 0 <= row["start_read_bytes"] <= measured
+                                     <= row["start_read_bytes"] + counters["read_bytes"]))):
+            raise ValueError("Invalid read checkpoint")
+        vary = row.get("vary_requests", False)
+        request_seed = row.get("request_seed", row["seed"])
+        if (type(vary) is not bool or type(request_seed) is not int or (vary and "request_seed" not in row)
+                or request_seed != ((row["seed"] + pair - 1) % 2**64 if vary else row["seed"])):
+            raise ValueError("Unmatched request order")
         context = (threads is not None, spec, row["fixture_sha256"], row["seed"], row["client_cpus"],
-                   (counters["ticks_per_second"], "read_bytes" in counters) if counters is not None else None, timings is not None)
+                   (counters["ticks_per_second"], "read_bytes" in counters) if counters is not None else None,
+                   checkpoint, row.get("device") is not None, vary, timings is not None)
         if not row["fixture_sha256"] or context != config.setdefault(case, context):
             raise ValueError("Different fixture or workload in the same case")
         if row["bytes"] != spec["mib"] * 2**20 * spec["peers"]:

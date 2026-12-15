@@ -275,7 +275,7 @@ def drain_totals(lines, peers, size):
     return totals
 
 
-def measure(args, client, case, folder, fixture, torrent, ih, digest):
+def measure(args, client, case, folder, fixture, torrent, ih, digest, request_seed):
     label, kind, binary = client
     size = case["mib"] * MIB
     peers = case["peers"]
@@ -290,6 +290,10 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "adaptive"
     elif label in args.miss_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "miss"
+    elif label in args.cluster_prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "cluster"
+    elif label in args.extent_prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "extent"
     if label in args.drain:
         env["TNG_UPLOAD_DRAIN"] = "1"
     if label in args.retained:
@@ -365,10 +369,11 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         if peers == 1:
             result = seed.leecher(item["peer_port"], ih, size, folder / "receiver", digest,
                 args.timeout, sample, register_peer=register, rate=rate, window=case["window"],
-                request_pattern=case["pattern"], request_seed=args.seed, request_timings=args.request_timings)
+                request_pattern=case["pattern"], request_seed=request_seed, request_timings=args.request_timings,
+                read_checkpoint=args.read_checkpoint_mib * MIB)
         else:
             result = seed.concurrent_leechers(peers, item["peer_port"], ih, size, folder,
-                digest, args.timeout, sample, register, rate, case["window"], case["pattern"], args.seed,
+                digest, args.timeout, sample, register, rate, case["window"], case["pattern"], request_seed,
                 request_timings=args.request_timings, same_order=case.get("same_order", False))
         device = None
         if args.device_counters:
@@ -402,6 +407,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                     handoff_stats = handoff_totals(log, peers, handoff)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
+                    cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
                     one_arena=label in args.one_arena, trim_startup=label in args.trim_startup,
                     drain=label in args.drain, retained=label in args.retained,
@@ -414,6 +420,9 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                     nowait=label in args.nowait, resident=label in args.resident, recent=label in args.recent,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
                     full_cpu_ns=full_cpu_ns, full_s=full_elapsed, device=device,
+                    read_checkpoint_mib=args.read_checkpoint_mib,
+                    checkpoint_read_bytes=(result["checkpoint_sample"]["counters"]["read_bytes"]
+                                           - start["counters"]["read_bytes"] if args.read_checkpoint_mib else None),
                     start_read_bytes=(first["counters"]["read_bytes"] - start["counters"]["read_bytes"]
                                       if args.os_counters else None),
                     cpu_ns=cpu_ns, payload_s=elapsed, cpu_s_gib=cpu_ns * 1e-9 * 2**30 / result["bytes"],
@@ -489,6 +498,14 @@ def main():
                    help="Set MALLOC_ARENA_MAX=1 on this TorrentNG client")
     p.add_argument("--trim-startup", action="append", default=[],
                    help="Return unused glibc pages once after TorrentNG route setup")
+    p.add_argument("--vary-requests", action="store_true",
+                   help="Use a fresh deterministic block order per round, matched across clients")
+    p.add_argument("--read-checkpoint-mib", type=int, default=0,
+                   help="Sample process reads after receiving this many MiB from one seed")
+    p.add_argument("--cluster-prefetch", action="append", default=[],
+                   help="On eligible worker misses, hint the containing 128 KiB cluster")
+    p.add_argument("--extent-prefetch", action="append", default=[],
+                   help="On the first eligible miss in a worker group, hint up to 1 MiB")
     p.add_argument("--miss-prefetch", action="append", default=[],
                    help="On scattered worker reads, issue hints only on confirmed cache misses")
     p.add_argument("--hybrid-nowait", action="append", default=[],
@@ -552,12 +569,14 @@ def main():
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
     if set(args.vector) & set(args.verify_chunks):
         p.error("Choose --vector or --verify-chunks for each client")
-    prefetch_modes = [set(mode) for mode in (args.prefetch, args.adaptive_prefetch, args.miss_prefetch)]
+    prefetch_modes = [set(mode) for mode in (args.prefetch, args.adaptive_prefetch, args.miss_prefetch,
+                                            args.cluster_prefetch, args.extent_prefetch)]
     if sum(map(len, prefetch_modes)) != len(set.union(*prefetch_modes)):
-        p.error("Choose only one of --prefetch, --adaptive-prefetch, --miss-prefetch per client")
+        p.error("Choose only one scattered prefetch mode per client")
     if set(args.one_arena) & set(args.two_arenas):
         p.error("Choose one arena count per client")
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
+                  + args.cluster_prefetch + args.extent_prefetch
                   + args.hybrid_nowait + args.one_arena + args.trim_startup + args.miss_prefetch
                   + args.share + args.pace + args.wide + args.fair + args.nowait
                   + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)
@@ -572,6 +591,9 @@ def main():
     indices = args.case or list(range(1, len(corpus["validation"]) + 1))
     if len(set(indices)) != len(indices) or any(not 1 <= i <= len(cases) for i in indices):
         p.error("Choose distinct validation cases")
+    if args.read_checkpoint_mib and (not args.os_counters or any(
+            cases[i - 1]["peers"] != 1 or not 0 < args.read_checkpoint_mib < cases[i - 1]["mib"] for i in indices)):
+        p.error("Read checkpoints require OS counters, one receiver and a positive size below the payload")
     if any(cases[i - 1].get("cache") for i in indices) and not args.os_counters:
         p.error("Use --os-counters to measure storage reads after cache preparation")
     if args.interleave_limits:
@@ -593,9 +615,11 @@ def main():
                     client = args.client[k]
                     print(index, pair, position, client[0], flush=True)
                     with tempfile.TemporaryDirectory(dir=root) as run:
-                        row = measure(args, client, case, Path(run), fixture, torrent, ih, digest)
+                        request_seed = (args.seed + pair - 1) % 2**64 if args.vary_requests else args.seed
+                        row = measure(args, client, case, Path(run), fixture, torrent, ih, digest, request_seed)
                     row.update(case=index, workload=case, round=pair, position=position,
-                               seed=args.seed, client_cpus=args.client_cpus)
+                               seed=args.seed, client_cpus=args.client_cpus, vary_requests=args.vary_requests,
+                               request_seed=request_seed)
                     if args.interleave_limits:
                         row["interleaved_position"] = slot
                     print(json.dumps(row, sort_keys=True), file=output, flush=True)

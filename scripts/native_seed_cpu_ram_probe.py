@@ -247,7 +247,8 @@ continue
 def leecher(port, ih, size, target, expected, timeout, sample_process,
             diagnostic_callback=None, register_peer=None, peer_state_callback=None,
             cpu_profile_callback=None, *, rate=RATE, window=WINDOW,
-            request_pattern="sequential", request_seed=0, peer_number=None, request_timings=False):
+            request_pattern="sequential", request_seed=0, peer_number=None, request_timings=False,
+            read_checkpoint=0):
     started, deadline = time.monotonic(), time.monotonic() + timeout
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     with sock:
@@ -265,6 +266,7 @@ def leecher(port, ih, size, target, expected, timeout, sample_process,
             first_payload_sample = None
             payload_complete_sample = None
             bytes_received = 0
+            checkpoint_sample = None
             mid_transfer_diagnostics = None
             output.truncate(size)
             sock.settimeout(1)
@@ -346,6 +348,8 @@ def leecher(port, ih, size, target, expected, timeout, sample_process,
                     output.seek(absolute); output.write(data)
                     done.add(absolute // BLOCK)
                     bytes_received += len(data)
+                    if bytes_received == read_checkpoint:
+                        checkpoint_sample = sample_process()
                     wait_until = pacing_deadline(first_payload_time, bytes_received, rate)
                     delay = pacing_delay(wait_until, time.monotonic())
                     if delay: time.sleep(delay)
@@ -372,6 +376,7 @@ def leecher(port, ih, size, target, expected, timeout, sample_process,
             "connection_start_sample": connection_sample,
             "leecher_address": list(leecher_address),
             "first_payload_sample": first_payload_sample,
+            "checkpoint_sample": checkpoint_sample,
             "payload_complete_sample": payload_complete_sample,
             "post_leecher_sample": post_leecher_sample,
             "initial_client_messages": client_messages,
