@@ -2574,7 +2574,7 @@ impl PreparedPread {
                 .include(extra_charge.resource_credit());
         }
         let frame = global_frame_pool()
-            .try_acquire_for_overwrite(read_len)
+            .try_acquire_for_scheduled_read(read_len, class)
             .ok_or_else(|| StorageError::QueueFull {
                 mount: "scheduler-read-frame".to_string(),
             })?;
@@ -5407,7 +5407,7 @@ impl MountScheduler {
                         .await?,
                 );
                 let frame = global_frame_pool()
-                    .try_acquire_for_overwrite(read_len)
+                    .try_acquire_for_scheduled_read(read_len, class)
                     .ok_or_else(|| StorageError::QueueFull {
                         mount: "scheduler-read-frame".to_string(),
                     })?;

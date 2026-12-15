@@ -23,7 +23,7 @@ pub const DEFAULT_FRAME_CAP_MB: u64 = 256;
 
 /// Pooled size classes. A request rounds up to the smallest class that
 /// fits; larger requests get non-pooled backing, still counted against the
-/// cap. Vector backing is exact-size; experimental anonymous backing is
+/// cap. Vector backing is exact-size; anonymous backing is
 /// page-rounded.
 // Eight contiguous BitTorrent requests occupy exactly 128 KiB. Do not
 // charge a 256 KiB buffer to every fully coalesced upload or NOWAIT read.
@@ -50,6 +50,43 @@ struct PoolInner {
     anonymous_idle: Vec<anonymous::AnonymousBuffer>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameUse {
+    Zeroed,
+    Overwrite,
+    Recheck,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnonymousPolicy {
+    Disabled,
+    RecheckChunks,
+    AllOversize,
+}
+
+#[cfg(target_os = "linux")]
+impl AnonymousPolicy {
+    fn from_setting(value: Option<&std::ffi::OsStr>) -> Self {
+        match value {
+            None => Self::RecheckChunks,
+            Some(v) if v == "auto" => Self::RecheckChunks,
+            Some(v) if v == "1" => Self::AllOversize,
+            Some(_) => Self::Disabled,
+        }
+    }
+
+    fn eligible(self, usage: FrameUse, len: usize) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::RecheckChunks => {
+                usage == FrameUse::Recheck && len as u64 == crate::verify::VERIFY_READ_CHUNK_BYTES
+            }
+            Self::AllOversize => FramePool::class_for(len).is_none(),
+        }
+    }
+}
+
 /// Process-wide bounded buffer pool. Cheap to clone (`Arc` inside).
 #[derive(Debug, Clone)]
 pub struct FramePool {
@@ -58,7 +95,7 @@ pub struct FramePool {
     denied: Arc<AtomicU64>,
     cap_bytes: u64,
     #[cfg(target_os = "linux")]
-    anonymous_large_frames: bool,
+    anonymous_policy: AnonymousPolicy,
     #[cfg(all(test, target_os = "linux"))]
     fail_anonymous_allocation: bool,
 }
@@ -75,8 +112,9 @@ impl FramePool {
             denied: Arc::new(AtomicU64::new(0)),
             cap_bytes,
             #[cfg(target_os = "linux")]
-            anonymous_large_frames: std::env::var_os("TNG_STORAGE_ANON_LARGE_FRAMES")
-                .is_some_and(|value| value == "1"),
+            anonymous_policy: AnonymousPolicy::from_setting(
+                std::env::var_os("TNG_STORAGE_ANON_LARGE_FRAMES").as_deref(),
+            ),
             #[cfg(all(test, target_os = "linux"))]
             fail_anonymous_allocation: false,
         }
@@ -84,10 +122,10 @@ impl FramePool {
 
     /// Temporarily reuse up to two <=1 MiB anonymous buffers while verifying.
     /// Idle mappings retain their frame-pool charge; the last scope drops them.
-    /// The default vector mode and non-Linux platforms return an inert guard.
+    /// Disabled mode and non-Linux platforms return an inert guard.
     pub fn verification_scope(&self) -> VerificationFrameScope {
         #[cfg(target_os = "linux")]
-        if self.anonymous_large_frames {
+        if self.anonymous_policy != AnonymousPolicy::Disabled {
             self.lock_inner().anonymous_scopes += 1;
             return VerificationFrameScope {
                 pool: Some(self.clone()),
@@ -207,7 +245,7 @@ impl FramePool {
     /// would exceed the cap. The returned frame's usable length is exactly
     /// `len`; backing capacity may be larger (a size class or page rounding).
     pub fn try_acquire(&self, len: usize) -> Option<Frame> {
-        self.try_acquire_inner(len, false)
+        self.try_acquire_inner(len, FrameUse::Zeroed)
     }
 
     /// Acquire a frame that will be completely overwritten by a successful
@@ -215,35 +253,56 @@ impl FramePool {
     /// returned without clearing; the backend marks the frame initialized only
     /// after the complete read succeeds.
     pub(crate) fn try_acquire_for_overwrite(&self, len: usize) -> Option<Frame> {
-        self.try_acquire_inner(len, true)
+        self.try_acquire_inner(len, FrameUse::Overwrite)
     }
 
-    fn try_acquire_inner(&self, len: usize, overwrite: bool) -> Option<Frame> {
+    /// A verification scope is process-wide. Classify the read as well so a
+    /// simultaneous upload or move cannot consume the verifier's scratch maps.
+    pub(crate) fn try_acquire_for_scheduled_read(
+        &self,
+        len: usize,
+        class: crate::IoClass,
+    ) -> Option<Frame> {
+        let usage = if class == crate::IoClass::Recheck {
+            FrameUse::Recheck
+        } else {
+            FrameUse::Overwrite
+        };
+        self.try_acquire_inner(len, usage)
+    }
+
+    fn try_acquire_inner(&self, len: usize, usage: FrameUse) -> Option<Frame> {
+        let overwrite = usage != FrameUse::Zeroed;
         if len > isize::MAX as usize {
             self.denied.fetch_add(1, Ordering::Relaxed);
             return None;
         }
         #[cfg(target_os = "linux")]
-        let (anonymous_len, reused) =
-            if self.anonymous_large_frames && Self::class_for(len).is_none() {
-                let mut inner = self.lock_inner();
-                if inner.anonymous_scopes == 0 {
-                    (None, None)
-                } else {
-                    let Some(mapped_len) = anonymous::AnonymousBuffer::rounded_len(len) else {
-                        self.denied.fetch_add(1, Ordering::Relaxed);
-                        return None;
-                    };
-                    let index = inner
-                        .anonymous_idle
-                        .iter()
-                        .position(|b| b.len() == mapped_len);
-                    let buffer = index.map(|i| inner.anonymous_idle.swap_remove(i));
-                    (Some(mapped_len), buffer)
-                }
-            } else {
+        let (anonymous_len, reused) = if self.anonymous_policy.eligible(usage, len) {
+            let mut inner = self.lock_inner();
+            if inner.anonymous_scopes == 0 {
                 (None, None)
-            };
+            } else {
+                // Automatic reads must keep their original charge. A full
+                // chunk that cannot map exactly falls back to a vector.
+                let mapped_len = if self.anonymous_policy == AnonymousPolicy::RecheckChunks {
+                    len
+                } else if let Some(rounded) = anonymous::AnonymousBuffer::rounded_len(len) {
+                    rounded
+                } else {
+                    self.denied.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                };
+                let index = inner
+                    .anonymous_idle
+                    .iter()
+                    .position(|b| b.len() == mapped_len);
+                let buffer = index.map(|i| inner.anonymous_idle.swap_remove(i));
+                (Some(mapped_len), buffer)
+            }
+        } else {
+            (None, None)
+        };
         let charge = Self::charge_for(len);
         #[cfg(target_os = "linux")]
         let charge = anonymous_len.map_or(charge, |len| len as u64);
@@ -292,18 +351,22 @@ impl FramePool {
             };
             #[cfg(not(test))]
             let allocation = anonymous::AnonymousBuffer::new(mapped_len);
-            let Some(buffer) = allocation else {
+            if let Some(buffer) = allocation {
+                return Some(Frame {
+                    len,
+                    charge,
+                    backing: FrameBacking::Anonymous(buffer),
+                    initialized: !overwrite,
+                    pool: self.clone(),
+                });
+            }
+            if self.anonymous_policy == AnonymousPolicy::AllOversize {
                 self.release_charge(charge);
                 self.denied.fetch_add(1, Ordering::Relaxed);
                 return None;
-            };
-            return Some(Frame {
-                len,
-                charge,
-                backing: FrameBacking::Anonymous(buffer),
-                initialized: !overwrite,
-                pool: self.clone(),
-            });
+            }
+            // Keep the existing reservation through the automatic fallback.
+            debug_assert_eq!(charge, len as u64);
         }
 
         let class = Self::class_for(len);

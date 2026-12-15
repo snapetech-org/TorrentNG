@@ -14,7 +14,7 @@ use crate::{
     scheduler::{scheduled_read_owned, DataExtent, MountScheduler},
 };
 
-const VERIFY_READ_CHUNK_BYTES: u64 = 1024 * 1024;
+pub(crate) const VERIFY_READ_CHUNK_BYTES: u64 = 1024 * 1024;
 
 /// Result of verifying a single piece.
 #[derive(Debug, Clone, PartialEq, Eq)]

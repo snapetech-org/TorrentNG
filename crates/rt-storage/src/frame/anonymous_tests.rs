@@ -3,14 +3,18 @@ use super::*;
 const LARGE: usize = 512 * 1024 + 1;
 fn pool(cap: u64) -> FramePool {
     let mut pool = FramePool::new(cap);
-    pool.anonymous_large_frames = true;
+    pool.anonymous_policy = AnonymousPolicy::AllOversize;
     pool
 }
 
 // Scope the admission, then let ownership outlive it for the low-level tests.
 fn acquire(pool: &FramePool, len: usize, overwrite: bool) -> Option<Frame> {
     let _scope = pool.verification_scope();
-    pool.try_acquire_inner(len, overwrite)
+    if overwrite {
+        pool.try_acquire_for_overwrite(len)
+    } else {
+        pool.try_acquire(len)
+    }
 }
 
 #[test]
@@ -278,4 +282,121 @@ fn anonymous_backing_requires_scope_and_old_owner_can_join_new_scope() {
     assert_eq!(pool.lock_inner().anonymous_idle.len(), 2);
     drop(new_scope);
     assert_eq!(pool.in_use_bytes(), 0);
+}
+
+const CHUNK: usize = crate::verify::VERIFY_READ_CHUNK_BYTES as usize;
+
+fn automatic(cap: usize) -> FramePool {
+    let mut pool = FramePool::new(cap as u64);
+    pool.anonymous_policy = AnonymousPolicy::from_setting(None);
+    pool
+}
+
+#[test]
+fn automatic_only_maps_scoped_full_verification_reads() {
+    use crate::IoClass::*;
+    let pool = automatic(2 * CHUNK);
+    let read = |len, class| pool.try_acquire_for_scheduled_read(len, class).unwrap();
+    let vector = |frame: Frame| {
+        assert!(matches!(frame.backing, FrameBacking::Vec { .. }));
+    };
+    vector(read(CHUNK, Recheck));
+    let _scope = pool.verification_scope();
+    vector(pool.try_acquire(CHUNK).unwrap());
+    vector(pool.try_acquire_for_overwrite(CHUNK).unwrap());
+    for class in [PeerRead, PeerWrite, Foreground, MoveCopy, Metadata] {
+        vector(read(CHUNK, class));
+    }
+    for len in [16 * 1024, LARGE, CHUNK - 1, CHUNK + 1] {
+        vector(read(len, Recheck));
+    }
+    assert_eq!(pool.in_use_bytes(), 0);
+    let frame = read(CHUNK, Recheck);
+    assert!(matches!(frame.backing, FrameBacking::Anonymous(_)));
+    assert!(!frame.initialized);
+    assert_eq!(frame.charged_bytes(), CHUNK as u64);
+}
+
+#[test]
+fn automatic_admission_and_mapping_failure_use_one_exact_charge() {
+    let mut pool = automatic(CHUNK);
+    pool.fail_anonymous_allocation = true;
+    let scope = pool.verification_scope();
+    let mut frame = pool
+        .try_acquire_for_scheduled_read(CHUNK, crate::IoClass::Recheck)
+        .unwrap();
+    assert!(matches!(frame.backing, FrameBacking::Vec { .. }));
+    assert!(!frame.initialized);
+    assert_eq!(pool.in_use_bytes(), CHUNK as u64);
+    assert_eq!(pool.denied_allocations(), 0);
+    assert!(pool.try_acquire(1).is_none());
+    assert_eq!(pool.denied_allocations(), 1);
+    frame.as_mut_slice().fill(42);
+    frame.mark_initialized();
+    let bytes = frame.into_bytes().slice(0..1);
+    drop(scope);
+    assert_eq!(bytes[0], 42);
+    assert_eq!(pool.in_use_bytes(), CHUNK as u64);
+    drop(bytes);
+    assert_eq!(pool.in_use_bytes(), 0);
+    let small = automatic(CHUNK - 1);
+    let _scope = small.verification_scope();
+    assert!(small
+        .try_acquire_for_scheduled_read(CHUNK, crate::IoClass::Recheck)
+        .is_none());
+    assert_eq!(small.in_use_bytes(), 0);
+    assert_eq!(small.denied_allocations(), 1);
+}
+
+#[test]
+fn automatic_reuses_until_pressure_or_last_owner() {
+    let pool = automatic(CHUNK);
+    let scope = pool.verification_scope();
+    let read = || {
+        pool.try_acquire_for_scheduled_read(CHUNK, crate::IoClass::Recheck)
+            .unwrap()
+    };
+    let mut frame = read();
+    frame.as_mut_slice()[0] = 42;
+    drop(frame); // cancelled before publication
+    assert_eq!(pool.lock_inner().anonymous_idle.len(), 1);
+    let mut reused = read();
+    assert!(!reused.initialized);
+    assert_eq!(reused.as_mut_slice()[0], 42);
+    drop(reused);
+    let peer = pool
+        .try_acquire_for_scheduled_read(16384, crate::IoClass::PeerRead)
+        .unwrap();
+    assert_eq!(pool.in_use_bytes(), 16384);
+    assert!(pool.lock_inner().anonymous_idle.is_empty());
+    drop(peer);
+    let mut frame = read();
+    frame.as_mut_slice().fill(17);
+    frame.mark_initialized();
+    let bytes = frame.into_bytes().slice(1..3);
+    drop(scope);
+    assert_eq!(pool.in_use_bytes(), CHUNK as u64);
+    assert_eq!(&bytes[..], &[17, 17]);
+    drop(bytes);
+    assert_eq!(pool.in_use_bytes(), 0);
+    assert_eq!(pool.denied_allocations(), 0);
+}
+
+#[test]
+fn anonymous_policy_preserves_force_and_disable_settings() {
+    use AnonymousPolicy::*;
+    let parse = |s: &str| AnonymousPolicy::from_setting(Some(s.as_ref()));
+    assert_eq!(parse("1"), AllOversize);
+    assert_eq!(parse("auto"), RecheckChunks);
+    assert_eq!(parse("0"), Disabled);
+    assert_eq!(parse(""), Disabled);
+    assert_eq!(parse("unexpected"), Disabled);
+    let mut pool = automatic(CHUNK);
+    pool.anonymous_policy = parse("0");
+    let _scope = pool.verification_scope();
+    assert_eq!(pool.lock_inner().anonymous_scopes, 0);
+    let frame = pool
+        .try_acquire_for_scheduled_read(CHUNK, crate::IoClass::Recheck)
+        .unwrap();
+    assert!(matches!(frame.backing, FrameBacking::Vec { .. }));
 }
