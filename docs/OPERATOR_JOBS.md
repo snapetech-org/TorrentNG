@@ -346,3 +346,31 @@ the importer's actual mount. Before enabling cleanup, add a small test file
 and confirm the importer can read the reported path and open its copy.
 This rehearsal uses an actual API library. Test the target media manager
 separately, including remote paths and its handling of seeding limits.
+
+### Test Sonarr and Radarr imports locally
+
+Use an isolated Linux test host with Python 3.11+, requests, qbittorrent-api,
+and FFmpeg with libx264 and AAC. Point these variables at the actual executable
+files from the extracted application packages. Omit one manager to skip it.
+
+```bash
+cargo build --locked -p torrentngd
+export TORRENTNGD_BIN="$PWD/target/debug/torrentngd"
+export SONARR_BIN=/opt/Sonarr/Sonarr RADARR_BIN=/opt/Radarr/Radarr
+python3 scripts/test_tng_media_managers.py -v
+```
+
+Each test creates its own empty manager profile with a random key and a
+loopback listener. It adds one fictional title directly to the stopped
+catalogue so no external metadata service is needed. Changes to the catalogue
+schema can require a fixture update. The manager tests and saves its own
+qBittorrent connection. The independent Python client submits a private paused
+torrent with a generated video, then starts it once the manager sees the
+correct title and hash. Two local daemons perform the transfer. The manager
+must automatically import through a path mapping, rename the file, and record
+the matching history event. The test compares the imported and original bytes
+again after removing the torrent while keeping data.
+
+This passed with Sonarr 4.0.20.3014 and Radarr 7.0.3.10918 on Linux.
+It exercises completed download handling. Indexer search, remote NAS path
+semantics and manager-initiated data deletion require separate tests.
