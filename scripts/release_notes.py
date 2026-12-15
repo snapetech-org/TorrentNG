@@ -125,6 +125,8 @@ def parse_release_note(file_name: str, content: str) -> dict[str, Any]:
     elif action.lower() != "none":
         if len(action) < 5 or len(action) > 200:
             errors.append("action must be 5-200 characters or exactly `none`")
+        if re.fullmatch(r"(?:configure|set|enable|disable|change|replace|remove|review|update)[.!:]?", action, re.I):
+            errors.append("action must specify what to change or use `none`")
         if contains_html_comment(action) or contains_placeholder(action):
             errors.append("action contains a placeholder or HTML comment")
 

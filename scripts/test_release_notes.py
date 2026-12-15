@@ -75,6 +75,13 @@ Torrent recovery resumes after the saved download path is changed.
             self.assertEqual(internal.returncode, 0, internal.stderr)
             self.assertIn("Internal-only change: no release note is required.", internal.stdout)
 
+    def test_action_requires_an_object_when_a_change_is_requested(self) -> None:
+        body = "Operators can choose a peer name at image build time."
+        for action in ("configure", "Configure.", "REPLACE", "Review:"):
+            self.assertTrue(release_note(body, action)["errors"])
+        for action in ("none", "Restart.", "Configure the port in Settings."):
+            self.assertFalse(release_note(body, action)["errors"])
+
     def test_accepts_valid_note(self) -> None:
         note = release_note(
             "Torrent recovery now resumes from the saved log after the data path changes."
