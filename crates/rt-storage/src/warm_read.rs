@@ -15,6 +15,7 @@ pub(crate) struct Policy {
     enabled: bool,
     resident_only: bool,
     recent: bool,
+    retained: bool,
     skip: AtomicU32,
     misses: AtomicU32,
 }
@@ -25,14 +26,15 @@ impl Policy {
         let setting = setting.map(str::trim).map(str::to_ascii_lowercase);
         let enabled = !network
             && match setting.as_deref() {
-                Some("auto" | "resident" | "recent") => eligible,
+                Some("auto" | "resident" | "recent" | "retained") => eligible,
                 Some("1" | "true" | "yes" | "on") => true,
                 _ => false,
             };
         Self {
             enabled,
-            resident_only: matches!(setting.as_deref(), Some("resident" | "recent")),
-            recent: enabled && setting.as_deref() == Some("recent"),
+            resident_only: matches!(setting.as_deref(), Some("resident" | "recent" | "retained")),
+            recent: enabled && matches!(setting.as_deref(), Some("recent" | "retained")),
+            retained: enabled && setting.as_deref() == Some("retained"),
             skip: AtomicU32::new(0),
             misses: AtomicU32::new(0),
         }
@@ -44,6 +46,10 @@ impl Policy {
 
     pub(crate) fn recent(&self) -> bool {
         self.recent
+    }
+
+    pub(crate) fn retained(&self) -> bool {
+        self.retained
     }
 
     pub(crate) fn probe(&self) -> bool {
@@ -95,6 +101,16 @@ pub(crate) struct RecentWindow {
     created: std::time::Instant,
     epoch: u64,
     version: FileVersion,
+    // A packed backing is in request order. It must never be interpreted
+    // as a span starting at the first file offset.
+    packed: Option<PackedLayout>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PackedLayout {
+    offsets: [u64; crate::scheduler::MAX_PEER_SCATTER_BLOCKS],
+    count: usize,
+    block_len: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +137,51 @@ impl RecentWindow {
             created: std::time::Instant::now(),
             epoch,
             version: FileVersion::from_metadata(md),
+            packed: None,
         }
+    }
+
+    pub(crate) fn packed(
+        md: &std::fs::Metadata,
+        epoch: u64,
+        offsets: [u64; crate::scheduler::MAX_PEER_SCATTER_BLOCKS],
+        count: usize,
+        block_len: usize,
+    ) -> Self {
+        Self {
+            packed: Some(PackedLayout {
+                offsets,
+                count,
+                block_len,
+            }),
+            ..Self::new(md, epoch)
+        }
+    }
+
+    pub(crate) fn range(
+        &self,
+        origin: u64,
+        offset: u64,
+        len: usize,
+        backing: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        let start = match &self.packed {
+            None => usize::try_from(offset.checked_sub(origin)?).ok()?,
+            Some(layout) => {
+                layout.offsets[..layout.count]
+                    .iter()
+                    .enumerate()
+                    .find_map(|(slot, &at)| {
+                        let relative = usize::try_from(offset.checked_sub(at)?).ok()?;
+                        if relative.checked_add(len)? > layout.block_len {
+                            return None;
+                        }
+                        slot.checked_mul(layout.block_len)?.checked_add(relative)
+                    })?
+            }
+        };
+        let end = start.checked_add(len)?;
+        (end <= backing).then_some(start..end)
     }
 
     pub(crate) fn current(&self, epoch: u64) -> bool {
@@ -183,6 +243,7 @@ mod tests {
             assert!(!Policy::new(Some("auto"), fs, false).probe());
             assert!(!Policy::new(Some("resident"), fs, false).probe());
             assert!(!Policy::new(Some("recent"), fs, false).recent());
+            assert!(!Policy::new(Some("retained"), fs, false).retained());
         }
         let resident = Policy::new(Some("resident"), Some("ext4"), false);
         assert!(resident.probe() && resident.resident_only());

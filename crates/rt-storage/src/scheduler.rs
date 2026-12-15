@@ -1546,12 +1546,11 @@ impl PeerReadCache {
     )> {
         self.files.get(path)?.iter().rev().find_map(|entry| {
             let stamp = *entry.recent.as_deref()?;
-            let begin = usize::try_from(offset.checked_sub(entry.offset)?).ok()?;
-            let end = begin.checked_add(len)?;
-            (end <= entry.data.len() && stamp.current(epoch)).then(|| {
+            let range = stamp.range(entry.offset, offset, len, entry.data.len())?;
+            stamp.current(epoch).then(|| {
                 (
                     entry.identity,
-                    entry.data.slice(begin..end),
+                    entry.data.slice(range),
                     entry.source.clone(),
                     stamp,
                 )
@@ -2248,6 +2247,8 @@ enum ReadPreparation {
 }
 
 mod scatter;
+#[cfg(target_os = "linux")]
+pub use scatter::RetainedPeerGroup;
 pub use scatter::MAX_PEER_SCATTER_BLOCKS;
 
 struct PreparedPread {
@@ -11018,6 +11019,176 @@ mod tests {
             after_middle.backend_read_ops_by_class[class_index(IoClass::PeerRead)],
             1
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn retained_scheduler() -> MountScheduler {
+        let mut scheduler = scatter_scheduler();
+        scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(
+            Some("retained"),
+            Some("ext4"),
+            false,
+        ));
+        scheduler
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retained_scatter_preserves_disjoint_offsets_and_never_exposes_a_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packed");
+        std::fs::write(&path, b"abcdefghijklmnopqrstuvwx").unwrap();
+        let scheduler = retained_scheduler();
+        let priority = IoRequestPriority::normal();
+        let payload = scheduler
+            .read_peer_scatter(&path, &[12, 0, 20], 4, priority)
+            .await
+            .unwrap();
+        assert_eq!(payload.as_slice(), b"mnopabcduvwx");
+        let source = scheduler
+            .file_pool
+            .get_or_open_normalized(&path, OpenMode::Read, false)
+            .unwrap();
+        let available =
+            crate::warm_read::cached_extent(&path, source.identity(), 24).unwrap_or(false);
+        let probe = |offsets: &[u64], len| {
+            scheduler.try_retained_peer_scatter(&path, offsets, len, priority)
+        };
+        let held = probe(&[20, 12, 0, 12], 4);
+        if available {
+            let view = held.as_ref().expect("warm version-checked backing");
+            assert_eq!(view.block(0), b"uvwx");
+            assert_eq!(view.block(1), b"mnop");
+            assert_eq!(view.block(2), b"abcd");
+            assert_eq!(view.block(3), b"mnop");
+            assert_eq!(
+                scheduler
+                    .try_resident_peer_read(&path, 1, 2)
+                    .unwrap()
+                    .as_slice(),
+                b"bc"
+            );
+            let stats = scheduler.stats();
+            assert_eq!(
+                stats.backend_read_ops_by_class[class_index(IoClass::PeerRead)],
+                3
+            );
+            assert_eq!(stats.peer_read_shared_hits, 5);
+            assert_eq!(stats.peer_read_cache_entries, 1);
+            assert_eq!(stats.peer_read_cache_bytes, 12);
+        }
+        assert!(scheduler.try_resident_peer_read(&path, 16, 4).is_none());
+        assert!(scheduler.try_resident_peer_read(&path, 14, 4).is_none());
+        assert!(probe(&[12, 4], 4).is_none());
+        assert!(probe(&[u64::MAX, 0], 2).is_none());
+        assert!(scheduler
+            .try_retained_peer_scatter(
+                &path,
+                &[0, 12],
+                4,
+                IoRequestPriority::choke_critical(Instant::now())
+            )
+            .is_none());
+        let from_gap = scheduler
+            .read_owned_at(IoClass::PeerRead, &path, 16, 4)
+            .await
+            .unwrap();
+        assert_eq!(from_gap.as_slice(), b"qrst");
+        if let Some(view) = held {
+            assert_eq!(view.block(2), b"abcd");
+        }
+        assert_storage_admission_released(&scheduler);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retained_scatter_rejects_stale_or_inaccessible_ranges() {
+        for scenario in 0..7 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("packed");
+            std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+            let scheduler = retained_scheduler();
+            let read =
+                || scheduler.read_peer_scatter(&path, &[12, 0], 4, IoRequestPriority::normal());
+            let first = read().await.unwrap();
+            let hit = || {
+                scheduler.try_retained_peer_scatter(&path, &[0, 12], 4, IoRequestPriority::normal())
+            };
+            let retained = hit();
+            match scenario {
+                0 => {
+                    scheduler
+                        .peer_read_cache_epoch
+                        .fetch_add(1, Ordering::AcqRel);
+                }
+                1 => {
+                    std::fs::write(&path, b"ABCDEFGHIJKLMNOP").unwrap();
+                    File::open(&path)
+                        .unwrap()
+                        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                        .unwrap();
+                }
+                2 => {
+                    std::fs::rename(&path, dir.path().join("old")).unwrap();
+                    std::fs::write(&path, b"ABCDEFGHIJKLMNOP").unwrap();
+                }
+                3 => std::fs::write(&path, b"ABC").unwrap(),
+                4 => {
+                    let mut cache = lock_reset_derived_cache(&scheduler.peer_read_cache);
+                    cache.files.get_mut(&path).unwrap()[0]
+                        .recent
+                        .as_mut()
+                        .unwrap()
+                        .expire();
+                }
+                5 => {
+                    let _busy = scheduler.peer_read_cache.lock().unwrap();
+                    assert!(hit().is_none());
+                    continue;
+                }
+                _ => {
+                    let _busy = scheduler
+                        .queue_sem
+                        .try_acquire_many(scheduler.queue_sem.available_permits() as u32)
+                        .unwrap();
+                    assert!(hit().is_none());
+                    continue;
+                }
+            }
+            assert!(hit().is_none());
+            assert_eq!(first.as_slice(), b"mnopabcd");
+            if let Some(view) = retained {
+                assert_eq!(view.block(0), b"abcd");
+            }
+            match scenario {
+                1 | 2 => assert_eq!(read().await.unwrap().as_slice(), b"MNOPABCD"),
+                3 => assert!(read().await.is_err()),
+                _ => assert_eq!(read().await.unwrap().as_slice(), b"mnopabcd"),
+            }
+            assert_storage_admission_released(&scheduler);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retained_scatter_limits_backing_and_obeys_cache_disable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packed");
+        std::fs::write(&path, [0x5a; 256]).unwrap();
+        for budget in [0, 7, 16, 1024] {
+            let mut scheduler = retained_scheduler();
+            scheduler.io_config.peer_read_cache_bytes = budget;
+            for i in 0..10 {
+                scheduler
+                    .read_peer_scatter(&path, &[i * 8, i * 8 + 80], 4, IoRequestPriority::normal())
+                    .await
+                    .unwrap();
+            }
+            let stats = scheduler.stats();
+            assert_eq!(stats.peer_read_cache_entries, (budget / 8).min(4));
+            assert!(stats.peer_read_cache_bytes <= budget as u64);
+            assert_storage_admission_released(&scheduler);
+        }
     }
 
     fn scatter_scheduler() -> MountScheduler {

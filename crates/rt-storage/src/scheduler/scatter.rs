@@ -55,6 +55,8 @@ pub(super) struct Read {
     count: usize,
     block_len: usize,
     started: Instant,
+    #[cfg(target_os = "linux")]
+    retain: Option<Box<Retain>>,
     // Hold all credit, including the class permit, through completion
     // even when the receiver disconnects while a worker is running.
     _class: OwnedSemaphorePermit,
@@ -68,6 +70,20 @@ impl Read {
             .get_or_open_normalized(&self.path, OpenMode::Read, false)?;
         self.submission.retain_file(Arc::clone(&file));
         let total = self.block_len * self.count;
+        // Capture version and generation before touching any payload.
+        // Metadata failure disables reuse without failing a valid read.
+        #[cfg(target_os = "linux")]
+        let stamp = self.retain.as_ref().and_then(|owner| {
+            file.metadata().ok().map(|md| {
+                crate::warm_read::RecentWindow::packed(
+                    &md,
+                    owner.generation,
+                    self.offsets,
+                    self.count,
+                    self.block_len,
+                )
+            })
+        });
         let mut frame = global_frame_pool()
             .try_acquire_for_overwrite(total)
             .ok_or_else(|| StorageError::QueueFull {
@@ -119,6 +135,34 @@ impl Read {
         counters.read_latency_ns_by_class[index]
             .fetch_add(latency.saturating_mul(self.count as u64), Ordering::Relaxed);
         record_latency_observations(&counters.read_latency_buckets, latency, self.count as u64);
+        #[cfg(target_os = "linux")]
+        if let (Some(owner), Some(stamp)) = (self.retain, stamp) {
+            if stamp.current(owner.epoch.load(Ordering::Acquire)) {
+                let backing_bytes = frame.charged_bytes();
+                let data = frame.into_bytes();
+                let cached = peer_read_cache_store_parts(
+                    &owner.cache,
+                    &owner.manager,
+                    &owner.epoch,
+                    owner.resources.as_ref(),
+                    counters,
+                    PeerReadCacheInsert {
+                        recent: Some(stamp),
+                        generation: owner.generation,
+                        key: self.path,
+                        identity: file.identity(),
+                        source: file.source_weak(),
+                        offset: self.offsets[0],
+                        data: data.clone(),
+                        max_entries: owner.entries,
+                        max_bytes: owner.bytes,
+                        backing_bytes,
+                        result_len: total,
+                    },
+                );
+                return Ok(StorageRead::Bytes(cached.unwrap_or(data)));
+            }
+        }
         Ok(StorageRead::Frame(frame))
     }
 }
@@ -170,6 +214,8 @@ impl MountScheduler {
             path: normalized_key(path),
             pool: Arc::clone(&self.file_pool),
             offsets: positions,
+            #[cfg(target_os = "linux")]
+            retain: self.retain_group(path, offsets.len() * block_len),
             count: offsets.len(),
             block_len,
             _class: class,
@@ -191,5 +237,154 @@ impl MountScheduler {
                 Err(error)
             }
         }
+    }
+}
+
+/// A validated set of slices into one immutable, charged backing. Indices
+/// follow the *new* request order, independently of the original read.
+#[cfg(target_os = "linux")]
+pub struct RetainedPeerGroup {
+    bytes: bytes::Bytes,
+    starts: [usize; MAX_PEER_SCATTER_BLOCKS],
+    count: usize,
+    block_len: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl RetainedPeerGroup {
+    pub fn block(&self, index: usize) -> &[u8] {
+        let at = self.starts[..self.count][index];
+        &self.bytes[at..at + self.block_len]
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct Retain {
+    cache: Arc<Mutex<PeerReadCache>>,
+    manager: Arc<PeerReadCacheManager>,
+    epoch: Arc<AtomicU64>,
+    generation: u64,
+    resources: Option<ResourceGovernor>,
+    entries: usize,
+    bytes: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl MountScheduler {
+    fn retain_group(&self, path: &Path, len: usize) -> Option<Box<Retain>> {
+        if !self.warm_read.retained()
+            || !path.is_absolute()
+            || self.io_config.peer_read_cache_entries == 0
+            || len > self.io_config.peer_read_cache_bytes.min(512 * 1024)
+        {
+            return None;
+        }
+        #[cfg(feature = "seed-mmap")]
+        if crate::mapped_upload::enabled() {
+            return None;
+        }
+        Some(Box::new(Retain {
+            cache: Arc::clone(&self.peer_read_cache),
+            manager: Arc::clone(&self.peer_read_cache_manager),
+            epoch: Arc::clone(&self.peer_read_cache_epoch),
+            generation: self.peer_read_cache_epoch.load(Ordering::Acquire),
+            resources: self.resources.clone(),
+            entries: self.io_config.peer_read_cache_entries,
+            bytes: self.io_config.peer_read_cache_bytes,
+        }))
+    }
+
+    /// Probe one version only. Any missing range, contended resource,
+    /// changed source, old generation or unsupported lookup leaves the
+    /// entire group to the worker. Never mix bytes from different reads.
+    pub fn try_retained_peer_scatter(
+        &self,
+        path: &Path,
+        offsets: &[u64],
+        block_len: usize,
+        priority: IoRequestPriority,
+    ) -> Option<Box<RetainedPeerGroup>> {
+        if !self.warm_read.retained()
+            || priority.is_urgent()
+            || !path.is_absolute()
+            || !(2..=self.peer_scatter_limit()).contains(&offsets.len())
+            || !(1..=MAX_BLOCK_BYTES).contains(&block_len)
+            || !self.warm_read.probe()
+        {
+            return None;
+        }
+        #[cfg(feature = "seed-mmap")]
+        if crate::mapped_upload::enabled() {
+            return None;
+        }
+        let _class = self.try_acquire(IoClass::PeerRead)?;
+        let _queue = self.queue_sem.try_acquire().ok()?;
+        let _device = self.device_queue.try_acquire_uncontended()?;
+        let started = Instant::now();
+        let hit = self.retained_slices(path, offsets, block_len);
+        self.warm_read.record(hit.is_some(), started.elapsed());
+        let hit = hit?;
+        let index = class_index(IoClass::PeerRead);
+        let n = offsets.len() as u64;
+        let counters = &self.counters;
+        counters
+            .peer_read_shared_hits
+            .fetch_add(n, Ordering::Relaxed);
+        counters
+            .peer_read_cache_hits
+            .fetch_add(n, Ordering::Relaxed);
+        counters.read_ops_by_class[index].fetch_add(n, Ordering::Relaxed);
+        counters.bytes_read_by_class[index].fetch_add(n * block_len as u64, Ordering::Relaxed);
+        let latency = latency_ns_since(started);
+        counters.read_latency_ns_by_class[index]
+            .fetch_add(latency.saturating_mul(n), Ordering::Relaxed);
+        record_latency_observations(&counters.read_latency_buckets, latency, n);
+        Some(hit)
+    }
+
+    fn retained_slices(
+        &self,
+        path: &Path,
+        offsets: &[u64],
+        block_len: usize,
+    ) -> Option<Box<RetainedPeerGroup>> {
+        let end = offsets.iter().max()?.checked_add(block_len as u64)?;
+        let epoch = self.peer_read_cache_epoch.load(Ordering::Acquire);
+        let (identity, weak, stamp, bytes, starts) = {
+            let cache = self.peer_read_cache.try_lock().ok()?;
+            cache.files.get(path)?.iter().rev().find_map(|entry| {
+                let stamp = *entry.recent.as_deref()?;
+                if !stamp.current(epoch) {
+                    return None;
+                }
+                let mut starts = [0; MAX_PEER_SCATTER_BLOCKS];
+                for (slot, &offset) in starts.iter_mut().zip(offsets) {
+                    *slot = stamp
+                        .range(entry.offset, offset, block_len, entry.data.len())?
+                        .start;
+                }
+                Some((
+                    entry.identity,
+                    entry.source.clone(),
+                    stamp,
+                    entry.data.clone(),
+                    starts,
+                ))
+            })?
+        };
+        let source = LeasedFileHandle::new(weak.upgrade()?);
+        if source.identity() != identity
+            || !crate::warm_read::cached_version(path, identity, end, Some(stamp)).ok()?
+            || !stamp.current(epoch)
+            || self.peer_read_cache_epoch.load(Ordering::Acquire) != epoch
+        {
+            return None;
+        }
+        Some(Box::new(RetainedPeerGroup {
+            bytes,
+            starts,
+            count: offsets.len(),
+            block_len,
+        }))
     }
 }
