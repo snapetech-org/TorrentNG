@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""TorrentNG operator checks and opt-in, repeatable jobs. No writes by default."""
+import argparse
+import base64
+from collections import Counter
+from datetime import datetime, timedelta
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import time
+import tomllib
+from urllib import error, parse, request
+
+V1 = '/api/v1'
+LIMITS = V1 + '/transfer/limits'
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def valid_endpoint(url):
+    parts = parse.urlsplit(url)
+    local = parts.hostname == 'localhost'
+    try:
+        local |= ipaddress.ip_address(parts.hostname).is_loopback
+    except ValueError:
+        pass
+    if not parts.hostname or parts.username is not None or parts.password is not None or not (
+            parts.scheme == 'https' or (local and parts.scheme == 'http')):
+        raise ValueError('Use HTTPS or a loopback HTTP endpoint without embedded credentials')
+    return parts
+
+
+class API:
+    def __init__(self, url, token):
+        self.url = url.rstrip('/')
+        parts = valid_endpoint(self.url)
+        if not token or parts.query or parts.fragment:
+            raise ValueError('Check the server URL and token file')
+        self.token = token
+        self.http = request.build_opener(request.ProxyHandler({}), NoRedirect())
+
+    def __call__(self, path, method='GET', data=None):
+        headers = {'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'}
+        body = json.dumps(data).encode() if data is not None else None
+        req = request.Request(self.url + path, body, headers, method=method)
+        with self.http.open(req, timeout=30) as response:
+            buf = response.read(16 * 1024**2 + 1)
+            if len(buf) > 16 * 1024**2:
+                raise ValueError('Response too large')
+            return json.loads(buf) if buf else None
+
+    def catalogue(self):
+        rows = {}
+        query = {'limit': 500, 'offset': 0}
+        while True:
+            data = self(V1 + '/torrents?' + parse.urlencode(query))
+            query.setdefault('snapshot', data['snapshot'])
+            if query['snapshot'] != data['snapshot']:
+                raise ValueError('Snapshot changed')
+            for row in data['torrents']:
+                rows[row['info_hash']] = row
+            query['offset'] += len(data['torrents'])
+            if query['offset'] >= data['total'] or not data['torrents']:
+                break
+        if len(rows) != data['total']:
+            raise ValueError('Incomplete catalogue. Retry after the library settles.')
+        return rows
+
+
+def doctor(api):
+    # Allowlist the output. Never include raw error bodies, tracker URLs,
+    # hashes, torrent names, paths, free text or address information.
+    report = {}
+    probes = {
+        'health': ('/health', lambda r: bool(r.get('native_engine'))),
+        'library': (V1 + '/torrents?limit=1', lambda r: int(r['total'])),
+        'storage': (V1 + '/storage', lambda r: {'roots': len(r['roots']),
+                     'unavailable': sum(not root['ok'] or root['readonly'] for root in r['roots'])}),
+        'speed_profile_enabled': (LIMITS, lambda r: bool(r['speed_limits_mode'])),
+        'qbit_list': ('/api/v2/torrents/info?limit=1', lambda r: isinstance(r, list) and len(r) <= 1),
+        'qbit_categories': ('/api/v2/torrents/categories', lambda r: len(r) if isinstance(r, dict) else False),
+        'events': (V1 + '/session-events?limit=100', lambda r: dict(Counter(
+            e['level'] if e['level'] in ('info', 'warn', 'error', 'warning', 'debug') else 'other' for e in r))),
+    }
+    for name, (path, project) in probes.items():
+        start = time.monotonic()
+        try:
+            value = project(api(path))
+            outcome = 'unexpected' if value is False and name != 'speed_profile_enabled' else 'ok'
+        except error.HTTPError as exc:
+            outcome, value = 'http_' + str(exc.code), None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            outcome, value = 'unavailable', None
+        report[name] = {'result': outcome, 'value': value, 'ms': round(1000 * (time.monotonic() - start))}
+    return report
+
+
+def replay(api, kind, days):
+    events = api(V1 + '/session-events?limit=1000&' + parse.urlencode({'kind': kind}))
+    cutoff = int(time.time()) - 86400 * days
+    matches = [e for e in events if e['timestamp'] >= cutoff and e['kind'] == kind]
+    return {'matching_events': len(matches), 'distinct_torrents': len({e['torrent'] for e in matches if e.get('torrent')}),
+            'oldest_returned': min((e['timestamp'] for e in events), default=None),
+            'at_query_cap': len(events) == 1000, 'history_coverage': 'retained events only', 'writes': 0}
+
+
+def priorities(api, ratio, limit):
+    rows = []
+    for h, t in api.catalogue().items():
+        if t['state'] != 'seeding' or t['amount_left'] or t.get('finalizing') or not t['total_length']:
+            continue
+        remaining = max(0, int(t['total_length'] * ratio) - t['uploaded'])
+        rows.append({'hash': h, 'connected_seeds': t['num_seeds'], 'local_ratio_target_bytes': remaining,
+                     'peers': t['num_peers']})
+    rows.sort(key=lambda x: (x['local_ratio_target_bytes'] == 0, x['connected_seeds'], -x['peers']))
+    return {'recommendations': rows[:limit], 'basis': 'Local upload totals and connected peers only', 'writes': 0}
+
+
+def parse_time(text):
+    hour, minute = map(int, text.split(':'))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError('Invalid time')
+    return 60 * hour + minute
+
+
+def active(rule, now):
+    begin, end = parse_time(rule['start']), parse_time(rule['end'])
+    minute = now.hour * 60 + now.minute
+    if begin == end:
+        raise ValueError('Start and end must differ')
+    opening = now - timedelta(days=1) if end < begin and minute < end else now
+    if opening.isoweekday() not in rule['days']:
+        return False
+    return begin <= minute < end if begin < end else minute >= begin or minute < end
+
+
+def rates(profile):
+    values = [profile[k] for k in ('download_kib', 'upload_kib')]
+    if any(type(v) is not int or v < 0 or v > 2**40 for v in values):
+        raise ValueError('Use nonnegative integer KiB/s limits')
+    return {'speed_limits_mode': True, 'download_limit': values[0] * 1024, 'upload_limit': values[1] * 1024}
+
+
+def schedule(api, config, state, apply, now):
+    profile = None
+    for item in config.get('window', []):
+        if active(item, now):
+            profile = item
+    if 'playback' in config and Path(config['playback']['flag']).is_file():
+        profile = config['playback']
+    previous = state.get('active')
+    current = api(LIMITS)
+    if previous and previous['limits'] != current:
+        if current == previous['before'] and previous.get('pending'):
+            # Interrupted between journaling and changing the engine.
+            previous = None
+        else:
+            return {'status': 'manual change detected', 'applied': False}
+    desired = rates(profile) if profile else (previous['before'] if previous else current)
+    result = {'profile': profile.get('name', 'custom') if profile else 'original',
+              'limits': desired, 'applied': False}
+    if apply:
+        original = previous['before'] if previous else current
+        if desired != current:
+            if api(LIMITS) != current:
+                raise ValueError('Limits changed while planning')
+            if profile:
+                state.set('active', {'before': original, 'limits': desired, 'pending': True})
+            api(LIMITS, 'PUT', desired)
+            if api(LIMITS) != desired:
+                raise ValueError('Engine did not confirm limits')
+            result['applied'] = True
+        state.set('active', {'before': original, 'limits': desired} if profile else None)
+    return result
+
+
+class Ledger:
+    def __init__(self, path, scope, apply):
+        self.scope = hashlib.sha256(scope.encode()).hexdigest()
+        self.conn = None
+        self.read_only = not apply
+        if not apply and not path.exists():
+            return
+        if apply:
+            self.conn = sqlite3.connect(path)
+            self.conn.execute('CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, data TEXT)')
+        else:
+            self.conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+
+    def get(self, key):
+        if self.conn is not None:
+            row = self.conn.execute('SELECT data FROM records WHERE id=?', (self.scope+key,)).fetchone()
+            if row:
+                return json.loads(row[0])
+        return None
+
+    def set(self, key, value):
+        if self.read_only:
+            raise ValueError('Read-only job')
+        with self.conn:
+            self.conn.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (self.scope+key, json.dumps(value)))
+
+    def close(self):
+        if self.conn:
+            self.conn.close()
+
+
+def watch(api, args, state):
+    if args.marker is not None and not args.marker.is_file():
+        return {'status': 'waiting for the volume marker', 'applied': 0}
+    totals = Counter()
+    for file in sorted(args.folder.glob('*.torrent')):
+        if file.is_symlink() or not file.is_file():
+            continue
+        before = file.stat()
+        if before.st_size > 16 * 1024**2 or before.st_size == 0:
+            totals['invalid_size'] += 1
+            continue
+        if time.time() - before.st_mtime < args.stable:
+            totals['settling'] += 1
+            continue
+        with file.open('rb') as stream:
+            data = stream.read(16 * 1024**2 + 1)
+        after = file.stat()
+        if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, len(data), after.st_mtime_ns):
+            totals['changed'] += 1
+            continue
+        key = hashlib.sha256(data).hexdigest()
+        old = state.get(key)
+        if old and not (old == 'review' and args.retry):
+            totals[old] += 1
+            continue
+        if not args.apply:
+            totals['would_add'] += 1
+            continue
+        if args.marker is not None and not args.marker.is_file():
+            totals['missing_volume'] += 1
+            break
+        try:
+            api(V1 + '/torrents', 'POST', {'save_path': args.destination, 'category': args.category,
+                'start': args.start, 'torrent_b64': base64.b64encode(data).decode()})
+            state.set(key, 'already_added')
+            totals['added'] += 1
+        except error.HTTPError as exc:
+            if exc.code not in (400, 409, 413, 422):
+                raise
+            state.set(key, 'review')
+            totals['review'] += 1
+    return dict(totals)
+
+
+def feed_items(raw):
+    from defusedxml import ElementTree
+    root = ElementTree.fromstring(raw, forbid_dtd=True)
+    for item in root.iter():
+        if item.tag.split('}')[-1] not in ('entry', 'item'):
+            continue
+        title, magnet = '', ''
+        for part in item:
+            tag = part.tag.split('}')[-1]
+            if tag == 'title':
+                title = (part.text or '').strip()
+            elif tag in ('link', 'enclosure', 'magnetURI'):
+                value = (part.get('href') or part.get('url') or part.text or '').strip()
+                if value.startswith('magnet:?') and len(value) <= 8192:
+                    magnet = value
+        if title and magnet:
+            yield title, magnet
+
+
+def feed(api, args, state):
+    address = args.address_file.read_text().strip()
+    valid_endpoint(address)
+    # Never send the daemon's Authorization header to a feed.
+    with request.build_opener(request.ProxyHandler({}), NoRedirect()).open(address, timeout=20) as response:
+        raw = response.read(4 * 1024**2 + 1)
+    if len(raw) > 4 * 1024**2:
+        raise ValueError('Feed exceeds 4 MiB')
+    results = Counter()
+    seen = set()
+    for title, link in feed_items(raw):
+        xt = parse.parse_qs(parse.urlsplit(link).query).get('xt', [])
+        key = hashlib.sha256(str(sorted(xt) or [link]).encode()).hexdigest()
+        if key in seen or state.get(key):
+            results['duplicate'] += 1
+            continue
+        seen.add(key)
+        sample = {'title': title, 'link': link, 'dry_run': True}
+        if not api(V1 + '/rss-rules/test', 'POST', sample)['matches']:
+            results['no_match'] += 1
+        elif args.apply:
+            response = api(V1 + '/rss-rules/apply', 'POST', {**sample, 'dry_run': False})
+            if response.get('applied_total', 0) > 0:
+                state.set(key, 'added')
+                results['added'] += 1
+            if response.get('errors_total', 0) or not response.get('applied_total', 0):
+                results['review'] += 1
+        else:
+            results['would_apply'] += 1
+    return {'fetched': int(time.time()), **results}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--url', default='http://127.0.0.1:8080')
+    parser.add_argument('--token-file', type=Path, required=True, help='Single API token')
+    commands = parser.add_subparsers(dest='cmd', required=True)
+    commands.add_parser('doctor')
+    r = commands.add_parser('replay')
+    r.add_argument('kind')
+    r.add_argument('--days', type=int, default=7)
+    s = commands.add_parser('seeds')
+    s.add_argument('--ratio', type=float, default=1)
+    s.add_argument('--limit', type=int, default=20)
+    for name in ('watch', 'feed', 'schedule'):
+        p = commands.add_parser(name)
+        p.add_argument('--ledger', required=True, type=Path)
+        p.add_argument('--apply', action='store_true')
+        if name == 'watch':
+            p.add_argument('folder', type=Path)
+            p.add_argument('--stable', type=int, default=30)
+            p.add_argument('--destination', required=True)
+            p.add_argument('--category')
+            p.add_argument('--marker', type=Path)
+            p.add_argument('--retry', action='store_true')
+            p.add_argument('--start', action='store_true')
+        elif name == 'schedule':
+            p.add_argument('config', type=Path)
+        else:
+            p.add_argument('address_file', type=Path)
+    args = parser.parse_args()
+    api = API(args.url, args.token_file.read_text().strip())
+    if args.cmd == 'doctor':
+        result = doctor(api)
+    elif args.cmd == 'seeds':
+        result = priorities(api, args.ratio, args.limit)
+    elif args.cmd == 'replay':
+        result = replay(api, args.kind, args.days)
+    else:
+        state = Ledger(args.ledger, api.url + '/' + args.cmd, args.apply)
+        try:
+            if args.cmd == 'schedule':
+                result = schedule(api, tomllib.loads(args.config.read_text()), state, args.apply, datetime.now())
+            elif args.cmd == 'watch':
+                result = watch(api, args, state)
+            else:
+                result = feed(api, args, state)
+        finally:
+            state.close()
+    print(json.dumps(result, indent=2))
+    if args.cmd == 'doctor' and any(step['result'] != 'ok' for step in result.values()):
+        raise SystemExit(2)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except error.HTTPError as e:
+        sys.exit(f'HTTP {e.code}. Check connection, permissions and server version.')
+    except (OSError, ValueError, KeyError, sqlite3.Error) as e:
+        sys.exit(f'Job stopped ({type(e).__name__}). Check server, input and local permissions.')
