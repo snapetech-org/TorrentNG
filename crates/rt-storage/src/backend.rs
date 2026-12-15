@@ -14,6 +14,7 @@
 use std::any::Any;
 #[cfg(target_os = "linux")]
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs::File;
 use std::io;
@@ -29,7 +30,7 @@ use std::os::windows::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 
 #[cfg(target_os = "linux")]
@@ -1793,11 +1794,87 @@ fn checked_io_offset(offset: u64, bytes: usize) -> io::Result<u64> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "I/O offset overflow"))
 }
 
+// Sleeping in Receiver::recv under a second mutex hands that mutex to
+// another sleeping worker on every isolated job. Wait on the FIFO itself
+// instead. Notify once per job, even if an earlier job is still queued:
+// multiple workers must be able to start a burst in parallel.
+struct PreadQueue {
+    depth: usize,
+    ready: Condvar,
+    state: Mutex<PreadState>,
+}
+
+struct PreadState {
+    jobs: VecDeque<Job>,
+    closed: bool,
+}
+
+// A backend is shared by reference. There is only one sending endpoint.
+// Workers own the queue so a failed last worker releases pending replies
+// and further submissions report disconnection.
+struct PreadSender(Weak<PreadQueue>);
+
+impl PreadQueue {
+    fn channel(depth: usize) -> (PreadSender, Arc<Self>) {
+        let rx = Arc::new(Self {
+            depth: depth.max(1),
+            ready: Condvar::new(),
+            state: Mutex::new(PreadState {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+        });
+        (PreadSender(Arc::downgrade(&rx)), rx)
+    }
+
+    fn recv(&self) -> Option<Job> {
+        let mut state = lock_job_receiver(&self.state);
+        loop {
+            if let Some(job) = state.jobs.pop_front() {
+                return Some(job);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl PreadSender {
+    #[allow(
+        clippy::result_large_err,
+        reason = "Return the original job and its reply on overload without a heap allocation, matching SyncSender::try_send"
+    )]
+    fn try_send(&self, job: Job) -> Result<(), mpsc::TrySendError<Job>> {
+        let Some(rx) = self.0.upgrade() else {
+            return Err(mpsc::TrySendError::Disconnected(job));
+        };
+        let mut state = lock_job_receiver(&rx.state);
+        if state.jobs.len() >= rx.depth {
+            return Err(mpsc::TrySendError::Full(job));
+        }
+        state.jobs.push_back(job);
+        drop(state);
+        rx.ready.notify_one();
+        Ok(())
+    }
+}
+
+impl Drop for PreadSender {
+    fn drop(&mut self) {
+        if let Some(rx) = self.0.upgrade() {
+            lock_job_receiver(&rx.state).closed = true;
+            rx.ready.notify_all();
+        }
+    }
+}
+
 /// `pread`/`pwrite` backend backed by a fixed pool of dedicated OS
 /// threads. Threads block on real syscalls; the async caller awaits a
 /// `oneshot`.
 pub struct PreadBackend {
-    tx: mpsc::SyncSender<Job>,
+    tx: PreadSender,
     _workers: Vec<thread::JoinHandle<()>>,
 }
 
@@ -1825,8 +1902,7 @@ impl PreadBackend {
 
     pub fn try_new_with_queue_depth(threads: usize, queue_depth: usize) -> io::Result<Self> {
         let threads = threads.max(1);
-        let (tx, rx) = mpsc::sync_channel::<Job>(queue_depth.max(1));
-        let rx = Arc::new(Mutex::new(rx));
+        let (tx, rx) = PreadQueue::channel(queue_depth);
         let mut workers: Vec<thread::JoinHandle<()>> = Vec::with_capacity(threads);
         for i in 0..threads {
             let rx = Arc::clone(&rx);
@@ -1852,7 +1928,7 @@ impl PreadBackend {
     }
 
     fn unavailable() -> Self {
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tx, rx) = PreadQueue::channel(1);
         drop(rx);
         PreadBackend {
             tx,
@@ -1964,17 +2040,8 @@ impl PreadBackend {
         result.await.map_err(|_| StorageError::Cancelled)?
     }
 
-    fn worker(rx: Arc<Mutex<mpsc::Receiver<Job>>>) {
-        loop {
-            // Lock only to dequeue; the actual syscall runs unlocked so
-            // workers process jobs in parallel.
-            let job = {
-                let guard = lock_job_receiver(&rx);
-                guard.recv()
-            };
-            let Ok(job) = job else {
-                return; // sender dropped → shutdown
-            };
+    fn worker(rx: Arc<PreadQueue>) {
+        while let Some(job) = rx.recv() {
             match job {
                 #[cfg(test)]
                 Job::Prepared(job) => job(),
@@ -2140,6 +2207,72 @@ mod tests {
     }
 
     #[test]
+    fn pread_shutdown_drains_admitted_jobs_in_fifo_order() {
+        let (tx, rx) = PreadQueue::channel(2);
+        let (done, order) = mpsc::channel();
+        for id in 0..2 {
+            let done = done.clone();
+            assert!(tx
+                .try_send(Job::Prepared(Box::new(move || done.send(id).unwrap())))
+                .is_ok());
+        }
+        drop(done);
+        drop(tx);
+        PreadBackend::worker(rx);
+        assert_eq!(order.into_iter().collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    #[test]
+    fn pread_workers_run_concurrently_and_all_exit_after_close() {
+        let PreadBackend {
+            tx,
+            _workers: workers,
+        } = PreadBackend::new_with_queue_depth(4, 4);
+        let (started, starts) = mpsc::channel();
+        let mut releases = Vec::new();
+        for _ in 0..4 {
+            let (release, wait) = mpsc::channel();
+            releases.push(release);
+            let started = started.clone();
+            assert!(tx
+                .try_send(Job::Prepared(Box::new(move || {
+                    started.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                })))
+                .is_ok());
+        }
+        for _ in 0..4 {
+            starts.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        for release in releases {
+            release.send(()).unwrap();
+        }
+        drop(tx);
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn pread_last_receiver_releases_jobs_and_disconnects() {
+        let (tx, rx) = PreadQueue::channel(0);
+        let (done, reply) = mpsc::channel::<()>();
+        assert!(tx
+            .try_send(Job::Prepared(Box::new(move || drop(done))))
+            .is_ok());
+        assert!(matches!(
+            tx.try_send(Job::Prepared(Box::new(|| {}))),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        drop(rx);
+        assert!(reply.recv().is_err());
+        assert!(matches!(
+            tx.try_send(Job::Prepared(Box::new(|| {}))),
+            Err(mpsc::TrySendError::Disconnected(_))
+        ));
+    }
+
+    #[test]
     fn queued_job_retains_descriptor_lease_after_caller_cancellation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("queued-lease.bin");
@@ -2147,7 +2280,7 @@ mod tests {
         let cache = HandleCache::new(0, Duration::from_secs(30));
         let operation = cache.get_or_open(&path, false, false).unwrap();
         let handle = operation.leased_handle();
-        let (tx, queued) = mpsc::sync_channel(1);
+        let (tx, queued) = PreadQueue::channel(1);
         let backend = PreadBackend {
             tx,
             _workers: Vec::new(),
@@ -2160,7 +2293,7 @@ mod tests {
         drop(operation);
         assert_eq!(cache.active_descriptors(), 1);
 
-        let job = queued.try_recv().unwrap();
+        let job = queued.recv().unwrap();
         assert_eq!(cache.active_descriptors(), 1);
         drop(job); // Backend completion releases the final descriptor owner.
         assert_eq!(cache.active_descriptors(), 0);
@@ -2449,7 +2582,7 @@ mod tests {
                 .open(&path)
                 .unwrap(),
         );
-        let (tx, _rx) = mpsc::sync_channel(1);
+        let (tx, _rx) = PreadQueue::channel(1);
         let backend = PreadBackend {
             tx,
             _workers: Vec::new(),
