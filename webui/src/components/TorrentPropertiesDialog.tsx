@@ -305,13 +305,17 @@ export function TorrentPropertiesDialog({ torrent, onClose }: Props) {
                 <Field label={t("Idle seeding limit in minutes")}>
                   <input aria-label={t("Idle seeding limit in minutes")} value={seedMinutes ?? limits?.seed_idle_limit ?? ''} onChange={e => setSeedMinutes(e.target.value)} disabled={busy} placeholder={t("Blank keeps current, -1 clears")} style={INPUT} {...textProps("Idle seeding limit in minutes")} />
                 </Field>
-                <button type="button" disabled={busy} onClick={() => apply('Share limits updated', () => api.torrents.setShareLimits(
-                  [torrent.hash],
-                  ratioLimit?.trim() ? Number(ratioLimit) : undefined,
-                  seedMinutes?.trim() ? Number(seedMinutes) : undefined,
-                ))} style={{ ...smallButton('#93c5fd', busy), width: 'fit-content' }}><LocalizedText source="Apply share limits" /></button>
+                <button type="button" disabled={busy} onClick={() => apply('Share limits updated', async () => {
+                  await api.torrents.setShareLimits(
+                    [torrent.hash],
+                    ratioLimit?.trim() ? Number(ratioLimit) : undefined,
+                    seedMinutes?.trim() ? Number(seedMinutes) : undefined,
+                  )
+                  setRatioLimit(undefined)
+                  setSeedMinutes(undefined)
+                })} style={{ ...smallButton('#93c5fd', busy), width: 'fit-content' }}><LocalizedText source="Apply share limits" /></button>
                 {limits && <div role="status"><LocalizedText source={limits.sequential_download ? 'Sequential download is on' : 'Sequential download is off'} /></div>}
-                <button type="button" disabled={busy} onClick={() => apply('Sequential toggled', () => api.torrents.toggleSequential([torrent.hash]))} style={{ ...smallButton('#f59e0b', busy), color: 'var(--text)', width: 'fit-content' }}><LocalizedText source="Toggle sequential download" /></button>
+                <button type="button" aria-pressed={limits?.sequential_download} disabled={busy || !limits} onClick={() => apply('Sequential toggled', () => api.torrents.setSequential([torrent.hash], !limits?.sequential_download))} style={{ ...smallButton('#f59e0b', busy), color: 'var(--text)', width: 'fit-content' }}><LocalizedText source="Toggle sequential download" /></button>
               </div>
             )}
           </main>

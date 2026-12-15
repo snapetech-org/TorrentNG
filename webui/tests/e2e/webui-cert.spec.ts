@@ -382,3 +382,32 @@ test('phone controls leave room for transfers and disclose secondary actions', a
     await expect(card.getByRole('checkbox')).not.toBeChecked()
   }
 })
+
+test('mixed download orders require an explicit choice and skip unchanged items', async ({ page, isMobile }) => {
+  const states = new Map([[torrents[0].hash, true], [torrents[1].hash, false]])
+  const writes: string[] = []
+  await page.route('**/api/v1/torrents/*/limits', async route => {
+    const req = route.request()
+    const hash = req.url().split('/').at(-2)!
+    if (req.method() === 'PUT') {
+      writes.push(hash)
+      states.set(hash, req.postDataJSON().sequential_download)
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: { sequential_download: states.get(hash) } })
+  })
+  await page.getByLabel(/Select TorrentNG fixture 001/i).first().click()
+  await page.getByLabel(/Select TorrentNG fixture 002/i).first().click()
+  const toolbar = page.getByRole('toolbar', { name: 'Torrent actions' })
+  if (isMobile) await toolbar.getByRole('button', { name: 'More actions' }).click()
+  await toolbar.getByRole('button', { name: 'Set sequential download for selected torrents' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Sequential download' })
+  await expect(dialog).toBeVisible()
+  expect(writes).toEqual([])
+  await dialog.getByRole('button', { name: 'On', exact: true }).click()
+  await expect(dialog.getByRole('status')).toHaveText('Sequential download is on')
+  expect(writes).toEqual([torrents[1].hash])
+  await dialog.getByRole('button', { name: 'Off', exact: true }).click()
+  await expect(dialog.getByRole('status')).toHaveText('Sequential download is off')
+  expect([...states.values()]).toEqual([false, false])
+})

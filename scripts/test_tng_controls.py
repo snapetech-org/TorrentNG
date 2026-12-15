@@ -28,6 +28,28 @@ class NativeControls(unittest.TestCase):
             api.call(*args)
         self.assertEqual(caught.exception.code, code)
 
+    def test_sequential_and_share_limits_survive_restart(self):
+        raw = encode({'info': {'length': 16384, 'name': 'order.bin', 'piece length': 16384,
+                               'pieces': bytes(20), 'private': 1}})
+        api = self.admin.call
+        with self.admin.run(self.binary):
+            path = '/api/v1/torrents/' + self.admin.add(raw) + '/limits'
+            api(path, 'PUT', {'seed_ratio_limit': 3.5, 'seed_idle_limit': 100})
+            self.assertIs(api(path)['sequential_download'], False)
+            api(path, 'PUT', {'sequential_download': True})
+            api(path, 'PUT', {'seed_ratio_limit': 4.25})
+        with self.admin.run(self.binary):
+            self.assertIs(api(path)['sequential_download'], True)
+            api(path, 'PUT', {'sequential_download': False})
+        with self.admin.run(self.binary):
+            saved = api(path)
+            self.assertIs(saved['sequential_download'], False)
+            self.assertEqual(saved['seed_ratio_limit'], 4.25)
+            self.assertEqual(saved['seed_idle_limit'], 100)
+            api(path, 'PUT', {'seed_ratio_limit': None})
+            self.assertIsNone(api(path)['seed_ratio_limit'])
+            self.assertEqual(api(path)['seed_idle_limit'], 100)
+
     def test_token_scope_through_both_auth_layers(self):
         roles = []
         inbox = self.admin.data / 'inbox'

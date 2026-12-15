@@ -391,7 +391,7 @@ export function App() {
   } | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [propertiesHash, setPropertiesHash] = useState<string | null>(null)
-  const [bulkEditOpen, setBulkEditOpen] = useState(false)
+  const [bulkEditOpen, setBulkEditOpen] = useState<{ hashes: string[]; playbackOnly?: boolean } | null>(null)
   const [togglingFeature, setTogglingFeature] = useState<'dht' | 'pex' | null>(null)
   const [featureError, setFeatureError] = useState<InterfaceMessage | null>(null)
   const [actionNotice, setActionNotice] = useState<{ message: InterfaceMessage; tone: 'ok' | 'error' } | null>(null)
@@ -584,7 +584,7 @@ export function App() {
           if (!deleteBusy) setPendingDelete(null)
           return
         }
-        if (bulkEditOpen) { setBulkEditOpen(false); return }
+        if (bulkEditOpen) { setBulkEditOpen(null); return }
         if (propertiesHash) { setPropertiesHash(null); return }
         if (addOpen || speedHashes) return
         if (detailHash) { setDetailHash(null); return }
@@ -811,10 +811,15 @@ export function App() {
 
   async function toggleSequential(hashes: string[]) {
     if (hashes.length === 0) return
+    if (hashes.length > 1) {
+      setBulkEditOpen({ hashes, playbackOnly: true })
+      return
+    }
     setToolbarBusy(true)
     setActionNotice(null)
     try {
-      await api.torrents.toggleSequential(hashes)
+      await api.torrents.setSequential(hashes)
+      qc.invalidateQueries({ queryKey: ['torrent-limits', hashes[0]] })
       qc.invalidateQueries({ queryKey: ['torrents'], exact: false })
       setActionNotice({
         message: {
@@ -1173,7 +1178,7 @@ export function App() {
             onRecheck={() => runBulk('recheck')}
             onReannounce={() => runBulk('reannounce')}
             onProperties={() => setPropertiesHash([...selected][0] ?? null)}
-            onEditSelected={() => setBulkEditOpen(true)}
+            onEditSelected={() => setBulkEditOpen({ hashes: [...selected] })}
             onSequential={() => toggleSequential([...selected])}
             onClearSelection={clearSelection}
             onHelp={() => setHelpOpen(true)}
@@ -1292,7 +1297,7 @@ export function App() {
                 onStop={() => runBulk('stop')}
                 onRecheck={() => runBulk('recheck')}
                 onReannounce={() => runBulk('reannounce')}
-                onEdit={() => setBulkEditOpen(true)}
+                onEdit={() => setBulkEditOpen({ hashes: [...selected] })}
                 onSequential={() => toggleSequential([...selected])}
                 onClearSelection={clearSelection}
                 busy={toolbarBusy}
@@ -1357,7 +1362,7 @@ export function App() {
           menu={contextMenu}
           onClose={() => setContextMenu(null)}
           onProperties={() => setPropertiesHash(contextMenu.torrent.hash)}
-          onEditSelected={() => setBulkEditOpen(true)}
+          onEditSelected={() => setBulkEditOpen({ hashes: [...selected] })}
           onDetail={() => setDetailHash(contextMenu.torrent.hash)}
           onStart={() => runTorrent(contextMenu.torrent, 'start')}
           onStop={() => runTorrent(contextMenu.torrent, 'stop')}
@@ -1372,8 +1377,8 @@ export function App() {
       {propertiesTorrent && (
         <TorrentPropertiesDialog torrent={propertiesTorrent} onClose={() => setPropertiesHash(null)} />
       )}
-      {bulkEditOpen && selected.size > 0 && (
-        <BulkEditDialog hashes={[...selected]} onClose={() => setBulkEditOpen(false)} />
+      {bulkEditOpen && (
+        <BulkEditDialog {...bulkEditOpen} onClose={() => setBulkEditOpen(null)} />
       )}
       {pendingDelete && (
         <DeleteDialog

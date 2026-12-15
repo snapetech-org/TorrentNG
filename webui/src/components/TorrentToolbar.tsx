@@ -96,8 +96,8 @@ export function TorrentToolbar({
           className="tng-toolbar-button"
           onClick={onSequential}
           disabled={disabled}
-          title={t('Toggle sequential download for selected torrents')}
-          aria-label={t('Toggle sequential download for selected torrents')}
+          title={t(selectedCount > 1 ? 'Set sequential download for selected torrents' : 'Toggle sequential download for selected torrents')}
+          aria-label={t(selectedCount > 1 ? 'Set sequential download for selected torrents' : 'Toggle sequential download for selected torrents')}
           style={actionButton('var(--warning)', disabled)}
         >
           <span aria-hidden="true">≡</span>{localized('Sequential')}

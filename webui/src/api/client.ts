@@ -1100,7 +1100,7 @@ export const api = {
     },
 
     setShareLimits: async (hashes: string[], ratioLimit?: number, idleMinutes?: number) => {
-      if (ratioLimit !== undefined && (!Number.isFinite(ratioLimit) || ratioLimit < -1)) throw new Error('Invalid ratio limit')
+      if (ratioLimit !== undefined && (!Number.isFinite(ratioLimit) || (ratioLimit < 0 && ratioLimit !== -1))) throw new Error('Invalid ratio limit')
       if (idleMinutes !== undefined && (!Number.isSafeInteger(idleMinutes) || idleMinutes < -1)) throw new Error('Invalid idle minutes')
       if (ratioLimit === undefined && idleMinutes === undefined) throw new Error('Enter a limit to change')
       const changes = {
@@ -1110,12 +1110,29 @@ export const api = {
       for (const hash of hashes) await put(`/torrents/${hash}/limits`, changes)
     },
 
-    toggleSequential: async (hashes: string[]) => {
-      for (const hash of hashes) {
-        const path = `/torrents/${hash}/limits`
-        const current = await get<TorrentLimits>(path)
-        if (typeof current.sequential_download !== 'boolean') throw new Error('Sequential mode is unavailable')
-        await put(path, { sequential_download: !current.sequential_download })
+    setSequential: async (hashes: string[], enabled?: boolean) => {
+      const ids = [...new Set(hashes)]
+      if (enabled === undefined && ids.length !== 1) throw new Error('Choose On or Off for multiple torrents')
+      // Apply a target state so retrying a partial batch cannot invert earlier successes.
+      // Keep requests serial even when a selection spans the entire library.
+      let verified = 0
+      for (const hash of ids) {
+        try {
+          const path = `/torrents/${hash}/limits`
+          const current = (await get<TorrentLimits>(path)).sequential_download
+          if (typeof current !== 'boolean') throw new Error('Sequential mode is unavailable')
+          const target = enabled ?? !current
+          if (current !== target) {
+            await put(path, { sequential_download: target })
+            if ((await get<TorrentLimits>(path)).sequential_download !== target) {
+              throw new Error('The server did not confirm the new download order')
+            }
+          }
+          verified++
+        } catch (error) {
+          if (ids.length === 1 || error instanceof AuthError) throw error
+          throw new Error(`Confirmed ${verified} of ${ids.length} torrents. Retry the same choice to continue.`)
+        }
       }
     },
 

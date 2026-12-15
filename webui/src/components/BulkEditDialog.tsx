@@ -8,6 +8,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus'
 
 interface Props {
   hashes: string[]
+  playbackOnly?: boolean
   onClose: () => void
 }
 
@@ -16,7 +17,7 @@ const INPUT: React.CSSProperties = {
   color: 'var(--text)', padding: '6px 8px', fontSize: 12, outline: 'none', boxSizing: 'border-box',
 }
 
-export function BulkEditDialog({ hashes, onClose }: Props) {
+export function BulkEditDialog({ hashes, playbackOnly, onClose }: Props) {
   const qc = useQueryClient()
   const { t, textProps } = useInterfaceLanguage()
   const [category, setCategory] = useState('')
@@ -27,10 +28,10 @@ export function BulkEditDialog({ hashes, onClose }: Props) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [messageTone, setMessageTone] = useState<'ok' | 'error'>('ok')
-  const dialogRef = useDialogFocus(onClose)
+  const dialogRef = useDialogFocus(() => { if (!busy) onClose() })
 
-  const { data: categories = [] } = useQuery({ queryKey: ['categories'], queryFn: api.categories.list })
-  const { data: allTags = [] } = useQuery({ queryKey: ['tags'], queryFn: api.tags.list })
+  const { data: categories = [] } = useQuery({ queryKey: ['categories'], queryFn: api.categories.list, enabled: !playbackOnly })
+  const { data: allTags = [] } = useQuery({ queryKey: ['tags'], queryFn: api.tags.list, enabled: !playbackOnly })
 
   async function apply(label: string, fn: () => Promise<void>) {
     setBusy(true)
@@ -47,6 +48,7 @@ export function BulkEditDialog({ hashes, onClose }: Props) {
       setMessage(err instanceof Error ? err.message : String(err))
       setMessageTone('error')
     } finally {
+      qc.invalidateQueries({ queryKey: ['torrent-limits'] })
       setBusy(false)
     }
   }
@@ -65,7 +67,7 @@ export function BulkEditDialog({ hashes, onClose }: Props) {
       }} onClick={e => e.stopPropagation()}>
         <header style={{ padding: '13px 15px', borderBottom: '1px solid var(--border)', display: 'flex', gap: 12, alignItems: 'center' }}>
           <div style={{ flex: 1 }}>
-            <h2 id="bulk-edit-title" style={{ margin: 0, color: 'var(--text)', fontWeight: 700, fontSize: 15 }}><LocalizedText source="Edit selected torrents" /></h2>
+            <h2 id="bulk-edit-title" style={{ margin: 0, color: 'var(--text)', fontWeight: 700, fontSize: 15 }}><LocalizedText source={playbackOnly ? 'Sequential download' : 'Edit selected torrents'} /></h2>
             <div id="bulk-edit-description" style={{ color: 'var(--faint)', fontSize: 12 }}>
               <LocalizedText source={selectedTorrentCountSource(hashes.length)} parameters={{ count: hashes.length.toLocaleString(getRegionalLocale()) }} />
             </div>
@@ -78,67 +80,78 @@ export function BulkEditDialog({ hashes, onClose }: Props) {
         </header>
 
         <div style={{ padding: 15, display: 'grid', gap: 14 }}>
-          <Field source="Category">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
-              <select aria-label={t('Category')} {...textProps('Category')} value={category} onChange={e => setCategory(e.target.value)} disabled={busy} style={INPUT}>
-                <option value=""><LocalizedText source="Clear category" /></option>
-                {categories.map(cat => <option key={cat.name} value={cat.name}>{cat.name}</option>)}
-              </select>
-              <button type="button" disabled={busy} onClick={() => apply('Category applied', async () => { await api.bulk('set-category', hashes, false, { category }) })} style={smallButton('#93c5fd', busy)}><LocalizedText source="Apply" /></button>
-            </div>
-          </Field>
-
-          <Field source="Tags">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
-              <input aria-label={t('Tags')} {...textProps('Tags')} value={tags} onChange={e => setTags(e.target.value)} disabled={busy} placeholder={t('Comma-separated tags')} style={INPUT} {...textProps('Comma-separated tags')} />
-              <button type="button" disabled={busy} onClick={() => apply('Tags applied', () => api.torrents.setTags(hashes, tagList))} style={smallButton('#93c5fd', busy)}><LocalizedText source="Set tags" /></button>
-            </div>
-            {allTags.length > 0 && (
-              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 7 }}>
-                {allTags.map(tag => (
-                  <button
-                    type="button"
-                    key={tag}
-                    className="tng-tag-chip"
-                    data-active={tagList.includes(tag) ? 'true' : 'false'}
-                    disabled={busy}
-                    onClick={() => setTags(Array.from(new Set([...tagList, tag])).join(','))}
-                    style={{ ...chipButton, opacity: busy ? 0.55 : 1, cursor: busy ? 'not-allowed' : 'pointer' }}
-                  >{tag}</button>
-                ))}
+          {!playbackOnly && <>
+            <Field source="Category">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
+                <select aria-label={t('Category')} {...textProps('Category')} value={category} onChange={e => setCategory(e.target.value)} disabled={busy} style={INPUT}>
+                  <option value=""><LocalizedText source="Clear category" /></option>
+                  {categories.map(cat => <option key={cat.name} value={cat.name}>{cat.name}</option>)}
+                </select>
+                <button type="button" disabled={busy} onClick={() => apply('Category applied', async () => { await api.bulk('set-category', hashes, false, { category }) })} style={smallButton('#93c5fd', busy)}><LocalizedText source="Apply" /></button>
               </div>
-            )}
-          </Field>
+            </Field>
 
-          <Field source="Location">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 8 }}>
-              <input aria-label={t('Location')} {...textProps('Location')} value={location} onChange={e => setLocation(e.target.value)} disabled={busy} placeholder="/downloads/category" style={{ ...INPUT, fontFamily: 'monospace' }} />
-              <button type="button" disabled={busy || !location.trim()} onClick={() => apply('Location previewed', async () => { await api.bulk('set-location', hashes, true, { save_path: location.trim() }) })} style={smallButton('var(--muted)', busy || !location.trim())}><LocalizedText source="Preview" /></button>
-              <button type="button" disabled={busy || !location.trim()} onClick={() => apply('Location applied', () => api.torrents.setLocation(hashes, location.trim()))} style={smallButton('#93c5fd', busy || !location.trim())}><LocalizedText source="Move" /></button>
-            </div>
-          </Field>
+            <Field source="Tags">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
+                <input aria-label={t('Tags')} {...textProps('Tags')} value={tags} onChange={e => setTags(e.target.value)} disabled={busy} placeholder={t('Comma-separated tags')} style={INPUT} {...textProps('Comma-separated tags')} />
+                <button type="button" disabled={busy} onClick={() => apply('Tags applied', () => api.torrents.setTags(hashes, tagList))} style={smallButton('#93c5fd', busy)}><LocalizedText source="Set tags" /></button>
+              </div>
+              {allTags.length > 0 && (
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 7 }}>
+                  {allTags.map(tag => (
+                    <button
+                      type="button"
+                      key={tag}
+                      className="tng-tag-chip"
+                      data-active={tagList.includes(tag) ? 'true' : 'false'}
+                      disabled={busy}
+                      onClick={() => setTags(Array.from(new Set([...tagList, tag])).join(','))}
+                      style={{ ...chipButton, opacity: busy ? 0.55 : 1, cursor: busy ? 'not-allowed' : 'pointer' }}
+                    >{tag}</button>
+                  ))}
+                </div>
+              )}
+            </Field>
 
-          <Field source="Share limits">
-            <div className="tng-action-grid-3" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8 }}>
-              <input aria-label={t('Ratio limit')} {...textProps('Ratio limit')} value={ratioLimit} onChange={e => setRatioLimit(e.target.value)} disabled={busy} placeholder={t('Ratio, blank keeps current, -1 clears')} style={INPUT} />
-              <input aria-label={t('Idle seeding limit')} {...textProps('Seed time limit')} value={seedMinutes} onChange={e => setSeedMinutes(e.target.value)} disabled={busy} placeholder={t('Idle minutes, blank keeps current, -1 clears')} style={INPUT} />
-              <button type="button" disabled={busy} onClick={() => apply('Share limits applied', () => api.torrents.setShareLimits(
-                hashes,
-                ratioLimit?.trim() ? Number(ratioLimit) : undefined,
-                seedMinutes?.trim() ? Number(seedMinutes) : undefined,
-              ))} style={smallButton('#93c5fd', busy)}><LocalizedText source="Apply" /></button>
-            </div>
-          </Field>
+            <Field source="Location">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 8 }}>
+                <input aria-label={t('Location')} {...textProps('Location')} value={location} onChange={e => setLocation(e.target.value)} disabled={busy} placeholder="/downloads/category" style={{ ...INPUT, fontFamily: 'monospace' }} />
+                <button type="button" disabled={busy || !location.trim()} onClick={() => apply('Location previewed', async () => { await api.bulk('set-location', hashes, true, { save_path: location.trim() }) })} style={smallButton('var(--muted)', busy || !location.trim())}><LocalizedText source="Preview" /></button>
+                <button type="button" disabled={busy || !location.trim()} onClick={() => apply('Location applied', () => api.torrents.setLocation(hashes, location.trim()))} style={smallButton('#93c5fd', busy || !location.trim())}><LocalizedText source="Move" /></button>
+              </div>
+            </Field>
+
+            <Field source="Share limits">
+              <div className="tng-action-grid-3" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8 }}>
+                <input aria-label={t('Ratio limit')} {...textProps('Ratio limit')} value={ratioLimit} onChange={e => setRatioLimit(e.target.value)} disabled={busy} placeholder={t('Ratio, blank keeps current, -1 clears')} style={INPUT} />
+                <input aria-label={t('Idle seeding limit')} {...textProps('Seed time limit')} value={seedMinutes} onChange={e => setSeedMinutes(e.target.value)} disabled={busy} placeholder={t('Idle minutes, blank keeps current, -1 clears')} style={INPUT} />
+                <button type="button" disabled={busy} onClick={() => apply('Share limits applied', () => api.torrents.setShareLimits(
+                  hashes,
+                  ratioLimit?.trim() ? Number(ratioLimit) : undefined,
+                  seedMinutes?.trim() ? Number(seedMinutes) : undefined,
+                ))} style={smallButton('#93c5fd', busy)}><LocalizedText source="Apply" /></button>
+              </div>
+            </Field>
+          </>}
 
           <div className="tng-form-card" style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+            flexWrap: 'wrap', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
             background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 7, padding: 10,
           }}>
             <div>
               <div style={{ color: 'var(--text)', fontSize: 12, fontWeight: 700 }}><LocalizedText source="Playback order" /></div>
-              <div style={{ color: 'var(--muted)', fontSize: 11, marginTop: 2 }}><LocalizedText source="Toggle sequential mode for every selected torrent." /></div>
+              <div style={{ color: 'var(--muted)', fontSize: 11, marginTop: 2 }}><LocalizedText source="Choose On to request pieces in file order for every selected torrent. Choose Off to let the client pick the order." /></div>
             </div>
-            <button type="button" disabled={busy} onClick={() => apply('Sequential toggled', () => api.torrents.toggleSequential(hashes))} style={{ ...smallButton('#f59e0b', busy), color: 'var(--text)' }}><LocalizedText source="Toggle sequential" /></button>
+            <div role="group" aria-label={t('Sequential download')} style={{ display: 'flex', gap: 8 }}>
+              {[true, false].map(enabled => (
+                <button key={String(enabled)} type="button" disabled={busy}
+                  onClick={() => apply(enabled ? 'Sequential download is on' : 'Sequential download is off',
+                    () => api.torrents.setSequential(hashes, enabled))}
+                  style={{ ...smallButton('var(--accent)', busy), minHeight: 36, minWidth: 52, color: 'var(--text)' }}>
+                  <LocalizedText source={enabled ? 'On' : 'Off'} />
+                </button>
+              ))}
+            </div>
           </div>
 
           {message && <div role={messageTone === 'error' ? 'alert' : 'status'} aria-live={messageTone === 'error' ? 'assertive' : 'polite'} style={{

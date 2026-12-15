@@ -103,3 +103,39 @@ describe('torrent removal API', () => {
     })
   })
 })
+
+describe('download order and sharing policy', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('requires an explicit choice for a mixed selection and rejects ambiguous negative ratios', async () => {
+    const request = vi.fn()
+    vi.stubGlobal('fetch', request)
+    await expect(api.torrents.setSequential(['a', 'b'])).rejects.toThrow('Choose On or Off')
+    await expect(api.torrents.setShareLimits(['a'], -0.5)).rejects.toThrow('Invalid ratio')
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('reads back the requested change and safely retries only unconfirmed items', async () => {
+    const states: Record<string, boolean> = { a: false, b: false }
+    const writes: string[] = []
+    let dropped = false
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const id = String(url).split('/').at(-2)!
+      if (init?.method === 'PUT') {
+        writes.push(id)
+        if (id === 'b' && !dropped) dropped = true
+        else states[id] = JSON.parse(String(init.body)).sequential_download
+        return new Response(null, { status: 204 })
+      }
+      return Response.json({ sequential_download: states[id] })
+    }))
+    await expect(api.torrents.setSequential(['a', 'b'], true)).rejects.toThrow('Confirmed 1 of 2')
+    await api.torrents.setSequential(['a', 'b'], true)
+    expect(writes).toEqual(['a', 'b', 'b'])
+    expect(states).toEqual({ a: true, b: true })
+    await api.torrents.setSequential(['a'])
+    expect(states).toEqual({ a: false, b: true })
+    await api.torrents.setSequential(['a'])
+    expect(states).toEqual({ a: true, b: true })
+  })
+})
