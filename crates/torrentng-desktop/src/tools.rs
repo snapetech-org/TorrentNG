@@ -53,6 +53,14 @@ static TOOLS: &[Tool] = &[
     tool("Send to a server","Check for duplicates, space and the destination on the named server. The new entry will stay paused.","tng_targets","$profiles send $server $torrent",Some(("Send paused","--apply"))),
     tool("Check Sonarr or Radarr","Read a manager profile and the corresponding TorrentNG server. Check the client address, category, storage, library separation and path visibility without changing either service. The optional alias is the host name used inside the manager.","tng_targets","$profiles manager $server $manager_url $manager_key $client_name ?alias",None),
     tool("Test integration","Compare native and qBittorrent catalogues, paths, labels and identities on one server. This is read only.","tng_targets","$profiles compare $server",None),
+    tool("Invite a device","Review paired devices first. Give a new device its own name and a private invitation file. Only inbox devices require a fixed server folder. The invitation expires in five minutes.","tng_remote","@remote devices",Some(("Create invitation","=@remote invite $device $role $newinvite ?destination"))),
+    tool("Pair this device","Verify the server address independently. Choose the invitation and a new private token file. Select that token file in Server profiles to connect.","tng_remote","--url $url claim $invite $newtoken",Some(("Use invitation",""))),
+    tool("Review or revoke devices","Preview the paired and pending devices. Enter the exact device name to revoke its access. Leave the name blank for a read-only preview.","tng_remote","@remote devices",Some(("Revoke device","=@remote revoke $device"))),
+    tool("Download server schedule","Choose a new private file. It may contain feed credentials. Edit only the plan, keeping the server and revision intact.","tng_remote","@remote pull $newplan",Some(("Save private copy",""))),
+    tool("Update server schedule","Review the edited file and preview current job status. The server rejects a stale revision. Check status after the next scheduler pass.","tng_remote","@remote status",Some(("Apply schedule","=@remote apply $plan"))),
+    tool("Search server inbox","Look up feed and watch-folder entries on the server. Leave the search blank for recent entries.","tng_remote","@remote inbox ?query ?before",None),
+    tool("Review or retry server jobs","Preview the run status and review queue. Check for an existing submission before releasing its receipt for the next scan.","tng_remote","@remote status",Some(("Release receipt","=@remote retry -- $receipt"))),
+    tool("Rotate private trackers","Use a private JSON file with server, from, to and hashes. For this computer set server to desktop. Verify the site, hashes and tiers. Each transfer is saved independently.","tng_remote","@api rotate $rotation",Some(("Apply reviewed changes","@rotation"))),
     tool("Support report","Review local diagnostic counts and timings. Select the sections to copy. No report is transmitted.","tng_ops","@api doctor",None),
     tool("Watch a folder","Preview stable .torrent files. Each run imports eligible files paused and records receipts for this server. Repeat manually or use a timer.","tng_ops","@api watch $root --ledger $ledger --destination $destination",Some(("Import paused","--apply"))),
     tool("Check a feed","Fetch the URL in a private text file. Preview matching RSS or Atom items against the server's rules before submitting.","tng_ops","@api feed $address --ledger $ledger",Some(("Submit matches","--apply"))),
@@ -92,6 +100,17 @@ fn label(key: &str) -> &str {
         "client_name" => "Download client name",
         "alias" => "Optional internal host name",
         "server" => "Server name",
+        "device" => "Device name",
+        "role" => "Access",
+        "newinvite" => "New private invitation file",
+        "invite" => "Invitation file",
+        "newtoken" => "New private token file",
+        "plan" => "Edited schedule file",
+        "newplan" => "New private schedule file",
+        "query" => "Search (optional)",
+        "before" => "Before cursor (optional)",
+        "receipt" => "Receipt to release",
+        "rotation" => "Private tracker changes (JSON)",
         "url" => "Server address",
         "token" => "API token file",
         "ledger" => "Job history database",
@@ -113,7 +132,7 @@ fn label(key: &str) -> &str {
 }
 fn tokens(text: &str) -> impl Iterator<Item = &str> {
     text.split_ascii_whitespace().flat_map(|word| {
-        if word == "@api" {
+        if matches!(word, "@api" | "@remote") {
             vec!["--url", "$url", "--token-file", "$token"]
         } else {
             vec![word]
@@ -147,7 +166,7 @@ fn arguments(tool: &Tool, values: &Values, write: bool) -> Result<Vec<String>, S
         return Err("Confirmation required.".into());
     }
     let mut args = Vec::new();
-    let local = values.get("local").is_some_and(|s| !s.is_empty());
+    let local = tool.args.contains("@api") && values.get("local").is_some_and(|s| !s.is_empty());
     for token in words.into_iter().flat_map(tokens) {
         if token == "@desktop" {
             let config = values
@@ -155,6 +174,14 @@ fn arguments(tool: &Tool, values: &Values, write: bool) -> Result<Vec<String>, S
                 .filter(|s| !s.trim().is_empty() && !s.starts_with('-') && !s.contains('\0'))
                 .ok_or("Start the local desktop engine first.")?;
             args.push(config.clone());
+            continue;
+        }
+        if token == "@rotation" {
+            let receipt = values
+                .get("rotation_review")
+                .filter(|s| valid_receipt(s))
+                .ok_or("Preview the tracker selection first.")?;
+            args.push(format!("--confirm={receipt}"));
             continue;
         }
         if token == "@review" {
@@ -193,7 +220,12 @@ fn arguments(tool: &Tool, values: &Values, write: bool) -> Result<Vec<String>, S
                     continue;
                 }
             }
-            if value.trim().is_empty() || value.starts_with('-') || value.contains('\0') {
+            let encoded_receipt =
+                key == "receipt" && valid_receipt(value) && args.last().is_some_and(|s| s == "--");
+            if value.trim().is_empty()
+                || (value.starts_with('-') && !encoded_receipt)
+                || value.contains('\0')
+            {
                 return Err(format!("Check the {} field.", label(key)));
             }
             args.push(value.to_string());
@@ -202,6 +234,12 @@ fn arguments(tool: &Tool, values: &Values, write: bool) -> Result<Vec<String>, S
         }
     }
     Ok(args)
+}
+
+fn valid_receipt(s: &str) -> bool {
+    s.len() == 43
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn directory() -> Option<PathBuf> {
@@ -354,6 +392,7 @@ impl Default for Toolbox {
             repeating: Vec::new(),
             values: [
                 ("format", "hybrid"),
+                ("role", "viewer"),
                 ("client", "qbittorrent"),
                 ("event", "torrent_added"),
                 ("days", "7"),
@@ -430,6 +469,7 @@ impl Toolbox {
     }
     fn reset(&mut self) {
         self.values.remove("seed_review");
+        self.values.remove("rotation_review");
         self.ready = false;
         self.confirm = false;
         self.output.clear();
@@ -540,6 +580,25 @@ impl Toolbox {
                             }
                         }
                     }
+                    if tool.write.is_some_and(|(_, args)| args == "@rotation") && ready {
+                        let mut preview = serde_json::from_str::<serde_json::Value>(&self.output)
+                            .unwrap_or_default();
+                        let receipt = preview
+                            .as_object_mut()
+                            .and_then(|obj| obj.remove("receipt"));
+                        if let Some(digest) = receipt
+                            .as_ref()
+                            .and_then(|v| v.as_str())
+                            .filter(|s| valid_receipt(s))
+                        {
+                            self.values.insert("rotation_review", digest.to_owned());
+                            self.output =
+                                serde_json::to_string_pretty(&preview).unwrap_or_default();
+                        } else {
+                            self.ready = false;
+                            self.status="The tracker review is missing or incomplete. Preview a smaller selection.".into();
+                        }
+                    }
                     if tool.args == "@api doctor" {
                         if let Ok(sections) = serde_json::from_str::<
                             BTreeMap<String, serde_json::Value>,
@@ -623,13 +682,17 @@ impl Toolbox {
                 ui.label(tool.note);
                 ui.add_space(8.0);
                 let before=self.values.clone();
-                let mut local=self.values.get("local").is_some_and(|s|!s.is_empty());
+                let mut local=tool.args.contains("@api") && self.values.get("local").is_some_and(|s|!s.is_empty());
                 if tool.args.contains("@api") && ui.checkbox(&mut local,"Use this computer’s local desktop engine").changed(){
                     self.values.insert("local",if local{"yes".into()}else{String::new()});
                 }
                 egui::Grid::new("tool fields").num_columns(2).spacing([12.0,8.0]).show(ui,|ui|{
                     for key in fields(tool){
                         if local && matches!(key,"url"|"token"){continue}
+                        if key=="destination" && tool.script=="tng_remote" && !self.values.get("role").is_some_and(|s|s=="inbox"){
+                            self.values.remove("destination");
+                            continue
+                        }
                         let title=ui.label(label(key));
                         ui.horizontal_wrapped(|ui|{
                             let val=self.values.entry(key).or_default();
@@ -640,6 +703,10 @@ impl Toolbox {
                                 egui::ComboBox::from_id_salt(key).selected_text(val.as_str()).show_ui(ui,|ui|{
                                     for option in ["qbittorrent","transmission","rtorrent","deluge","utorrent","biglybt","tixati","generic"] {ui.selectable_value(val,option.into(),option);}
                                 });
+                            }else if key=="role"{
+                                egui::ComboBox::from_id_salt(key).selected_text(val.as_str()).show_ui(ui,|ui|{
+                                    for option in ["viewer","operator","inbox"] {ui.selectable_value(val,option.into(),option);}
+                                }).response.labelled_by(title.id);
                             }else if matches!(key,"format"|"action"){
                                 let choices=if key=="format"{["v1","hybrid","v2"]}else{["stop","remove","compare"]};
                                 egui::ComboBox::from_id_salt(key).selected_text(val.as_str()).show_ui(ui,|ui|{
@@ -648,8 +715,8 @@ impl Toolbox {
                             }else{
                                 ui.add(egui::TextEdit::singleline(val).desired_width(250.0)).labelled_by(title.id);
                                 let folder=matches!(key,"root"|"staging"|"inbox");
-                                let save=matches!(key,"newkey"|"newarchive"|"output"|"target"|"ledger");
-                                let text=matches!(key,"manager_url"|"client_name"|"alias"|"remap"|"url"|"recipient"|"server"|"hash"|"index"|"minutes"|"ratio"|"days"|"event"|"destination");
+                                let save=matches!(key,"newinvite"|"newtoken"|"newplan"|"newkey"|"newarchive"|"output"|"target"|"ledger");
+                                let text=matches!(key,"device"|"query"|"before"|"receipt"|"manager_url"|"client_name"|"alias"|"remap"|"url"|"recipient"|"server"|"hash"|"index"|"minutes"|"ratio"|"days"|"event"|"destination");
                                 if !text && ui.button(if folder{"Folder…"}else if save{"Choose…"}else{"File…"}).clicked(){self.pick(key,folder,save,ctx)}
                                 if key=="source" && ui.button("Folder…").clicked(){self.pick(key,true,false,ctx)}
                             }
@@ -736,6 +803,9 @@ mod tests {
             if tool.write.is_some_and(|(_, args)| args.contains("@review")) {
                 values.insert("seed_review", "a".repeat(64));
             }
+            if tool.write.is_some_and(|(_, args)| args == "@rotation") {
+                values.insert("rotation_review", "a".repeat(43));
+            }
             let write_only = tool.write.is_some_and(|(_, arg)| arg.is_empty());
             if write_only {
                 assert!(arguments(tool, &values, false).is_err());
@@ -765,6 +835,79 @@ mod tests {
                     .any(|v| matches!(v.as_str(), "--url" | "--token-file")));
             }
         }
+    }
+
+    #[test]
+    fn pairing_requires_explicit_server_even_in_local_mode() {
+        let mut values = Values::new();
+        values.insert("local", "yes".into());
+        values.insert("desktop_config", "/secret/config".into());
+        let tool = TOOLS.iter().find(|t| t.args.contains(" claim ")).unwrap();
+        assert!(arguments(tool, &values, true).is_err());
+        values.insert("url", "https://nas.example".into());
+        values.insert("invite", "tablet.invite".into());
+        values.insert("newtoken", "tablet.token".into());
+        assert_eq!(
+            arguments(tool, &values, true).unwrap(),
+            [
+                "--url",
+                "https://nas.example",
+                "claim",
+                "tablet.invite",
+                "tablet.token"
+            ]
+        );
+    }
+
+    #[test]
+    fn retry_passes_leading_hyphen_receipts_after_option_boundary() {
+        let tool = TOOLS
+            .iter()
+            .find(|t| t.write.is_some_and(|(_, w)| w.contains(" retry ")))
+            .unwrap();
+        let mut values = Values::new();
+        values.insert("url", "https://nas.example".into());
+        values.insert("token", "admin.token".into());
+        let key = format!("-{}", "x".repeat(42));
+        values.insert("receipt", key.clone());
+        let args = arguments(tool, &values, true).unwrap();
+        assert_eq!(&args[args.len() - 3..], &["retry", "--", &key]);
+        values.insert("receipt", "--help".into());
+        assert!(arguments(tool, &values, true).is_err());
+    }
+
+    #[test]
+    fn tracker_write_uses_only_a_current_receipt() {
+        let mut tools = Toolbox {
+            selected: TOOLS
+                .iter()
+                .position(|t| t.args.contains(" rotate "))
+                .unwrap(),
+            ..Default::default()
+        };
+        let tool = &TOOLS[tools.selected];
+        tools.values.insert("token", "test.token".into());
+        tools.values.insert("rotation", "private.json".into());
+        assert!(arguments(tool, &tools.values, true).is_err());
+        let (tx, rx) = sync_channel(2);
+        tools.running = Some(rx);
+        let receipt = format!("-{}", "_".repeat(42));
+        tx.send(Message::Line(
+            serde_json::json!({"site":"example.org","receipt":receipt}).to_string(),
+        ))
+        .unwrap();
+        tx.send(Message::Finish(true, "OK".into())).unwrap();
+        tools.poll();
+        assert!(tools.ready && !tools.output.contains(&receipt));
+        assert_eq!(
+            arguments(tool, &tools.values, true)
+                .unwrap()
+                .last()
+                .unwrap(),
+            &format!("--confirm={receipt}")
+        );
+        tools.reset();
+        assert!(arguments(tool, &tools.values, true).is_err());
     }
 
     #[test]

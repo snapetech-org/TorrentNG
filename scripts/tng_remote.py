@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from urllib.error import HTTPError
 
-from tng_ops import API, V1, valid_endpoint
+from tng_ops import API, V1, connect, valid_endpoint
 from tng_targets import profile_token
 
 
@@ -40,10 +40,16 @@ def private_json(path):
 
 
 def execute(args):
-    server = args.url.rstrip("/")
-    parts = valid_endpoint(server)
-    if parts.query or parts.fragment or any(c in server for c in "\\?#"):
-        raise ValueError("Use an unambiguous endpoint")
+    if args.desktop_config:
+        if args.action != "rotate" or args.token_file:
+            raise ValueError("Desktop access is only for local rotation")
+        server = "desktop"
+        api = connect(args)
+    else:
+        server = args.url.rstrip("/")
+        parts = valid_endpoint(server)
+        if parts.query or parts.fragment or any(c in server for c in "\\?#"):
+            raise ValueError("Use an unambiguous endpoint")
     devices = V1 + "/devices"
     jobs = V1 + "/automation/"
     if args.action == "claim":
@@ -54,12 +60,13 @@ def execute(args):
             response = API(server, invitation["invitation"])(devices + "/claim", "POST")
             out.write(response.pop("token") + "\n")
         return response
-    if args.token_file is None:
-        raise ValueError("Missing token")
-    api = API(
-        server,
-        profile_token(Path.cwd(), {"url": server, "token_file": args.token_file}),
-    )
+    if not args.desktop_config:
+        if args.token_file is None:
+            raise ValueError("Missing token")
+        api = API(
+            server,
+            profile_token(Path.cwd(), {"url": server, "token_file": args.token_file}),
+        )
     if args.action == "rotate":
         body = private_json(args.input)
         if body.pop("server") != server or set(body) != {"from", "to", "hashes"}:
@@ -125,7 +132,9 @@ def execute(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--url", required=True)
+    target = p.add_mutually_exclusive_group(required=True)
+    target.add_argument("--url")
+    target.add_argument("--desktop-config", type=Path)
     p.add_argument(
         "--token-file", type=Path, help="Administrator API token except for claim"
     )

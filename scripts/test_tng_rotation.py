@@ -3,6 +3,8 @@
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +50,38 @@ class Rotation(unittest.TestCase):
             self.s.call(ENDPOINT, "POST", body)
         self.assertEqual(raised.exception.code, status)
         self.assertNotIn(b"old-key", raised.exception.read())
+
+    def test_desktop_rotation_checks_target_and_review(self):
+        with self.s.run(self.binary):
+            key = self.add("test")
+            cfg = self.root / "change.json"
+            cmd = [
+                sys.executable,
+                Path(__file__).with_name("tng_remote.py"),
+                "--desktop-config",
+                self.s.config,
+                "rotate",
+                cfg,
+            ]
+            plan = {
+                "server": "https://wrong.invalid",
+                "from": OLD,
+                "to": NEW,
+                "hashes": [key],
+            }
+            cfg.write_text(json.dumps(plan))
+            cfg.chmod(0o600)
+            self.assertNotEqual(
+                subprocess.run(cmd, capture_output=True, check=False).returncode, 0
+            )
+            cfg.write_text(json.dumps(dict(plan, server="desktop")))
+            preview = subprocess.check_output(cmd)
+            self.assertNotIn(b"old-key", preview)
+            self.assertIn(OLD, self.s.call("/api/v1/torrents/" + key + "/trackers"))
+            receipt = json.loads(preview)["receipt"]
+            result = subprocess.check_output(cmd + ["--confirm=" + receipt])
+            self.assertEqual(json.loads(result)["applied"], [key])
+            self.assertIn(NEW, self.s.call("/api/v1/torrents/" + key + "/trackers"))
 
     def test_rotation(self):
         with self.s.run(self.binary):

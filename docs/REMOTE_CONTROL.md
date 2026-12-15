@@ -98,3 +98,29 @@ one-for-one replacements across restarts. A different tracker count can
 require a fresh tier layout. Changes commit per torrent. On a mid-batch error
 the CLI reports acknowledged hashes and the hash to inspect before a fresh
 review. Update tracker-specific rules or externally stored passkeys separately.
+
+## Desktop
+
+Open **Library tools** and choose a task. Remote administration tasks use the
+server address and an explicit administrator token file even if Desktop
+currently runs a local engine. They never forward the Desktop login.
+
+- **Invite a device** lists the current grants before asking for confirmation.
+  Pick the role and a new private output file. The inbox role also needs a
+  fixed server folder.
+- **Pair this device** exchanges the invitation for a private token file.
+  Viewer and operator devices can select that file in **Server profiles**.
+  Inbox credentials are for submission clients and cannot browse a library.
+- **Review or revoke devices** lists invitations and paired devices. To revoke
+  one, enter its name, preview the list again and confirm.
+- **Download server schedule** saves the current revision in a private file.
+  Edit the plan there, then use **Update server schedule**. The preview
+  displays run status. It never displays the contents of the private file.
+- **Search server inbox** and **Review or retry server jobs** find submissions
+  and release an individual receipt. At the command line use
+  `retry -- RECEIPT` for a receipt starting with a hyphen.
+- **Rotate private trackers** uses the JSON format above. For the local
+  engine use `"server": "desktop"` and select the local engine checkbox.
+  A remote change file must specify the exact server URL. The review shows
+  the host, port, hashes and tiers. Changing any field clears confirmation.
+  On a partial failure, recheck the selection before retrying.
