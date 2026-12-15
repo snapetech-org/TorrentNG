@@ -365,6 +365,23 @@ force ordinary admission. The following alternatives are opt-in.
   in live traces or `--next-turn LABEL` in a sweep. Use automatic pacing
   for that client. Both reports check that the mode stays fixed per label.
 
+- `TNG_UPLOAD_REFILL_WAIT=1` is an experiment for a complete plaintext
+  TCP v1 seed. After sending at least eight frames with at least eight
+  more requests queued under a suitable cap, it can wait one millisecond
+  on the existing intake timer. It holds no upload grant, frame or active
+  read across the wait. An already buffered message, in-flight download,
+  pending dispatch or active read rules it out. Commands interrupt the
+  wait. On expiry the decoder gets its ordinary bounded intake before
+  new work is dispatched. A message arriving on the wire during this
+  pause can be delayed by the timer and by scheduling latency.
+  Use `--refill-wait LABEL` for sweeps or `--refill-wait` in a live trace
+  or stalled-peer test with automatic pacing. In a separate diagnostic
+  sweep, `--drain-stats` records the number of consecutive requests
+  admitted for processing in one pass (`requests` across `request_runs`),
+  single-request passes (`request_singles`) and waits armed
+  (`refill_waits`). These are application counts. Measure kernel context
+  switches independently with `--thread-costs`.
+
 - `TNG_UPLOAD_SEED_SLOTS=auto` lets a completed torrent use up to seven
   regular upload slots plus the optimistic slot. Only automatic pacing in
   a single active swarm with an eligible global limit can expand capacity.
@@ -700,6 +717,32 @@ device requests and physical reads can differ. Sparse access, peers
 that disconnect early and shared disks can make the extra I/O costly.
 Use the exact mode as a control. Trace and stall accept `--miss-prefetch`
 and `--scatter 8` to exercise the worker path with larger groups.
+
+### Grouping worker misses
+
+The following two Linux modes are off by default. Set
+`TNG_STORAGE_SCATTER_PREFETCH` on the daemon or use the sweep flags.
+
+| Mode | Sweep flag | Maximum hint policy |
+| --- | --- | --- |
+| `merge` | `--merge-prefetch LABEL` | The same group budget as `extent`. Merge overlapping and adjoining advice within one MiB. |
+| `window` | `--window-prefetch LABEL` | Like `merge`, except a full group of eight can hint one aligned MiB per distinct missed region for full aligned 16 KiB blocks. |
+
+Use `--scatter LABEL=8` to allow full groups. Both modes first probe the
+admitted requests on the worker. Only a would-block result earns advice.
+Groups stay within one leased descriptor and one set of device permits.
+Advice never bridges a gap between selected regions. The worker orders
+unfilled offsets and can issue one `preadv` for adjacent blocks directly
+into their original response slots. A short or failed vector leaves
+the entire run for exact reads. The worker validates the file again
+before returning the frame. Overlapping or repeated requests can make
+the number of hints lower than the number of misses.
+
+The wider `window` setting can advise eight MiB for a single 128 KiB
+group. This can be expensive for partial downloads or shared storage.
+Use a cold-file checkpoint and capture device bytes as well as device
+request counts. File advice limits do not bound filesystem read-ahead.
+Keep the ordinary mode or `merge` as a separate control.
 
 Compare `peer_read_worker_hits`, `peer_read_worker_misses`,
 `peer_read_worker_cold_groups` and `peer_read_worker_mixed_groups` in the

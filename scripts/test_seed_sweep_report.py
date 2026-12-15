@@ -185,6 +185,43 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_grouped_and_window_advice_and_refill_wait_remain_separate(self):
+        for mode in ("window_prefetch", "merge_prefetch"):
+            rows = sample()
+            for row in rows:
+                if row["client"] == "new":
+                    row.update({mode: True, "refill_wait": True})
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+            for change in ({mode: False}, dict(refill_wait=False)):
+                bad = copy.deepcopy(rows)
+                bad[0].update(change)
+                with self.assertRaisesRegex(ValueError, "Client changed"):
+                    sweep.report(bad, "new", ["old", "new"], 10, [1])
+            for change in ({mode: 1}, dict(kind="rtorrent"), dict(merge_prefetch=True, window_prefetch=True),
+                           dict(cluster_prefetch=True), dict(wide=True), dict(refill_wait=1)):
+                bad = copy.deepcopy(rows)
+                for row in bad:
+                    if row["client"] == "new":
+                        row.update(change)
+                with self.assertRaises(ValueError):
+                    sweep.report(bad, "new", ["old", "new"], 10, [1])
+
+    def test_intake_diagnostics_are_complete_or_absent_per_daemon(self):
+        fields = dict(message="upload_drain_summary", turns=2, probes=0, paired=0, pending=0,
+                      deferred=0, control=0, frames=16, payload=262144, writes=2)
+        def event(**kwargs):
+            return json.dumps(dict(fields=dict(fields, **kwargs), target="torrentng::upload_drain"))
+        new = dict(request_runs=5, request_singles=2, requests=16, refill_waits=1)
+        valid = event(**new)
+        totals = probe.drain_totals([valid, valid], 2, 262144)
+        self.assertEqual((totals["request_runs"], totals["requests"], totals["refill_waits"]), (10, 32, 2))
+        for patch in (dict(request_runs=1), dict(requests=7), dict(refill_waits=3), dict(request_singles=True)):
+            with self.assertRaises(ValueError):
+                probe.drain_totals([event(**dict(new, **patch))], 1, 262144)
+        for bad in ([event(),valid], [valid,event()], [event(requests=1),valid]):
+            with self.assertRaises(ValueError):
+                probe.drain_totals(bad, 2, 262144)
+
     def test_worker_feedback_is_always_paired_with_cache_only_reads(self):
         rows = sample()
         for row in rows:

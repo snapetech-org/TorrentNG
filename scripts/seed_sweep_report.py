@@ -155,6 +155,7 @@ def report(rows, candidate, labels, repeats, cases):
         adaptive = row.get("adaptive_prefetch", False)
         modes = (prefetch, adaptive, row.get("miss_prefetch", False),
                  row.get("cluster_prefetch", False), row.get("extent_prefetch", False),
+                 row.get("merge_prefetch", False), row.get("window_prefetch", False),
                  row.get("feedback_prefetch", False))
         if (any(type(mode) is not bool for mode in modes) or sum(modes) > 1
                 or (modes[-1] and not (row.get("hybrid_nowait") or row.get("scatter_nowait")))
@@ -167,7 +168,11 @@ def report(rows, candidate, labels, repeats, cases):
         if (type(next_turn) is not bool
                 or (next_turn and (identity[1] != "torrentngd" or any(identity[3:6])))):
             raise ValueError("Selective turn wake requires automatic TorrentNG pacing")
-        identity += (drain, retained, *modes, handoff, next_turn)
+        refill_wait = row.get("refill_wait", False)
+        if (type(refill_wait) is not bool
+                or (refill_wait and (identity[1] != "torrentngd" or any(identity[3:6])))):
+            raise ValueError("Refill trials require automatic TorrentNG pacing")
+        identity += (drain, retained, *modes, handoff, next_turn, refill_wait)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
                                     or identity[1] != "torrentngd"):

@@ -93,7 +93,9 @@ class TransferProbes(unittest.TestCase):
         labels = ["old", "new"]
         found = live.report(rows, labels, 2)["clients"]["new"]
         self.assertEqual((found["gaps"], found["intervals"], found["worst_peer_p99_ms"]), (2, 4, 15))
-        for patch in (dict(join_ms=1), dict(request_lag_ms=100), dict(torrent_limit=True),
+        for patch in (dict(refill_wait=True), dict(refill_wait=1), dict(scatter=8), dict(scatter=True),
+                      dict(hybrid_nowait=True), dict(miss_prefetch=True),
+                      dict(join_ms=1), dict(request_lag_ms=100), dict(torrent_limit=True),
                       dict(limit=16), dict(client="new"), dict(fair=True),
                       dict(verified=False), dict(unpaced=True), dict(wide=True), dict(process={}),
                       dict(next_turn=True), dict(next_turn=True, wide=True),

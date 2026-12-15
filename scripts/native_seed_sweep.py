@@ -260,7 +260,20 @@ def drain_totals(lines, peers, size):
     fields = ("turns", "probes", "pending", "deferred", "paired", "control", "writes", "frames", "payload")
     totals = dict.fromkeys(fields, 0)
     count = 0
+    extra = ("request_runs", "request_singles", "requests", "refill_waits")
     for values in upload_events(lines, "drain"):
+        if any(k in values for k in extra):
+            if (any(type(values.get(k)) is not int or values[k] < 0 for k in extra)
+                    or not 0 < values["request_runs"] <= values["requests"]
+                    or values["request_singles"] > values["request_runs"]
+                    or values["request_runs"] * 2 - values["request_singles"] > values["requests"]
+                    or type(values.get("turns")) is not int or values["refill_waits"] > values["turns"]):
+                raise ValueError("Inconsistent request counters")
+            if not count:
+                fields += extra
+                totals.update(dict.fromkeys(extra, 0))
+            elif "refill_waits" not in fields:
+                raise ValueError("Inconsistent request summaries")
         if (any(type(values.get(k)) is not int or values[k] < 0 for k in fields)
                 or values["payload"] != size or values["frames"] * seed.BLOCK != size
                 or values["probes"] != values["pending"] + values["deferred"] + values["paired"]
@@ -284,6 +297,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
     handoff = args.handoff.get(label)
     if handoff:
         env["TNG_UPLOAD_HANDOFF"] = handoff
+    if label in args.refill_wait:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "1"
     if label in args.prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "1"
     elif label in args.adaptive_prefetch:
@@ -292,6 +307,10 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "miss"
     elif label in args.cluster_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "cluster"
+    elif label in args.merge_prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "merge"
+    elif label in args.window_prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "window"
     elif label in args.feedback_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "feedback"
     elif label in args.extent_prefetch:
@@ -411,6 +430,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     handoff_stats = handoff_totals(log, peers, handoff)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
+                    merge_prefetch=label in args.merge_prefetch, window_prefetch=label in args.window_prefetch,
+                    refill_wait=label in args.refill_wait,
                     next_turn=label in args.next_turn, feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
@@ -509,6 +530,12 @@ def main():
                    help="Sample process reads after receiving this many MiB from one seed")
     p.add_argument("--cluster-prefetch", action="append", default=[],
                    help="On eligible worker misses, hint the containing 128 KiB cluster")
+    p.add_argument("--merge-prefetch", action="append", default=[],
+                   help="Merge overlapping hints and read adjacent misses directly into their wire slots")
+    p.add_argument("--window-prefetch", action="append", default=[],
+                   help="Merge with up to one MiB per missed region in a full eight-block scatter group")
+    p.add_argument("--refill-wait", action="append", default=[],
+                   help="Collect TCP seed refills between backlogged paced turns for a named client")
     p.add_argument("--feedback-prefetch", action="append", default=[],
                    help="First-miss extent advice with descriptor-local retries after sustained worker hits")
     p.add_argument("--extent-prefetch", action="append", default=[],
@@ -578,10 +605,13 @@ def main():
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
+    if set(args.refill_wait) & set(args.pace + args.fair + args.wide):
+        p.error("--refill-wait trials require automatic pacing")
     if set(args.vector) & set(args.verify_chunks):
         p.error("Choose --vector or --verify-chunks for each client")
     prefetch_modes = [set(mode) for mode in (args.prefetch, args.adaptive_prefetch, args.miss_prefetch,
-                                            args.cluster_prefetch, args.extent_prefetch, args.feedback_prefetch)]
+                                            args.cluster_prefetch, args.extent_prefetch, args.feedback_prefetch,
+                                            args.merge_prefetch, args.window_prefetch)]
     if sum(map(len, prefetch_modes)) != len(set.union(*prefetch_modes)):
         p.error("Choose only one scattered prefetch mode per client")
     if set(args.one_arena) & set(args.two_arenas):
@@ -589,6 +619,7 @@ def main():
     if set(args.feedback_prefetch) - set(args.hybrid_nowait + args.scatter_nowait):
         p.error("--feedback-prefetch requires --scatter-nowait or --hybrid-nowait on the same client")
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
+                  + args.merge_prefetch + args.window_prefetch + args.refill_wait
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch
                   + args.hybrid_nowait + args.one_arena + args.trim_startup + args.miss_prefetch
                   + args.share + args.pace + args.wide + args.fair + args.nowait + args.next_turn
