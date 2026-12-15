@@ -661,7 +661,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           package-manager-cache: ${{ inputs.pr_number == '' }}
           node-version: "22.23.4"
@@ -679,7 +679,7 @@ jobs:
       - name: Verify pinned Playwright package
         working-directory: webui
         run: |
-          node -e 'const version = require("@playwright/test/package.json").version; if (version !== "1.65.1") throw new Error(`Expected Playwright 1.65.1 but package-lock resolves ${version}`)'
+          node -e 'const version = require("@playwright/test/package.json").version; if (version !== "1.65.2") throw new Error(`Expected Playwright 1.65.2 but package-lock resolves ${version}`)'
           npx playwright --version
 
       - name: Build webui
@@ -700,7 +700,7 @@ jobs:
             -e DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/work" \
             --workdir /work/webui \
-            mcr.microsoft.com/playwright@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579 \
+            mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5 \
             npm run test:e2e -- --reporter=line
 
       - name: Upload WebUI browser failure evidence
@@ -816,7 +816,7 @@ jobs:
         run: cargo audit --file sidecar/Cargo.lock
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           package-manager-cache: ${{ inputs.pr_number == '' }}
           node-version: "22.23.4"

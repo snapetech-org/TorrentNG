@@ -348,7 +348,7 @@ jobs:
         run: cargo audit --file sidecar/Cargo.lock
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "22.23.4"
           cache: npm
@@ -501,7 +501,7 @@ jobs:
         shell: powershell
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "22.23.4"
           cache: npm
@@ -758,7 +758,7 @@ jobs:
         run: cargo test --locked --manifest-path sidecar/Cargo.toml -- --test-threads=1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "22.23.4"
           cache: npm

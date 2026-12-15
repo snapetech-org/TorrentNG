@@ -78,12 +78,12 @@ class WorkflowRunnerPolicyTests(unittest.TestCase):
         self.assertIn("runs-on: ubuntu-24.04", body)
         self.assertNotIn("container:", body)
         self.assertIn(
-            "mcr.microsoft.com/playwright@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579",
+            "mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5",
             body,
         )
         lock = json.loads((ROOT / "webui" / "package-lock.json").read_text(encoding="utf-8"))
         version = lock["packages"]["node_modules/@playwright/test"]["version"]
-        self.assertEqual(version, "1.65.1")
+        self.assertEqual(version, "1.65.2")
         self.assertIn(f"Expected Playwright {version}", body)
         self.assertIn(f'version !== "{version}"', body)
         local = (ROOT / "scripts" / "webui_certification.sh").read_text(encoding="utf-8")
