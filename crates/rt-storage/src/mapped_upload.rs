@@ -19,7 +19,7 @@ use rt_metrics::{MemoryClass, MemoryLease, ResourceGovernor};
 const WINDOW_BYTES: usize = 256 * 1024;
 const MAX_CACHE_BYTES: usize = 512 * 1024;
 const MAX_CACHE_ENTRIES: usize = 8;
-pub const MAX_MAPPED_FRAMES: usize = 8;
+pub const MAX_MAPPED_FRAMES: usize = 16;
 
 pub fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

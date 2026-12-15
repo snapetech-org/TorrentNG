@@ -26,6 +26,15 @@ def interval(values, family):
     return found
 
 
+def validate_counters(counters):
+    fields = {"ticks_per_second", "user_ticks", "system_ticks", "syscr", "syscw",
+              "minor_faults", "major_faults"}
+    if (not isinstance(counters, dict) or set(counters) != fields
+            or any(type(v) is not int or v < 0 for v in counters.values())
+            or not counters["ticks_per_second"]):
+        raise ValueError("Invalid process counters")
+
+
 def validate_threads(threads, cpu_ns):
     keys = {"count", "cpu_ns", "runqueue_ns", "voluntary", "involuntary"}
     if (not isinstance(threads, dict) or set(threads) != {"groups", "sample_ns", "residual_ns", "unmatched"}
@@ -55,22 +64,18 @@ def report(rows, candidate, labels, repeats, cases):
         if row["verified"] is not True or label in groups.setdefault(key, {}):
             raise ValueError("Unverified or duplicate observation")
         identity = (row["binary_sha256"], row["kind"], row["shared"], row.get("paced", False),
-                    row.get("fair", False), row.get("nowait", False), row.get("resident", False))
-        if ((identity[3] and identity[4]) or (identity[5] and identity[6])
-                or (identity[1] != "torrentngd" and any(identity[2:]))
-                or any(type(flag) is not bool for flag in identity[2:])):
+                    row.get("fair", False), row.get("wide", False),
+                    row.get("nowait", False), row.get("resident", False))
+        if (any(type(flag) is not bool for flag in identity[2:])
+                or sum(identity[3:6]) > 1 or (identity[6] and identity[7])
+                or (identity[1] != "torrentngd" and any(identity[2:]))):
             raise ValueError("Invalid experimental treatment")
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]
         counters = row.get("process")
         if counters is not None:
-            fields = {"ticks_per_second", "user_ticks", "system_ticks", "syscr", "syscw",
-                      "minor_faults", "major_faults"}
-            if (not isinstance(counters, dict) or set(counters) != fields
-                    or any(type(v) is not int or v < 0 for v in counters.values())
-                    or not counters["ticks_per_second"]):
-                raise ValueError("Invalid process counters")
+            validate_counters(counters)
         threads = row.get("threads")
         if threads is not None:
             validate_threads(threads, row["cpu_ns"])

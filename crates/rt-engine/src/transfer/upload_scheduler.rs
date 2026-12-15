@@ -14,10 +14,12 @@ use tokio::sync::oneshot;
 use super::coords::{BlockExtent, BLOCK_SIZE};
 use super::rate::RatePeerId;
 
-pub(crate) const MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS: usize = 8;
+pub(crate) const UPLOAD_GROUP_BLOCKS: usize = 8;
+/// Upper bound on one contiguous read. Normal connections still use
+/// eight slots. A wider read consumes every logical job it covers.
+pub(crate) const MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS: usize = 16;
 
-pub(crate) type UploadReadPermits =
-    smallvec::SmallVec<[UploadReadPermit; MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS]>;
+pub(crate) type UploadReadPermits = smallvec::SmallVec<[UploadReadPermit; UPLOAD_GROUP_BLOCKS]>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UploadReadLimits {
@@ -34,7 +36,7 @@ impl Default for UploadReadLimits {
             max_connections: 200,
             max_in_flight_jobs: 64,
             max_in_flight_bytes: 16 * 1024 * 1024,
-            max_in_flight_per_connection: 8,
+            max_in_flight_per_connection: UPLOAD_GROUP_BLOCKS,
             max_queued_per_connection: 8,
         }
     }
@@ -795,6 +797,42 @@ mod tests {
         .expect("atomic batches should make progress as old work releases");
         assert_eq!(scheduler.in_flight(), (0, 0));
         assert_eq!(scheduler.queued(), 0);
+    }
+
+    #[tokio::test]
+    async fn wide_batch_charges_every_slot_and_never_partially_owns_a_waiter() {
+        let p = peer(1, 1);
+        let q = peer(1, 2);
+        let group = [block(BLOCK_SIZE); MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS];
+        let ordinary = UploadReadScheduler::new(UploadReadLimits::default());
+        let _regular = ordinary.register_guard(p).unwrap();
+        assert!(matches!(
+            ordinary.acquire_batch_owned(p, &group).await,
+            Err(UploadReadAdmissionError::BatchTooLarge)
+        ));
+        let scheduler = UploadReadScheduler::new(UploadReadLimits {
+            max_in_flight_per_connection: 16,
+            max_in_flight_jobs: 16,
+            max_in_flight_bytes: 16 * 16_384,
+            ..UploadReadLimits::default()
+        });
+        let _first = scheduler.register_guard(p).unwrap();
+        let _second = scheduler.register_guard(q).unwrap();
+        let held = scheduler.acquire_batch_owned(p, &group).await.unwrap();
+        assert_eq!(scheduler.in_flight(), (16, 16 * 16_384));
+        {
+            let waiting = scheduler.acquire_batch_owned(q, &group);
+            tokio::pin!(waiting);
+            assert!(futures::poll!(&mut waiting).is_pending());
+            assert_eq!(scheduler.queued(), 16);
+        }
+        assert_eq!(scheduler.queued(), 0);
+        drop(held);
+        assert_eq!(scheduler.in_flight(), (0, 0));
+        let held = scheduler.acquire_batch_owned(q, &group).await.unwrap();
+        assert_eq!(scheduler.in_flight(), (16, 16 * 16_384));
+        drop(held);
+        assert_eq!(scheduler.in_flight(), (0, 0));
     }
 
     #[tokio::test]

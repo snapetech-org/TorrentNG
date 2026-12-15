@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import median
 
 from native_seed_trace import common_service
-from seed_sweep_report import interval, validate_threads
+from seed_sweep_report import interval, validate_counters, validate_threads
 
 
 def live_metrics(row):
@@ -75,15 +75,20 @@ def report(rows, labels, repeats, candidate=None):
         for row in group:
             label = row["client"]
             identity = tuple(row[k] for k in ("kind", "binary_sha256", "anon", "share", "paced", "fair"))
-            identity += (row.get("unpaced", False), row.get("resident", False), row.get("seed_slots", False))
+            identity += (row.get("unpaced", False), row.get("wide", False),
+                         row.get("resident", False), row.get("seed_slots", False))
             if (not identity[1] or identity != identities.setdefault(label, identity)
-                    or any(type(flag) is not bool for flag in identity[2:]) or sum(identity[4:7]) > 1
+                    or any(type(flag) is not bool for flag in identity[2:]) or sum(identity[4:8]) > 1
                     or (row.get("seed_slots", False) and any(identity[4:7]))
                     or row["kind"] not in ("rtorrent", "torrentngd")
                     or (row["kind"] == "rtorrent" and any(identity[2:]))):
                 raise ValueError("Invalid or changing client treatment")
+            counters = row.get("process")
+            if counters is not None:
+                validate_counters(counters)
             case = (row["fixture_sha256"], row["mib"], len(row["peers"]), row["limit"],
-                    row["client_cpus"], row.get("threads") is not None, row.get("pages") is not None)
+                    row["client_cpus"], row.get("threads") is not None, row.get("pages") is not None,
+                    counters["ticks_per_second"] if counters is not None else None)
             if not case[0] or (context is not None and case != context):
                 raise ValueError("Transfer workload, CPU placement or instrumentation changed")
             context = case

@@ -104,6 +104,20 @@ def counters(path):
         path.read_text(), re.M)}
 
 
+def storage_delta(item):
+    """Fetch after stopping the process clock. Counters must be cumulative."""
+    directory = Path(item["diagnostics_dir"])
+    report = seed.collect_diagnostics(item["api_port"], item["proc_pid"], directory, "after-transfer")
+    if report["metrics_freshness"]["status"] != "fresh":
+        raise RuntimeError("Storage counters did not refresh")
+    before = counters(directory / "after-seed-recheck.metrics.prom")
+    after = counters(directory / "after-transfer.metrics.prom")
+    jobs = {key: after[key] - before[key] for key in sorted(before.keys() & after.keys())}
+    if any(value < 0 for value in jobs.values()):
+        raise ValueError("Storage counters went backwards")
+    return jobs
+
+
 def measure(args, client, case, folder, fixture, torrent, ih, digest):
     label, kind, binary = client
     size = case["mib"] * MIB
@@ -116,6 +130,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "resident"
     if label in args.nowait:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "auto"
+    if label in args.wide:
+        env["TNG_UPLOAD_PACED_BATCH"] = "wide"
     if label in args.fair:
         env["TNG_UPLOAD_PACED_BATCH"] = "fair"
     item = seed.start_client(client, folder, fixture, torrent, ih, 30,
@@ -166,17 +182,9 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         cpu_ns = last["cpu_ns"] - first["cpu_ns"]
         if elapsed <= 0 or cpu_ns <= 0:
             raise RuntimeError("Invalid measurement interval")
-        jobs = {}
-        if kind == "torrentngd":
-            directory = Path(item["diagnostics_dir"])
-            report = seed.collect_diagnostics(item["api_port"], pid, directory, "after-transfer")
-            if report["metrics_freshness"]["status"] != "fresh":
-                raise RuntimeError("Storage counters did not refresh")
-            before = counters(directory / "after-seed-recheck.metrics.prom")
-            after = counters(directory / "after-transfer.metrics.prom")
-            jobs = {key: after[key] - before[key] for key in sorted(before.keys() & after.keys())}
+        jobs = storage_delta(item) if kind == "torrentngd" else {}
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
-                    shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
+                    wide=label in args.wide, shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
                     nowait=label in args.nowait, resident=label in args.resident,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
                     cpu_ns=cpu_ns, payload_s=elapsed, cpu_s_gib=cpu_ns * 1e-9 * 2**30 / result["bytes"],
@@ -212,6 +220,7 @@ def main():
                    help="Sample Linux process syscall, fault and user/system tick deltas at payload boundaries")
     p.add_argument("--thread-costs", action="store_true",
                    help="Attribute Linux task CPU and context switches between payload boundaries")
+    p.add_argument("--wide", action="append", default=[], help="Allow 16-block groups for a named TorrentNG client")
     p.add_argument("--fair", action="append", default=[], help="Enable funded turns for a named TorrentNG client")
     p.add_argument("--pace", action="append", default=[], help="Allow short pre-admission waits for a lone sender")
     p.add_argument("--resident", action="append", default=[],
@@ -231,10 +240,10 @@ def main():
         p.error("Specify at least two distinct safe client labels")
     if set(args.resident) & set(args.nowait):
         p.error("--resident and --nowait are mutually exclusive for the same client")
-    if set(args.pace) & set(args.fair):
-        p.error("--pace and --fair are mutually exclusive for the same client")
-    if not set(args.share + args.pace + args.fair + args.nowait + args.resident) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
-        p.error("--share, --fair, --nowait, --resident and --pace require a named TorrentNG client")
+    if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
+        p.error("--pace, --wide and --fair are mutually exclusive for the same client")
+    if not set(args.share + args.pace + args.wide + args.fair + args.nowait + args.resident) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
+        p.error("--share, --fair, --wide, --nowait, --resident and --pace require a named TorrentNG client")
     if not (1 <= args.repeats <= 100 and 0 <= args.seed < 2**64 and 1 <= args.timeout <= 3600):
         p.error("Invalid repeat count, seed or timeout")
     path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"

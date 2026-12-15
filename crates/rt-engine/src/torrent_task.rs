@@ -110,7 +110,9 @@ use crate::transfer::obligations::{
 };
 use crate::transfer::rate::RatePeerId;
 use crate::transfer::shared_upload::{SharedUploadPeer, SharedUploadReadHandle};
-use crate::transfer::upload_scheduler::{UploadReadPermit, MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS};
+use crate::transfer::upload_scheduler::{
+    UploadReadPermit, MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS, UPLOAD_GROUP_BLOCKS,
+};
 use crate::transfer::window::{WindowConfig, WindowController, WindowInputs};
 use crate::{EnginePeerSnapshot, EngineTorrentLimits, EngineWebseedSnapshot, TorrentRuntimeStats};
 
@@ -168,11 +170,12 @@ const PEER_SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 // derived from a 64 MiB test fixture capped a continuously used connection at
 // about 6.4 MiB/s and silently dropped valid requests beyond it.
 const MAX_PENDING_UPLOAD_READS: usize = 16;
-// This experiment bounds storage reads at 128 KiB: eight legal 16 KiB wire
-// requests share one pread while keeping response obligations and rate grants
-// separate.
-const MAX_UPLOAD_READ_BATCH_BLOCKS: usize = MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS;
-const MAX_UPLOAD_READ_BATCH_BYTES: usize = MAX_UPLOAD_READ_BATCH_BLOCKS * MAX_BLOCK_SIZE as usize;
+// A wide group may use the entire pending window for one contiguous
+// storage read. The connection still owes a response per wire request.
+const MAX_UPLOAD_READ_BATCH_BLOCKS: usize = UPLOAD_GROUP_BLOCKS;
+const MAX_UPLOAD_READ_BATCH_BYTES: usize =
+    MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS * MAX_BLOCK_SIZE as usize;
+const _: () = assert!(MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS <= MAX_PENDING_UPLOAD_READS);
 // A 64 MiB fixture at the protocol's 16 KiB block size is 4,096 requests.
 // Requests are only small coordinates; the response data remains bounded by
 // MAX_PENDING_UPLOAD_READS and the peer-buffer governor.
@@ -2204,7 +2207,7 @@ impl UploadContext {
 // inline instead of allocating a new Vec at each stage of every read.
 // Representation size is independent of storage grouping and wire limits.
 const UPLOAD_INLINE_SLOTS: usize = 8;
-const MAX_UPLOAD_WRITE_FRAMES: usize = 8;
+const MAX_UPLOAD_WRITE_FRAMES: usize = MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS;
 type UploadBatch<T> = smallvec::SmallVec<[T; UPLOAD_INLINE_SLOTS]>;
 
 struct UploadReadContext {
@@ -8708,11 +8711,15 @@ impl PeerIo {
 
         match self {
             PeerIo::Tcp(framed) => {
-                match timeout(PEER_SOCKET_WRITE_TIMEOUT, framed.flush()).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => return Err((0, error.into())),
-                    Err(_) => {
-                        return Err((0, anyhow::anyhow!("peer socket write timed out")));
+                // A raw TCP stream has no userspace buffer beneath Framed.
+                // Preserve any pending control frames before writing payload.
+                if !framed.write_buffer().is_empty() {
+                    match timeout(PEER_SOCKET_WRITE_TIMEOUT, framed.flush()).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => return Err((0, error.into())),
+                        Err(_) => {
+                            return Err((0, anyhow::anyhow!("peer socket write timed out")));
+                        }
                     }
                 }
                 write_piece_frames_vectored(framed.get_mut(), pieces, cursor)
@@ -9178,6 +9185,12 @@ where
         let mut upload_dispatch_pending = false;
         let mut upload_intake_messages = 0usize;
         let mut upload_pipeline_width = 1usize;
+        let intake_limit =
+            if upload.plane == Plane::V1 && upload.upload_rate.network_budget.wide_uploads() {
+                MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS
+            } else {
+                MAX_READY_UPLOAD_INTAKE_MESSAGES
+            };
         let mut upload_coalescing_expired = false;
         let upload_coalescing_flush = sleep(UPLOAD_READ_COALESCE_MAX_DELAY);
         tokio::pin!(upload_coalescing_flush);
@@ -9198,7 +9211,7 @@ where
         // until the bounded deadline; a serial requester dispatches at once.
         if deferred_peer_message.is_none()
             && upload_dispatch_pending
-            && upload_intake_messages < MAX_READY_UPLOAD_INTAKE_MESSAGES
+            && upload_intake_messages < intake_limit
         {
             deferred_peer_message = peer_io.try_next_ready();
         }
@@ -9740,9 +9753,9 @@ where
                     }
                     Message::Request { piece, begin, length } => {
                         let limit = if upload_dispatch_pending {
-                            1 + MAX_READY_UPLOAD_INTAKE_MESSAGES.saturating_sub(upload_intake_messages)
+                            1 + intake_limit.saturating_sub(upload_intake_messages)
                         } else {
-                            MAX_READY_UPLOAD_INTAKE_MESSAGES
+                            intake_limit
                         };
                         let requests = peer_io.ready_requests(
                             BlockExtent::new(piece, begin, length), limit, &mut deferred_peer_message,
@@ -9762,7 +9775,7 @@ where
                             upload_pipeline_width = upload_pipeline_width.max(
                                 upload_reads.pending_request_count()
                                     .saturating_add(intake.queued)
-                                    .min(MAX_READY_UPLOAD_INTAKE_MESSAGES),
+                                    .min(intake_limit),
                             );
                         }
                         if intake.full != 0 {
@@ -10667,6 +10680,7 @@ fn upload_read_boundary(
     batch: &[UploadReadSpec],
     next: &UploadReadSpec,
     batch_bytes: usize,
+    group_limit: usize,
 ) -> Option<&'static str> {
     let Some(last) = batch.last() else {
         return Some("empty");
@@ -10674,7 +10688,7 @@ fn upload_read_boundary(
     let (Some(last_span), Some(next_span)) = (&last.span, &next.span) else {
         return Some("no_span");
     };
-    if batch.len() >= MAX_UPLOAD_READ_BATCH_BLOCKS {
+    if batch.len() >= group_limit {
         return Some("blocks");
     }
     if last.request.piece != next.request.piece {
@@ -10701,7 +10715,7 @@ fn can_append_upload_read(
     next: &UploadReadSpec,
     batch_bytes: usize,
 ) -> bool {
-    upload_read_boundary(batch, next, batch_bytes).is_none()
+    upload_read_boundary(batch, next, batch_bytes, MAX_UPLOAD_READ_BATCH_BLOCKS).is_none()
 }
 
 struct PlannedUpload {
@@ -10733,7 +10747,7 @@ fn plan_upload_group(
         .map_or(batch[0].request.length as usize, |span| span.length);
     let boundary = loop {
         if batch.len() >= group_limit {
-            break if group_limit == MAX_UPLOAD_READ_BATCH_BLOCKS {
+            break if group_limit >= MAX_UPLOAD_READ_BATCH_BLOCKS {
                 "blocks"
             } else {
                 "recent_credit"
@@ -10752,7 +10766,7 @@ fn plan_upload_group(
             break "choked";
         }
         let next_spec = upload_read_spec(upload, read_context, obligations, next_block, true)?;
-        if let Some(reason) = upload_read_boundary(&batch, &next_spec, batch_bytes) {
+        if let Some(reason) = upload_read_boundary(&batch, &next_spec, batch_bytes, group_limit) {
             break reason;
         }
         // Nothing can alter the FIFO between peek and dequeue.
@@ -10791,8 +10805,19 @@ where
     if paced.is_some() && !upload_reads.is_empty() {
         return Ok(());
     }
-    let (group_limit, pending_limit) =
-        paced.map_or_else(|| upload_reads.dispatch_geometry(), |group| (group, group));
+    let (group_limit, pending_limit) = match paced {
+        Some(group) => (group, group),
+        None if upload.plane == Plane::V1
+            && read_context.upload_rate.network_budget.wide_uploads()
+            && upload_reads.prefix_remaining == 0 =>
+        {
+            (
+                MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS,
+                MAX_PENDING_UPLOAD_READS,
+            )
+        }
+        None => upload_reads.dispatch_geometry(),
+    };
 
     while upload_reads.pending_request_count() < pending_limit {
         let available = pending_limit.saturating_sub(upload_reads.pending_request_count());
@@ -11042,6 +11067,57 @@ mod tests {
         assert_eq!(&received[13..17], b"abcd");
         assert_eq!(&received[17..30], &[0, 0, 0, 13, 7, 0, 0, 0, 7, 0, 0, 0, 4]);
         assert_eq!(&received[30..], b"WXYZ");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wide_piece_write_times_out_with_exact_complete_and_partial_credit() {
+        let frames = [(7, 0, b"abcd".as_slice()); MAX_UPLOAD_WRITE_FRAMES];
+        for (capacity, finished, payload) in [
+            (1, 0, 0),
+            (13, 0, 0),
+            (15, 0, 2),
+            (17, 1, 4),
+            (8 * 17 + 2, 8, 32),
+            (15 * 17 + 16, 15, 63),
+        ] {
+            let (mut writer, _reader) = tokio::io::duplex(capacity);
+            let mut cursor = UploadWriteCursor::default();
+            let (complete, error) = write_piece_frames_vectored(&mut writer, &frames, &mut cursor)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            assert_eq!((complete, cursor.payload_bytes), (finished, payload));
+        }
+    }
+
+    #[tokio::test]
+    async fn wide_piece_write_preserves_wire_order_across_every_byte_boundary() {
+        use tokio::io::AsyncReadExt;
+        let frames = std::array::from_fn::<_, MAX_UPLOAD_WRITE_FRAMES, _>(|i| {
+            (9, (4 * i) as u32, b"abcd".as_slice())
+        });
+        let expected = frames
+            .iter()
+            .flat_map(|&(piece, begin, data)| {
+                Message::Piece {
+                    piece,
+                    begin,
+                    data: bytes::Bytes::copy_from_slice(data),
+                }
+                .encode()
+            })
+            .collect::<Vec<_>>();
+        let (mut writer, mut reader) = tokio::io::duplex(1);
+        let mut received = vec![0u8; expected.len()];
+        let mut cursor = UploadWriteCursor::default();
+        let (write, read) = tokio::join!(
+            write_piece_frames_vectored(&mut writer, &frames, &mut cursor),
+            reader.read_exact(&mut received),
+        );
+        assert_eq!(write.unwrap(), MAX_UPLOAD_WRITE_FRAMES);
+        read.unwrap();
+        assert_eq!(received, expected);
+        assert_eq!(cursor.payload_bytes, (4 * frames.len()) as u64);
     }
 
     #[tokio::test]

@@ -34,6 +34,7 @@ pub(crate) enum UploadPacing {
     Lone,
     Fair,
     Auto,
+    Wide,
 }
 
 impl UploadPacing {
@@ -42,7 +43,7 @@ impl UploadPacing {
     // links just to size a speculative read.
     pub(crate) fn auto_candidate(limit: Option<u64>) -> bool {
         let full = u64::from(rt_piece_picker::MAX_BLOCK_SIZE)
-            * super::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS as u64;
+            * super::upload_scheduler::UPLOAD_GROUP_BLOCKS as u64;
         limit.is_some_and(|rate| (64 * full..=500 * full).contains(&rate))
     }
 }
@@ -563,7 +564,7 @@ impl RateTree {
             .limit
             .map_or(global, |limit| global.min(limit));
         let full = u64::from(rt_piece_picker::MAX_BLOCK_SIZE)
-            * super::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS as u64;
+            * super::upload_scheduler::UPLOAD_GROUP_BLOCKS as u64;
         Some((rate / (full * 16)).min(8) as usize)
     }
 
@@ -573,6 +574,10 @@ impl RateTree {
     /// peers conservatively, including any that are idle. Fair ordering is
     /// per torrent, so do not coalesce a global cap across torrents.
     pub(crate) fn upload_turn_size(&self, peer: RatePeerId) -> Option<usize> {
+        self.upload_turn_capacity(peer, super::upload_scheduler::UPLOAD_GROUP_BLOCKS)
+    }
+
+    fn upload_turn_capacity(&self, peer: RatePeerId, max: usize) -> Option<usize> {
         let torrent = self.torrents.get(&peer.torrent)?;
         let count = torrent.peers.len();
         if !self.peers.contains_key(&peer)
@@ -587,7 +592,6 @@ impl RateTree {
             .chain(torrent.bucket.limit)
             .min()?;
         let block = u64::from(rt_piece_picker::MAX_BLOCK_SIZE);
-        let max = super::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS;
         if rate > 500 * block * max as u64 {
             return None;
         }
@@ -603,12 +607,22 @@ impl RateTree {
     pub(crate) fn upload_group_for(&self, peer: RatePeerId, pacing: UploadPacing) -> Option<usize> {
         match pacing {
             UploadPacing::Fair => self.upload_turn_size(peer),
-            UploadPacing::Auto
+            UploadPacing::Auto | UploadPacing::Wide
                 if self.peers.len() > 1 && UploadPacing::auto_candidate(self.global.limit) =>
             {
-                self.upload_turn_size(peer).filter(|&size| {
-                    size == super::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS
-                })
+                use super::upload_scheduler::{
+                    MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS, UPLOAD_GROUP_BLOCKS,
+                };
+                let cap = if pacing == UploadPacing::Wide {
+                    MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS
+                } else {
+                    UPLOAD_GROUP_BLOCKS
+                };
+                // Keep full eight-block groups when the link cannot pay for
+                // sixteen within the same fairness and rotation deadlines.
+                let capacity = self.upload_turn_capacity(peer, cap)?;
+                (capacity >= UPLOAD_GROUP_BLOCKS)
+                    .then_some(capacity / UPLOAD_GROUP_BLOCKS * UPLOAD_GROUP_BLOCKS)
             }
             _ => None,
         }
@@ -1214,6 +1228,40 @@ mod tests {
         tree.retire_demand(p, 4);
         tree.resume_upload(p);
         assert_eq!(tree.peers[&p].vfinish, 29 * u128::from(BLOCK) * VTIME_SCALE);
+    }
+
+    #[test]
+    fn wide_turns_check_credit_limits_and_rotation_on_every_grant() {
+        let mut tree = RateTree::new(Some(16 << 20), 0);
+        let p = peer(1, 0);
+        tree.add_torrent(p.torrent, None, 0);
+        tree.add_peer(p, 1);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Wide), None);
+        for slot in 1..4 {
+            tree.add_peer(peer(1, slot), 1);
+        }
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Wide), Some(16));
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), Some(8));
+        tree.add_peer(peer(1, 4), 1);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Wide), Some(8));
+        tree.remove_peer(peer(1, 4));
+        let lengths = [BLOCK as u32; 16];
+        let (grant, id, bytes) =
+            tree.try_payload_grant(p, None, 16 * BLOCK, &lengths, SEC, UploadPacing::Wide);
+        assert_eq!((grant, bytes), (Grant::Granted, 16 * BLOCK));
+        tree.settle_grant(p, id.unwrap(), bytes);
+        tree.set_torrent_limit(p.torrent, Some(8 << 20), SEC);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Wide), Some(8));
+        let (grant, id, bytes) =
+            tree.try_payload_grant(p, None, 16 * BLOCK, &lengths, 2 * SEC, UploadPacing::Wide);
+        assert_eq!((grant, bytes), (Grant::Granted, 8 * BLOCK));
+        tree.settle_grant(p, id.unwrap(), bytes);
+        tree.set_torrent_limit(p.torrent, Some(4 << 20), 2 * SEC);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Wide), None);
+        tree.set_torrent_limit(p.torrent, None, 2 * SEC);
+        tree.add_torrent(TorrentKey(2), None, 2 * SEC);
+        tree.add_peer(peer(2, 0), 1);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Wide), None);
     }
 
     #[test]

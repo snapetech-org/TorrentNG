@@ -11,6 +11,7 @@ from contextlib import closing, ExitStack
 import hashlib
 import json
 import math
+import os
 import re
 from pathlib import Path
 import select
@@ -23,7 +24,7 @@ import urllib.request
 
 import native_seed_cpu_ram_probe as seed
 from seed_phase_pages import PhasePages
-from native_seed_sweep import thread_sample, thread_delta
+from native_seed_sweep import process_counters, process_delta, storage_delta, thread_sample, thread_delta
 
 MIB = 1 << 20
 BURST = 8
@@ -264,6 +265,8 @@ def trial(args, root):
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "resident"
     if args.unpaced:
         env["TNG_UPLOAD_PACED_BATCH"] = "0"
+    if args.wide:
+        env["TNG_UPLOAD_PACED_BATCH"] = "wide"
     if args.fair:
         env["TNG_UPLOAD_PACED_BATCH"] = "fair"
     if args.batches:
@@ -287,6 +290,8 @@ def trial(args, root):
             count = args.peers if args.ready_together else 1
             connected = [stack.enter_context(closing(connect(item, ih, args.mib, i, deadline)))
                          for i in range(count)]
+            if args.os_counters:
+                proc_start = process_counters(item["proc_pid"])
             if args.thread_costs:
                 thread_start = thread_sample(item["proc_pid"])
             origin = CLOCK() + .025
@@ -320,9 +325,14 @@ def trial(args, root):
             elapsed_cpu_ns = time.clock_gettime_ns(clock) - cpu
             threads = (thread_delta(thread_start, thread_sample(item["proc_pid"]), elapsed_cpu_ns)
                        if args.thread_costs else None)
+            counters = None
+            if args.os_counters:
+                counters = process_delta(proc_start, process_counters(item["proc_pid"]))
+                counters["ticks_per_second"] = os.sysconf("SC_CLK_TCK")
         if phases:
             phases.observe("after_transfer", item["proc_pid"])
-        result = dict(client=args.label, client_cpus=args.client_cpus, kind=kind,
+        storage = storage_delta(item) if args.os_counters and not args.rtorrent else {}
+        result = dict(client=args.label, storage=storage, client_cpus=args.client_cpus, kind=kind,
                     pages=phases.summary() if phases else None, anon=args.anon,
                     binary_sha256=item["binary_sha256"], fixture_sha256=digest, verified=True,
                     mode=args.mode, mib=args.mib, rate=args.rate, limit=args.limit,
@@ -333,7 +343,7 @@ def trial(args, root):
                                     if args.ready_together and changes else None),
                     seed_slots=args.seed_slots, share=args.share, paced=args.pace, fair=args.fair, unpaced=args.unpaced, resident=args.resident,
                     cancel_every=args.cancel_every, peers=rows,
-                    session_cpu_ns=elapsed_cpu_ns, threads=threads,
+                    session_cpu_ns=elapsed_cpu_ns, threads=threads, process=counters, wide=args.wide,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
     finally:
         process.terminate()
@@ -369,6 +379,8 @@ def main():
     p.add_argument("--change", type=int, default=0, help="Temporary MiB/s from 250 to 875 ms")
     p.add_argument("--torrent-limit", action="store_true")
     p.add_argument("--client-cpus")
+    p.add_argument("--os-counters", action="store_true",
+                   help="Record Linux I/O calls, CPU ticks, page faults and TorrentNG storage counters")
     p.add_argument("--thread-costs", action="store_true",
                    help="Sample Linux task CPU and context switches around the session clock")
     p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
@@ -380,6 +392,7 @@ def main():
     p.add_argument("--batches", action="store_true", help="Diagnostic JSON batch events, requires seed-diagnostics")
     pacing = p.add_mutually_exclusive_group()
     pacing.add_argument("--unpaced", action="store_true", help="Force ordinary admission without automatic turns")
+    pacing.add_argument("--wide", action="store_true", help="Allow 16-block upload groups")
     pacing.add_argument("--fair", action="store_true", help="Enable shared funded upload turns")
     pacing.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
     p.add_argument("--timeout", type=int, default=60)
@@ -392,8 +405,8 @@ def main():
         p.error("Invalid workload size, concurrency, timing or rate")
     if a.seed_slots and (a.rtorrent or a.pace or a.fair or a.unpaced):
         p.error("--seed-slots requires TorrentNG with automatic upload pacing")
-    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.resident or a.pace or a.fair or a.unpaced or a.batches)) or (a.torrent_limit and not a.change):
-        p.error("Only TorrentNG supports --batches, --pace, --fair, --unpaced, --share, --resident, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.resident or a.pace or a.fair or a.unpaced or a.wide or a.batches)) or (a.torrent_limit and not a.change):
+        p.error("Only TorrentNG supports --batches, --pace, --fair, --wide, --unpaced, --share, --resident, --anon and --torrent-limit. Use --torrent-limit with --change")
     if a.request_lag_ms and (not 0 < a.request_lag_ms < a.timeout * 1000 or a.peers < 2
                              or not a.ready_together or a.mode != "live" or a.change):
         p.error("Use --request-lag-ms with at least two preconnected live peers and a fixed cap")

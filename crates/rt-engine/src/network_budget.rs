@@ -85,6 +85,13 @@ impl GlobalNetworkBudget {
         resources: ResourceGovernor,
     ) -> Self {
         let (listener_rebind_tx, listener_rebind_rx) = mpsc::channel(4);
+        let pace_upload_batches = match std::env::var("TNG_UPLOAD_PACED_BATCH").as_deref() {
+            Ok("1") => UploadPacing::Lone,
+            Ok("wide") => UploadPacing::Wide,
+            Ok("fair") => UploadPacing::Fair,
+            Ok("auto") | Err(std::env::VarError::NotPresent) => UploadPacing::Auto,
+            _ => UploadPacing::Off,
+        };
         let upload_origin = Instant::now();
         let global_source_requests = max_peers
             .saturating_mul(SOURCE_REQUESTS_PER_PEER_SLOT)
@@ -124,6 +131,11 @@ impl GlobalNetworkBudget {
                 max_peers.max(1),
                 UploadReadLimits {
                     max_connections: max_peers.max(1),
+                    max_in_flight_per_connection: if pace_upload_batches == UploadPacing::Wide {
+                        crate::transfer::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS
+                    } else {
+                        crate::transfer::upload_scheduler::UPLOAD_GROUP_BLOCKS
+                    },
                     ..UploadReadLimits::default()
                 },
                 resources,
@@ -133,12 +145,7 @@ impl GlobalNetworkBudget {
                 std::env::var("TNG_UPLOAD_SEED_SLOTS").as_deref(),
                 Ok("auto")
             ),
-            pace_upload_batches: match std::env::var("TNG_UPLOAD_PACED_BATCH").as_deref() {
-                Ok("1") => UploadPacing::Lone,
-                Ok("fair") => UploadPacing::Fair,
-                Ok("auto") | Err(std::env::VarError::NotPresent) => UploadPacing::Auto,
-                _ => UploadPacing::Off,
-            },
+            pace_upload_batches,
             upload_tree: Arc::clone(&upload_tree),
             compatibility_download: Arc::new(HierarchicalRateLimiter {
                 service: download_tree,
@@ -230,7 +237,10 @@ impl GlobalNetworkBudget {
         let base = rt_peer_manager::DEFAULT_MAX_UNCHOKED;
         if !seeding
             || !self.adaptive_seed_slots
-            || self.pace_upload_batches != UploadPacing::Auto
+            || !matches!(
+                self.pace_upload_batches,
+                UploadPacing::Auto | UploadPacing::Wide
+            )
             || !self.upload_tree.auto_turns.load(Ordering::Relaxed)
         {
             return base;
@@ -338,16 +348,22 @@ impl GlobalNetworkBudget {
             .await
     }
 
+    pub(crate) fn wide_uploads(&self) -> bool {
+        self.pace_upload_batches == UploadPacing::Wide
+    }
+
     /// One group of queued work is enough if sending a full batch already
     /// takes at least two milliseconds. Keep parallelism on faster links.
     /// Only a scheduling hint. Admission always rechecks live credit.
     pub(crate) fn paced_upload_group(&self, peer: RatePeerId) -> Option<usize> {
         match self.pace_upload_batches {
             UploadPacing::Off => return None,
-            UploadPacing::Auto if !self.upload_tree.auto_turns.load(Ordering::Relaxed) => {
+            UploadPacing::Auto | UploadPacing::Wide
+                if !self.upload_tree.auto_turns.load(Ordering::Relaxed) =>
+            {
                 return None
             }
-            UploadPacing::Auto | UploadPacing::Fair => {
+            UploadPacing::Auto | UploadPacing::Wide | UploadPacing::Fair => {
                 return self
                     .upload_tree
                     .lock_tree()
@@ -357,7 +373,7 @@ impl GlobalNetworkBudget {
         }
         let rate = self.upload_tree.lock_tree().lone_upload_rate(peer)?;
         let block = u64::from(rt_piece_picker::MAX_BLOCK_SIZE);
-        let max = crate::transfer::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS;
+        let max = crate::transfer::upload_scheduler::UPLOAD_GROUP_BLOCKS;
         if rate > 500 * block * max as u64 {
             return None;
         }

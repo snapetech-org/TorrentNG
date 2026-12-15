@@ -62,7 +62,8 @@ class TransferProbes(unittest.TestCase):
         self.assertEqual((found["gaps"], found["intervals"], found["worst_peer_p99_ms"]), (2, 4, 15))
         for patch in (dict(join_ms=1), dict(request_lag_ms=100), dict(torrent_limit=True),
                       dict(limit=16), dict(client="new"), dict(fair=True),
-                      dict(verified=False), dict(unpaced=True), dict(seed_slots=True), dict(resident=True), dict(common_service=[]), dict(session_cpu_ns=1),
+                      dict(verified=False), dict(unpaced=True), dict(wide=True), dict(process={}),
+                      dict(seed_slots=True), dict(resident=True), dict(common_service=[]), dict(session_cpu_ns=1),
                       dict(fixture_sha256="changed"), dict(client_cpus="0"), dict(mode="clock")):
             broken = copy.deepcopy(rows)
             broken[0].update(patch)

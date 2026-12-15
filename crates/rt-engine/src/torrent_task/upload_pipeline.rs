@@ -160,7 +160,7 @@ pub(super) async fn write_piece_frames_vectored<W>(
 where
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::AsyncWriteExt;
+    use std::{future::poll_fn, pin::Pin};
 
     if pieces.len() > MAX_UPLOAD_WRITE_FRAMES {
         return Err((
@@ -193,113 +193,79 @@ where
     }
 
     let deadline = TokioInstant::now() + PEER_SOCKET_WRITE_TIMEOUT;
-    let mut cursors = [(0usize, 0usize); MAX_UPLOAD_WRITE_FRAMES];
-    loop {
-        let completed = cursors
-            .iter()
-            .take(pieces.len())
-            .zip(pieces)
-            .take_while(|((header, payload), (_, _, data))| *header == 13 && *payload == data.len())
-            .count();
-        if completed == pieces.len() {
-            return Ok(completed);
-        }
-
-        let write_result = {
-            let mut buffers: [IoSlice<'_>; MAX_UPLOAD_WRITE_FRAMES * 2] =
-                std::array::from_fn(|_| IoSlice::new(&[]));
-            let mut buffer_count = 0;
-            for (index, (_, _, data)) in pieces.iter().enumerate().skip(completed) {
-                let (header_offset, payload_offset) = cursors[index];
-                if header_offset < headers[index].len() {
-                    buffers[buffer_count] = IoSlice::new(&headers[index][header_offset..]);
-                    buffer_count += 1;
+    // Only the first incomplete frame can have a partial header or body.
+    // Build the iovecs on the stack when the socket is polled, so neither
+    // those pointers nor a cursor for every frame live in the peer task.
+    let mut completed = 0;
+    let mut header_offset = 0;
+    let mut payload_offset = 0;
+    let write = async {
+        while completed < pieces.len() {
+            let mut written = poll_fn(|cx| {
+                let mut buffers = [IoSlice::new(&[]); MAX_UPLOAD_WRITE_FRAMES * 2];
+                let mut count = 0;
+                for (index, (_, _, data)) in pieces.iter().enumerate().skip(completed) {
+                    let (head, body) = if index == completed {
+                        (header_offset, payload_offset)
+                    } else {
+                        (0, 0)
+                    };
+                    if head < headers[index].len() {
+                        buffers[count] = IoSlice::new(&headers[index][head..]);
+                        count += 1;
+                    }
+                    if body < data.len() {
+                        buffers[count] = IoSlice::new(&data[body..]);
+                        count += 1;
+                    }
                 }
-                if payload_offset < data.len() {
-                    buffers[buffer_count] = IoSlice::new(&data[payload_offset..]);
-                    buffer_count += 1;
+                let result = Pin::new(&mut *stream).poll_write_vectored(cx, &buffers[..count]);
+                if result.is_ready() {
+                    debug!(
+                        target: "torrentng::upload_batches",
+                        operation = "socket_write",
+                        frames = pieces.len() - completed,
+                        payload_remaining = pieces[completed..].iter().map(|(_, _, data)| data.len()).sum::<usize>() - payload_offset,
+                        vectored_slices = count,
+                        "writing ready peer Piece frames"
+                    );
                 }
-            }
-            let payload_remaining = pieces
-                .iter()
-                .enumerate()
-                .skip(completed)
-                .map(|(index, (_, _, data))| data.len().saturating_sub(cursors[index].1))
-                .sum::<usize>();
-            debug!(
-                target: "torrentng::upload_batches",
-                operation = "socket_write",
-                frames = pieces.len() - completed,
-                payload_remaining,
-                vectored_slices = buffer_count,
-                "writing ready peer Piece frames"
-            );
-            tokio::time::timeout_at(deadline, stream.write_vectored(&buffers[..buffer_count])).await
-        };
-        let written = match write_result {
-            Ok(Ok(written)) => written,
-            Ok(Err(error)) => {
-                let completed = cursors
-                    .iter()
-                    .take(pieces.len())
-                    .zip(pieces)
-                    .take_while(|((header, payload), (_, _, data))| {
-                        *header == 13 && *payload == data.len()
-                    })
-                    .count();
-                return Err((completed, error));
-            }
-            Err(_) => {
-                let completed = cursors
-                    .iter()
-                    .take(pieces.len())
-                    .zip(pieces)
-                    .take_while(|((header, payload), (_, _, data))| {
-                        *header == 13 && *payload == data.len()
-                    })
-                    .count();
-                return Err((
-                    completed,
-                    std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "peer socket write timed out",
-                    ),
-                ));
-            }
-        };
-        if written == 0 {
-            let completed = cursors
-                .iter()
-                .take(pieces.len())
-                .zip(pieces)
-                .take_while(|((header, payload), (_, _, data))| {
-                    *header == 13 && *payload == data.len()
-                })
-                .count();
-            return Err((
-                completed,
-                std::io::Error::new(
+                result
+            }).await?;
+            if written == 0 {
+                return Err(std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
                     "failed to write peer Piece frames",
-                ),
-            ));
-        }
-
-        let mut remaining = written;
-        for (index, (_, _, data)) in pieces.iter().enumerate() {
-            if remaining == 0 {
-                break;
+                ));
             }
-            let (header_offset, payload_offset) = &mut cursors[index];
-            let header_written = remaining.min(headers[index].len() - *header_offset);
-            *header_offset += header_written;
-            remaining -= header_written;
-            let payload_written = remaining.min(data.len() - *payload_offset);
-            *payload_offset += payload_written;
-            cursor.record(payload_written);
-            remaining -= payload_written;
+            let mut payload = 0;
+            while written != 0 && completed < pieces.len() {
+                let head = written.min(13 - header_offset);
+                header_offset += head;
+                written -= head;
+                let len = pieces[completed].2.len();
+                let body = written.min(len - payload_offset);
+                payload += body;
+                written -= body;
+                payload_offset += body;
+                if header_offset == 13 && payload_offset == len {
+                    completed += 1;
+                    header_offset = 0;
+                    payload_offset = 0;
+                }
+            }
+            debug_assert_eq!(written, 0);
+            cursor.record(payload);
         }
-        debug_assert_eq!(remaining, 0);
+        Ok(())
+    };
+    match tokio::time::timeout_at(deadline, write).await {
+        Ok(Ok(())) => Ok(completed),
+        Ok(Err(error)) => Err((completed, error)),
+        Err(_) => Err((
+            completed,
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "peer socket write timed out"),
+        )),
     }
 }
 
@@ -308,7 +274,7 @@ pub(super) async fn read_upload_batch_blocks(
     specs: &[UploadReadSpec],
 ) -> anyhow::Result<UploadPayloadBatch> {
     anyhow::ensure!(
-        !specs.is_empty() && specs.len() <= MAX_UPLOAD_READ_BATCH_BLOCKS,
+        !specs.is_empty() && specs.len() <= MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS,
         "upload batch has an invalid request count"
     );
     if specs.iter().any(|spec| spec.span.is_none()) {
@@ -367,7 +333,7 @@ pub(super) async fn read_upload_batch_blocks(
         "upload batch exceeds its bounded read size"
     );
 
-    let mut blocks = [BlockExtent::new(0, 0, 1); MAX_UPLOAD_READ_BATCH_BLOCKS];
+    let mut blocks = [BlockExtent::new(0, 0, 1); MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS];
     for (block, spec) in blocks.iter_mut().zip(specs) {
         *block = spec.request.canonical_block();
     }

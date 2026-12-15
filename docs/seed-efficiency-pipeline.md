@@ -342,6 +342,17 @@ trace to force ordinary admission. The following alternatives are opt-in.
   `--ready-together` when the ordinary control has fewer slots than peers.
   Omit the environment variable to retain the regular slot count.
 
+- `TNG_UPLOAD_PACED_BATCH=wide` lets a connection use its entire pending
+  window for a contiguous group of up to 16 blocks (256 KiB). It allows
+  16 in-flight jobs per connection. Each block consumes a job, with the
+  same global 64-job limit and global byte and memory admission. Automatic
+  turns still require a single eligible swarm. A 16-block turn needs enough
+  credit at both levels within 15.625 ms, with a rotation in 62.5 ms.
+  Otherwise a funded turn can use eight. With ordinary admission the actor
+  can assemble 16 requests and serve only the funded prefix. A short grant
+  reduces the next group size. The V1 intake stops at the first non-request
+  or its message bound. Use `--wide` in a live trace or `--wide LABEL` in
+  a sweep. It may be combined with automatic seed slots.
 - `TNG_UPLOAD_PACED_BATCH=fair` lets the least-served waiting connection on a
   torrent accumulate enough credit for a turn. The scheduler checks both
   buckets and the previous debt before reading. Another peer's progress, a
@@ -600,3 +611,15 @@ be unavailable or zero on some kernels. Concurrent task reads and the process
 clock are separate observations. Use the process clock for comparisons and
 check the snapshot cost and residual before attributing cost to workers.
 Use the same instrumentation on every client in a matched case.
+
+
+### Measuring group costs
+
+Both live traces and payload sweeps accept `--thread-costs --os-counters`.
+The process counters cover user and system ticks, read and write system
+calls and minor and major faults. They include all process activity during
+the sample. A read count can include socket traffic. For TorrentNG, compare
+the separate backend operation count, prepared slots allocated plus reused,
+and cache hits. The live probe requests fresh storage metrics after the
+clock and memory snapshots. Keep instrumentation identical across each
+comparison. Live and payload times have different boundaries.
