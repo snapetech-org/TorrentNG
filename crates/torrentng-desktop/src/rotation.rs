@@ -426,10 +426,18 @@ mod tests {
             return;
         };
         let folder = tempfile::tempdir().unwrap();
+        // On macOS the temporary directory can be reached through /var,
+        // a symlink that the daemon's no-follow storage operations reject.
+        #[cfg(target_os = "macos")]
+        let root = folder.path().canonicalize().unwrap();
+        #[cfg(target_os = "macos")]
+        let root = root.as_path();
+        #[cfg(not(target_os = "macos"))]
+        let root = folder.path();
         let local = LocalConfig {
             binary,
-            data_dir: folder.path().join("state").display().to_string(),
-            download_dir: folder.path().join("downloads").display().to_string(),
+            data_dir: root.join("state").display().to_string(),
+            download_dir: root.join("downloads").display().to_string(),
             listen_port: 0,
             ..Default::default()
         };
