@@ -75,7 +75,8 @@ class FunctionOrderTests(unittest.TestCase):
             bits = bytes([any("symbol-ordering-file" in flag for flag in argv),
                           "-Wl,-z,pack-relative-relocs" in argv, "-Wl,--emit-relocs" in argv])
             dest.write_bytes(bits)
-        def train(planner, folder, bolt, merge, cpus, count):
+        def train(planner, folder, bolt, merge, cpus, count, train_removal):
+            self.assertTrue(train_removal)
             self.assertEqual(count, 2)
             self.assertEqual(planner.read_bytes(), bytes([0, 0, 1]))
             metadata = json.loads(self.sidecar.read_text())
@@ -88,7 +89,7 @@ class FunctionOrderTests(unittest.TestCase):
                 patch.object(pair.subprocess, "check_output", side_effect=inspect), \
                 patch.object(pair.subprocess, "run", side_effect=link), \
                 patch.object(layout, "train_exact", side_effect=train):
-            pair.link_pair(args, None, out, train_parts=2, packed=True)
+            pair.link_pair(args, None, out, train_parts=2, packed=True, train_removal=True)
         for ordered, name in enumerate(["ordinary", "ordered"]):
             self.assertEqual((out / name).read_bytes(), bytes([ordered, 0, 0]))
             self.assertEqual((out / (name + "-relr")).read_bytes(), bytes([ordered, 1, 0]))
@@ -140,6 +141,67 @@ class FunctionOrderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Different linker inputs"):
                 pair.link_pair(args, self.order, self.root / "stale")
             self.assertFalse((self.root / "stale/ordered").exists())
+
+    def test_exact_layout_merges_and_identifies_every_removal_profile(self):
+        def tool(argv, **kwargs):
+            if "--no-threads" in argv:
+                order = next(a.split("=", 1)[1] for a in argv if a.startswith("-generate-function-order="))
+                Path(order).write_text("main\nsecond\n")
+            else:
+                self.assertEqual([Path(p).name for p in argv[1:]], ["both", "both"])
+                kwargs["stdout"].write("merged")
+
+        def detach(run, binary, folder, cpus, profile, merge):
+            combined = folder / "both"
+            combined.write_text("transfer and removal")
+            return combined, {"parent_sha256": sha256(profile)}
+
+        with patch.object(layout, "command", return_value="0001 T main\n0002 T second\n"), \
+                patch.object(layout, "collect_profile", return_value=(self.binary, self.profile)), \
+                patch.object(layout, "merge_detach", side_effect=detach) as extra, \
+                patch.object(layout.subprocess, "run", side_effect=tool):
+            order = layout.train_exact(self.binary, self.root / "new", str(self.bolt), str(self.bolt),
+                                       "1-4", 2, train_removal=True)
+        self.assertEqual(extra.call_count, 2)
+        record = json.loads(Path(str(order) + ".manifest.json").read_text())
+        for index, part in enumerate(record["partitions"]):
+            self.assertEqual(part["detach"]["parent_sha256"], sha256(self.profile))
+            self.assertEqual(part["profile_sha256"], sha256(order.parent / f"part-{index}" / "both"))
+
+    def test_removal_profile_requires_fresh_single_nonempty_sample(self):
+        raw = self.root / "raw"
+        raw.mkdir()
+        (raw / "transfer.fdata").write_text("other")
+        def train(files):
+            def fake(*args):
+                for index, text in enumerate(files):
+                    (raw / f"extra.fdata.{index}").write_text(text)
+                return {"mib": 32}
+            return fake
+
+        def merge(argv, stdout):
+            self.assertEqual(argv[1], self.profile)
+            self.assertEqual(argv[2].read_text(), "detach")
+            stdout.write("combined")
+
+        for n, files in enumerate(([], [""], ["a", "b"], ["detach"])):
+            for path in raw.glob("extra*"):
+                path.unlink()
+            with patch.object(layout, "train_detach", side_effect=train(files)):
+                args = (merge, self.binary, self.root, None, self.profile, "merge")
+                if n < 3:
+                    with self.assertRaises(ValueError):
+                        layout.merge_detach(*args)
+                else:
+                    profile, meta = layout.merge_detach(*args)
+                    self.assertEqual(profile.read_text(), "combined")
+                    self.assertEqual(meta["parent_sha256"], sha256(self.profile))
+                    self.assertEqual(meta["removal_sha256"], sha256(raw / "extra.fdata.0"))
+        self.assertEqual((raw / "transfer.fdata").read_text(), "other")
+
+    def test_extra_training_rejects_an_existing_layout_before_linking(self):
+        with self.assertRaisesRegex(ValueError, "requires training"):
+            pair.link_pair([], self.order, self.root / "candidate", train_removal=True)
 
     def test_exact_order_requires_nonempty_profiles_for_every_workload(self):
         def run(argv, **kwargs):

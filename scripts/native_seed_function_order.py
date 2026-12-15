@@ -140,7 +140,53 @@ def symbol_partitions(table, parts):
     return groups
 
 
-def train_exact(binary, output, bolt, merge_fdata, client_cpus, parts=1):
+def train_detach(instrumented, folder, client_cpus):
+    """Exercise the remove path once on a new, isolated, verified local seed."""
+    import native_seed_cpu_ram_probe as seed
+    with tempfile.TemporaryDirectory(dir=folder) as scratch:
+        root = Path(scratch)
+        payload, torrent, info, digest = seed.make_fixture(root / "fixture", 32 * 2**20, 917278)
+        item = seed.start_client(("detach", "torrentngd", str(instrumented)), root,
+                                 payload.parent, torrent, info, 60, client_cpus=client_cpus)
+        proc = item["process"]
+        try:
+            seed.detach_training_fixture(item, info)
+            if sha256(root / "detach/download/payload.bin") != digest:
+                raise ValueError("Detaching the training fixture changed its data")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+            finally:
+                item["log"].close()
+        if proc.returncode:
+            raise RuntimeError("Instrumented removal daemon did not exit cleanly")
+    return dict(mib=32, seed=917278, fixture_sha256=digest)
+
+
+def merge_detach(run, instrumented, folder, client_cpus, profile, merge_path):
+    raw = folder / "raw"
+    before = set(raw.glob("*.fdata*"))
+    workload = train_detach(instrumented, folder, client_cpus)
+    added = set(raw.glob("*.fdata*")) - before
+    if len(added) != 1:
+        raise ValueError("Expected one extra BOLT profile after detaching")
+    extra = added.pop()
+    if not extra.stat().st_size:
+        raise ValueError("Empty removal profile")
+    combined = folder / "with-detach.fdata"
+    with combined.open("x") as stream:
+        run([merge_path, profile, extra], stdout=stream)
+    if not combined.stat().st_size:
+        raise ValueError("Empty combined profile")
+    return combined, dict(**workload, parent_sha256=sha256(profile), removal_sha256=sha256(extra))
+
+
+def train_exact(binary, output, bolt, merge_fdata, client_cpus, parts=1, train_removal=False):
     """Produce an experimental order for this specific unprofiled link."""
     binary, output = binary.resolve(), output.resolve()
     bolt_path, merge_path = shutil.which(bolt), shutil.which(merge_fdata)
@@ -166,9 +212,13 @@ def train_exact(binary, output, bolt, merge_fdata, client_cpus, parts=1):
             instrumented, profile = collect_profile(
                 run, binary, folder, workloads, bolt_path, merge_path, client_cpus, options,
                 ["--warmup", "0", "--cooldown", "0"])
+            part = dict(symbols=len(symbols), symbols_sha256=sha256(selection),
+                        binary_sha256=sha256(instrumented))
+            if train_removal:
+                profile, part["detach"] = merge_detach(
+                    run, instrumented, folder, client_cpus, profile, merge_path)
             profiles.append(profile)
-            records.append(dict(symbols=len(symbols), symbols_sha256=sha256(selection),
-                                binary_sha256=sha256(instrumented), profile_sha256=sha256(profile)))
+            records.append(dict(**part, profile_sha256=sha256(profile)))
         merged = output / "seed.fdata"
         with merged.open("x") as stream:
             run([merge_path, *profiles], stdout=stream)
@@ -323,6 +373,8 @@ def main():
     exact.add_argument("--bolt", default="llvm-bolt-20")
     exact.add_argument("--merge-fdata", default="merge-fdata-20")
     exact.add_argument("--client-cpus")
+    exact.add_argument("--train-detach", action="store_true",
+                       help="Also profile detaching a verified private fixture without deleting its data")
     exact.add_argument("--parts", type=int, default=1, help="Profile interleaved groups of functions in separate processes")
     create = sub.add_parser("generate")
     for name in ("binary", "binary-manifest", "bolt-profile", "profile-manifest", "output"):
@@ -341,7 +393,8 @@ def main():
         print(train(args.pgo_profile, args.repo, args.output, args.target_dir,
                     args.corpus, args.bolt, args.merge_fdata, args.client_cpus, args.features, args.opt_level))
     elif args.operation == "train-exact":
-        print(train_exact(args.binary, args.output, args.bolt, args.merge_fdata, args.client_cpus, args.parts))
+        print(train_exact(args.binary, args.output, args.bolt, args.merge_fdata, args.client_cpus,
+                          args.parts, args.train_detach))
     elif args.operation == "generate":
         result = generate(args.binary, args.binary_manifest, args.bolt_profile,
                           args.profile_manifest, args.output, args.bolt)

@@ -229,6 +229,20 @@ cargo rustc --locked --release -p torrentngd --bin torrentngd -- \
   -C linker="$experiment/cc"
 ```
 
+To include the code used when the last torrent is removed, train the
+[current executable](research/seed-residency-20261215.md) with
+`TNG_LAYOUT_TRAIN_PARTS=2 TNG_LAYOUT_TRAIN_DETACH=1` in place of
+`TNG_LAYOUT_ORDER` above. Configure `TNG_LAYOUT_BOLT` and
+`TNG_LAYOUT_MERGE` for the matching LLVM tools. The equivalent
+`train-exact` command accepts `--train-detach`. Each partition starts
+one additional private daemon with a synthetic 32 MiB fixture. It
+checks the exact info hash and seed state, removes only the test entry,
+waits for the list to become empty, and hashes the retained file. The
+trainer requires a clean shutdown and exactly one new nonempty profile.
+The per-partition manifest records both profile inputs. Use independent
+transfer runs to check CPU and latency. No user torrents or live
+service endpoints participate in training.
+
 The helper links twice while rustc still has all the same input objects.
 It checks the training manifest's order hash and count and selects exact
 text symbols defined by the regular executable. Compare `ordinary` and

@@ -732,6 +732,23 @@ def api_json(api_port, path):
         return json.loads(response.read())
 
 
+def detach_training_fixture(item, info):
+    """Detach the sole synthetic torrent in this probe's private daemon, keeping its files."""
+    port = item["api_port"]
+    path = "/api/qb/v2/torrents/info"
+    rows = api_json(port, path)
+    if (len(rows) != 1 or rows[0].get("hash", "").lower() != info.hex()
+            or not torrentng_seed_ready(rows[0])):
+        raise ValueError("Expected the single verified training fixture before detaching")
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/qb/v2/torrents/delete",
+        data=f"hashes={info.hex()}&deleteFiles=false".encode("ascii"),
+        headers={"Authorization": f"Bearer {TOKEN}"})
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- private loopback daemon and fixed API path
+    with urllib.request.urlopen(req, timeout=10) as response:
+        response.read()
+    wait_for(lambda: api_json(port, path) == [], item["process"], 10, "training fixture removal")
+
+
 def torrentng_seed_ready(row):
     if not isinstance(row, dict): return False
     try: complete = float(row.get("progress", 0)) >= 1.0

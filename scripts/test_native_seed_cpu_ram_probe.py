@@ -364,6 +364,23 @@ class ProbeTests(unittest.TestCase):
                 probe.cleanup_run_payloads(root, "client")
             self.assertEqual(external.read_bytes(), b"outside")
 
+    def test_training_detach_is_scoped_to_one_verified_fixture_and_keeps_files(self):
+        info = b"\xaa" * 20
+        item = {"api_port": 1234, "process": Mock(**{"poll.return_value": None})}
+        row = dict(hash=info.hex(), progress=1, state="uploading")
+        for rows in ([], [row, row], [dict(row, hash="other")], [dict(row, progress=0.8)]):
+            with patch.object(probe, "api_json", return_value=rows), \
+                    patch.object(probe.urllib.request, "urlopen") as post:
+                with self.assertRaises(ValueError):
+                    probe.detach_training_fixture(item, info)
+                post.assert_not_called()
+        with patch.object(probe, "api_json", side_effect=[[row], []]), \
+                patch.object(probe.urllib.request, "urlopen") as post:
+            probe.detach_training_fixture(item, info)
+            req = post.call_args.args[0]
+            self.assertEqual(req.full_url, "http://127.0.0.1:1234/api/qb/v2/torrents/delete")
+            self.assertEqual(req.data, f"hashes={info.hex()}&deleteFiles=false".encode())
+
     def test_rtorrent_load_waits_for_the_exact_hash_before_starting(self):
         digest = b"\xab" * 20
         with patch.object(probe, "scgi", side_effect=[0, ["other"], [], [digest.hex().upper()], 0, 0]) as rpc, \
