@@ -67,6 +67,7 @@ impl Default for LocalConfig {
 #[serde(default)]
 pub struct Config {
     pub mode: BackendMode,
+    pub completion_alerts: bool,
     pub zoom_percent: Option<u16>,
     pub language: crate::locale::Language,
     pub theme: ThemeChoice,

@@ -298,6 +298,14 @@ impl Client {
         Self::json(self.req(Method::GET, "/api/v1/transfer/info")).await
     }
 
+    pub async fn transitions(&self) -> Result<Vec<crate::history::Transition>, ApiError> {
+        Self::json(
+            self.req(Method::GET, "/api/v1/session-events")
+                .query(&[("kind", "torrent_state_changed"), ("limit", "200")]),
+        )
+        .await
+    }
+
     pub async fn facets(&self) -> Result<Facets, ApiError> {
         Self::json(self.req(Method::GET, "/api/v1/sidebar-facets")).await
     }

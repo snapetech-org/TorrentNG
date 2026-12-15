@@ -16,6 +16,7 @@ const ROW_HEIGHT: f32 = 36.0;
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let lang = app.cfg.language;
     app.tools.show(ctx);
+    crate::history::show(app, ctx);
     if let Some(mut editor) = app.editor.take() {
         let (keep, save) = editor.show(ctx);
         if save {
@@ -169,6 +170,15 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                                     &app.cfg,
                                     app.selected.first().filter(|_| app.selected.len() == 1),
                                 );
+                            }
+                            if ui
+                                .add_enabled(
+                                    online,
+                                    egui::Button::new(lang.text("Recent completions")),
+                                )
+                                .clicked()
+                            {
+                                app.send(Command::History);
                             }
                             let mut d = app.cfg.show_detail;
                             if ui
@@ -1183,6 +1193,13 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.label(format!("TorrentNG Desktop {}", rt_api_model::BUILD_VERSION));
             connection_form(ui, &mut draft.cfg, true);
+            ui.checkbox(
+                &mut draft.cfg.completion_alerts,
+                lang.text("Alert me when selected files are ready"),
+            );
+            ui.small(
+                lang.text("Checks every 30 seconds, even when minimized. Alerts omit file names."),
+            );
             ui.horizontal_wrapped(|ui| {
                 ui.label(lang.text("Interface size"));
                 ui.selectable_value(&mut draft.cfg.zoom_percent, None, lang.text("Default"));
@@ -1233,6 +1250,10 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
             theme::apply(ctx, app.cfg.theme);
             if reconnect {
                 app.connect(ctx);
+            } else {
+                app.send(Command::Alerts(
+                    app.cfg.completion_alerts.then_some(app.cfg.language),
+                ));
             }
         }
         Flow::Cancel => theme::apply(ctx, app.cfg.theme),

@@ -165,6 +165,14 @@ impl Language {
             "Ownership check unavailable. Files will stay on disk." => ["Vérification impossible. Les fichiers seront conservés.", "No se pudo verificar el uso de los archivos. Se conservarán.", "Prüfung nicht möglich. Die Dateien bleiben erhalten."],
             "Estimated space recovered if deleted: {}" => ["Espace libéré estimé après suppression : {}", "Espacio estimado tras eliminar los archivos: {}", "Geschätzter freigegebener Speicherplatz: {}"],
             "Excludes {} hardlinked and {} unmeasured files. Snapshots may reduce savings." => ["Exclut {} liens physiques et {} fichiers non mesurés. Les instantanés peuvent réduire le gain.", "Se excluyen {} enlaces duros y {} archivos sin medir. Las instantáneas pueden reducir el ahorro.", "Ohne {} Hardlinks und {} ungemessene Dateien. Snapshots können den Gewinn verringern."],
+            "Recent completions" => ["Téléchargements terminés","Descargas completadas","Abgeschlossene Downloads"],
+            "Selected files are ready." => ["Les fichiers choisis sont prêts.","Los archivos seleccionados están listos.","Die ausgewählten Dateien sind bereit."],
+            "Downloads completed in the last 200 stored state changes. Times are UTC." => ["Téléchargements terminés parmi les 200 derniers changements d’état. Heures en UTC.","Descargas completadas en los últimos 200 cambios de estado. Horas en UTC.","Abschlüsse in den letzten 200 Statusänderungen. Zeitangaben in UTC."],
+            "No recent completions were recorded." => ["Aucun téléchargement terminé récemment.","No hay descargas completadas recientemente.","Keine neuen Abschlüsse gespeichert."],
+            "Find in library" => ["Rechercher dans la bibliothèque","Buscar en la biblioteca","In Bibliothek suchen"],
+            "Refresh" => ["Actualiser","Actualizar","Aktualisieren"],
+            "Alert me when selected files are ready" => ["Me prévenir quand les fichiers sont prêts","Avisar cuando los archivos estén listos","Benachrichtigen, wenn Dateien bereit sind"],
+            "Checks every 30 seconds, even when minimized. Alerts omit file names." => ["Vérification toutes les 30 secondes, même en arrière-plan. Notifications sans noms de fichiers.","Se comprueba cada 30 segundos, incluso al minimizar. Los avisos omiten los nombres.","Prüfung alle 30 Sekunden, auch im Hintergrund. Meldungen ohne Dateinamen."],
             _=>return source,
         };
         match self{Self::Fr=>labels[0],Self::Es=>labels[1],Self::De=>labels[2],Self::En=>source}

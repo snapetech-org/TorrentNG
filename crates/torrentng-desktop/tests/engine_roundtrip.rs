@@ -144,6 +144,7 @@ async fn local_engine_lifecycle_and_delta_stream() {
     client.set_rates(original).await.unwrap();
     client.order(&[HASH.to_owned()], "top").await.unwrap();
     client.facets().await.unwrap();
+    client.transitions().await.unwrap();
 
     client.action(HASH, "stop").await.unwrap();
     client.action(HASH, "start").await.unwrap();

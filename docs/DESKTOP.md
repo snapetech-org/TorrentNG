@@ -156,6 +156,21 @@ using a local tracker. The test restarts the receiver partway through, checks th
 bytes and removes both temporary libraries on exit. Normal peer listener settings
 still apply. It does not join a public swarm. [Practice details](PRACTICE.md)
 
+## Find finished downloads
+
+Open **Recent completions** to see downloads that entered seeding with no
+remaining bytes among the server's latest 200 state changes. The window shows
+UTC times. For entries outside the current view, use **Find in library** or copy
+the hash. A recheck that rediscovers existing data does not create an alert.
+
+Enable **Alert me when selected files are ready** in Settings for a check every
+30 seconds, including while minimized. The first successful check sets a
+baseline. A high volume of events or a long disconnect may exceed the history
+window. Alerts request attention from the desktop and omit file names. On Linux
+they also use /usr/bin/notify-send when available. On macOS they request a
+notification through the system. On Windows the taskbar signals attention.
+Desktop must be running. System settings may suppress alerts.
+
 ## Remove entries safely
 
 Check the names in the removal window. **Remove and keep files** gives you
@@ -219,7 +234,7 @@ examples in the jobs guide.
 - **Rates for visible rows only.** `GET /api/v1/torrents/live` is polled every
   2 s for the (≤128) visible rows.
 - **Idle means idle.** egui repaints only on input or data; while the window is
-  minimized all polling stops, incoming deltas are ignored (the stream stays
+  minimized normal transfer polling stops, incoming deltas are ignored (the stream stays
   connected), and the app refreshes once when restored. If the delta stream is
   unavailable the app falls back to a slow page refresh.
 - **No GPU stack.** The `glow` (OpenGL) backend is used instead of `wgpu`.

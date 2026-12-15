@@ -55,6 +55,8 @@ pub enum Command {
     OpenEditor(String),
     ApplyEdit(Box<crate::editor::Editor>),
     Diagnose(String),
+    History,
+    Alerts(Option<crate::locale::Language>),
     ReadRates,
     SetRates(crate::api::Rates),
     Order(Vec<String>, &'static str),
@@ -104,6 +106,8 @@ pub enum Event {
     EditReady(Box<crate::editor::Editor>),
     Diagnosis(String, String),
     RemovalChecked(Vec<String>, Option<crate::api::Impact>),
+    History(Vec<crate::history::Transition>),
+    Completed,
     FolderPicked(String),
     ReviewStarted(String, bool),
     ReviewFiles(String, Vec<crate::model::FileInfo>),
@@ -218,6 +222,8 @@ struct Controller {
     sse_rx: Option<UnboundedReceiver<SseMsg>>,
     sse_up: bool,
     refetch_at: Option<Instant>,
+    alerts: Option<crate::locale::Language>,
+    cursor: Option<i64>,
     ticks: u32,
     seen: Seen,
 }
@@ -576,6 +582,22 @@ impl Controller {
                 self.fetch_page().await;
                 self.fetch_side().await;
             }
+            Command::History => match self.client.transitions().await {
+                Ok(mut events) => {
+                    events.retain(crate::history::Transition::completed);
+                    events.sort_by_key(|e| std::cmp::Reverse(e.id));
+                    self.out.send(Event::History(events));
+                }
+                Err(e) => self.out.send(Event::Notice(format!(
+                    "Completion history unavailable. {e}"
+                ))),
+            },
+            Command::Alerts(language) => {
+                if self.alerts.is_none() || language.is_none() {
+                    self.cursor = None;
+                }
+                self.alerts = language;
+            }
             Command::Shutdown => return false,
         }
         !self.dead
@@ -638,10 +660,14 @@ pub async fn run(client: Client, mut cmds: UnboundedReceiver<Command>, out: Out)
         sse: None,
         sse_up: false,
         refetch_at: None,
+        alerts: None,
+        cursor: None,
         ticks: 0,
         seen: Seen::default(),
         sse_rx: None,
     };
+    let mut alerts = interval(Duration::from_secs(30));
+    alerts.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut tick = interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
@@ -663,6 +689,14 @@ pub async fn run(client: Client, mut cmds: UnboundedReceiver<Command>, out: Out)
                 Some(SseMsg::Delta(d)) => c.on_delta(d),
                 None => { c.sse_rx = None; c.sse = None; c.sse_up = false; }
             },
+            _=alerts.tick(),if c.alerts.is_some() && c.online=>{
+                if let Ok(events)=c.client.transitions().await{
+                    if crate::history::advance(&mut c.cursor,&events)>0{
+                        if let Some(lang)=c.alerts { crate::history::notify(lang); }
+                        c.out.send(Event::Completed);
+                    }
+                }
+            }
             _ = tick.tick() => {
                 c.on_tick().await;
                 if c.dead { break }
@@ -710,6 +744,8 @@ mod tests {
             sse_rx: None,
             sse_up: true,
             refetch_at: None,
+            alerts: None,
+            cursor: None,
             ticks: 0,
             seen: Seen::default(),
         };

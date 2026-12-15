@@ -80,6 +80,7 @@ pub struct App {
     ev_tx: Sender<Event>,
     engine: Arc<AsyncMutex<Option<LocalEngine>>>,
 
+    pub history: Option<Vec<crate::history::Transition>>,
     pub editor: Option<Box<crate::editor::Editor>>,
     pub tools: crate::tools::Toolbox,
     pub confirm_close: bool,
@@ -160,6 +161,7 @@ impl App {
             add: None,
             rates: None,
             review: None,
+            history: None,
             editor: None,
             tools: Default::default(),
             settings: None,
@@ -224,6 +226,7 @@ impl App {
     /// (Re)establish the backend from the current config.
     pub fn connect(&mut self, ctx: &egui::Context) {
         self.stop_controller();
+        self.history = None;
         self.remove = None;
         self.editor = None;
         self.review = None;
@@ -433,7 +436,21 @@ impl App {
     fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.events.try_recv() {
             match ev {
-                Event::Connected => self.conn = Conn::Online,
+                Event::Connected => {
+                    self.conn = Conn::Online;
+                    self.send(Command::Alerts(
+                        self.cfg.completion_alerts.then_some(self.cfg.language),
+                    ));
+                }
+                Event::History(events) => self.history = Some(events),
+                Event::Completed => {
+                    if self.cfg.completion_alerts {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ));
+                        self.toast(self.cfg.language.text("Selected files are ready."));
+                    }
+                }
                 Event::Offline(m) => self.conn = Conn::Offline(m),
                 Event::AuthFailed => self.conn = Conn::AuthFailed,
                 Event::Page {
@@ -474,7 +491,7 @@ impl App {
                                 && crate::model::is_complete(new)
                         })
                         .count();
-                    if count > 0 {
+                    if count > 0 && !self.cfg.completion_alerts {
                         self.toast(format!(
                             "Selected files ready in {count} transfer(s). Sharing continues."
                         ));
