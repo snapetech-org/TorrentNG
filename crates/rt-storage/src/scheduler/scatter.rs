@@ -58,6 +58,7 @@ pub(super) enum Prefetch {
     OnMiss,
     Cluster,
     Extent,
+    Feedback,
 }
 
 #[cfg(target_os = "linux")]
@@ -73,7 +74,9 @@ impl Prefetch {
             Self::Cluster => 8 * MAX_BLOCK_BYTES,
             // Spend the wider hint only on the first miss. A group of
             // 2/4/8 gets at most 256/512/1024 KiB plus exact later hints.
-            Self::Extent if first && (2..=MAX_PEER_SCATTER_BLOCKS).contains(&count) => {
+            Self::Extent | Self::Feedback
+                if first && (2..=MAX_PEER_SCATTER_BLOCKS).contains(&count) =>
+            {
                 (8 * MAX_BLOCK_BYTES) << count.ilog2()
             }
             _ => return (offset, len),
@@ -92,6 +95,7 @@ impl Prefetch {
             Some("miss") => Self::OnMiss,
             Some("cluster") => Self::Cluster,
             Some("extent") => Self::Extent,
+            Some("feedback") => Self::Feedback,
             _ => Self::Off,
         }
     }
@@ -174,14 +178,21 @@ impl Read {
     // result stays private until every offset and the final identity check
     // succeed. Never combine a partial probe with a later worker read.
     #[cfg(target_os = "linux")]
-    fn try_nowait(&mut self, epoch: &AtomicU64) -> Option<StorageRead> {
+    fn try_nowait(&mut self, epoch: &AtomicU64, admitted: &mut bool) -> Option<StorageRead> {
         let generation = epoch.load(Ordering::Acquire);
         let offsets = &self.offsets[..self.count];
         let end = offsets.iter().max()?.checked_add(self.block_len as u64)?;
+        let recovery = !*admitted;
+        let start = recovery.then(Instant::now);
         let file = self
             .pool
             .catalog
-            .try_get_cached_normalized_lease(&self.path, end)?;
+            .try_get_cached_lease_if(&self.path, end, |file| {
+                if recovery {
+                    *admitted = file.warm_scatter.take();
+                }
+                *admitted
+            })?;
         let mut frame =
             global_frame_pool().try_acquire_for_overwrite(self.block_len * self.count)?;
         let done = probe_ranges(
@@ -191,10 +202,16 @@ impl Read {
             |block, offset| preadv2_nowait(file.as_file(), block, offset),
         );
         self.record_backend(done);
-        if done != self.count
-            || !crate::warm_read::cached_extent(&self.path, file.identity(), end).ok()?
-            || epoch.load(Ordering::Acquire) != generation
+        let hit = done == self.count
+            && crate::warm_read::cached_extent(&self.path, file.identity(), end).unwrap_or(false)
+            && epoch.load(Ordering::Acquire) == generation;
+        if self.prefetch == Prefetch::Feedback
+            && (!hit || start.is_none_or(|t| t.elapsed() >= Duration::from_millis(1)))
         {
+            // When ordinary admission resumes, discard unused retry credits.
+            file.warm_scatter().clear();
+        }
+        if !hit {
             return None;
         }
 
@@ -274,14 +291,20 @@ impl Read {
         // Mount, device, queue and frame permits are already held.
         #[cfg(target_os = "linux")]
         let hint = match self.prefetch {
-            Prefetch::Off | Prefetch::OnMiss | Prefetch::Cluster | Prefetch::Extent => false,
+            Prefetch::Off
+            | Prefetch::OnMiss
+            | Prefetch::Cluster
+            | Prefetch::Extent
+            | Prefetch::Feedback => false,
             Prefetch::Always => true,
             Prefetch::Adaptive => file.scatter_history().take_hint(),
         };
         #[cfg(target_os = "linux")]
+        let worker_start = (self.prefetch == Prefetch::Feedback).then(Instant::now);
+        #[cfg(target_os = "linux")]
         let ready = if matches!(
             self.prefetch,
-            Prefetch::OnMiss | Prefetch::Cluster | Prefetch::Extent
+            Prefetch::OnMiss | Prefetch::Cluster | Prefetch::Extent | Prefetch::Feedback
         ) {
             let mut first = true;
             let result = probe_worker(
@@ -393,6 +416,11 @@ impl Read {
         if let Some(elapsed) = elapsed {
             file.scatter_history().observe(elapsed);
         }
+        #[cfg(target_os = "linux")]
+        if let Some(start) = worker_start {
+            file.warm_scatter()
+                .observe_worker(ready.count_ones() as usize == self.count, start.elapsed());
+        }
         self.complete(&mut frame);
         #[cfg(target_os = "linux")]
         if let (Some(owner), Some(stamp)) = (self.retain, stamp) {
@@ -488,21 +516,31 @@ impl MountScheduler {
             started,
         };
         #[cfg(target_os = "linux")]
-        let read = if self.warm_read.probe_scatter() {
+        let mut admitted = self.warm_read.probe_scatter();
+        #[cfg(target_os = "linux")]
+        let read = if admitted
+            || (read.prefetch == Prefetch::Feedback && self.warm_read.scatter_enabled())
+        {
             let mut read = read;
+            let ordinary = admitted;
             let probe_start = Instant::now();
-            let result = read.try_nowait(&self.peer_read_cache_epoch);
-            self.warm_read
-                .record_scatter(result.is_some(), probe_start.elapsed());
+            let result = read.try_nowait(&self.peer_read_cache_epoch, &mut admitted);
+            // A retry can neither clear nor extend another file's backoff.
+            if ordinary {
+                self.warm_read
+                    .record_scatter(result.is_some(), probe_start.elapsed());
+            }
             if let Some(result) = result {
                 self.counters
                     .peer_read_nowait_hits
                     .fetch_add(offsets.len() as u64, Ordering::Relaxed);
                 return Ok(result);
             }
-            self.counters
-                .peer_read_nowait_fallbacks
-                .fetch_add(offsets.len() as u64, Ordering::Relaxed);
+            if admitted {
+                self.counters
+                    .peer_read_nowait_fallbacks
+                    .fetch_add(offsets.len() as u64, Ordering::Relaxed);
+            }
             read
         } else {
             read
@@ -720,7 +758,12 @@ mod worker_tests {
         let block = MAX_BLOCK_BYTES;
         let offset = 95 * block as u64;
         for count in 2..=MAX_PEER_SCATTER_BLOCKS {
-            for mode in [Prefetch::OnMiss, Prefetch::Cluster, Prefetch::Extent] {
+            for mode in [
+                Prefetch::OnMiss,
+                Prefetch::Cluster,
+                Prefetch::Extent,
+                Prefetch::Feedback,
+            ] {
                 let mut total = 0;
                 for i in 0..count {
                     let (start, len) = mode.miss_range(offset, block, count, i == 0);
@@ -728,7 +771,9 @@ mod worker_tests {
                     assert_eq!(start % len as u64, 0);
                     assert!(len <= 1024 * 1024);
                     total += len;
-                    if mode == Prefetch::OnMiss || (mode == Prefetch::Extent && i > 0) {
+                    if mode == Prefetch::OnMiss
+                        || (matches!(mode, Prefetch::Extent | Prefetch::Feedback) && i > 0)
+                    {
                         assert_eq!((start, len), (offset, block));
                     }
                 }
@@ -746,7 +791,7 @@ mod worker_tests {
             Prefetch::Extent.miss_range(offset, block, 8, true).1,
             1 << 20
         );
-        for setting in ["cluster", "extent"] {
+        for setting in ["cluster", "extent", "feedback"] {
             assert_eq!(Prefetch::new(Some(setting), None), Prefetch::Off);
         }
     }

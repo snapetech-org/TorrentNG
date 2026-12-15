@@ -281,6 +281,55 @@ impl ScatterHistory {
     }
 }
 
+/// Evidence from worker probes belongs to this open descriptor. Four fast,
+/// completely cached groups buy at most sixteen extra inline attempts during
+/// a mount cooldown. States 1..=3 count samples, 4..=19 encode 1..=16 credits.
+/// A cold, short or slow observation cancels the burst. This is only an
+/// admission hint. It never authorizes data access or caches file content.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+pub(crate) struct WarmScatter(std::sync::atomic::AtomicU8);
+
+#[cfg(target_os = "linux")]
+impl WarmScatter {
+    const SAMPLES: u8 = 4;
+    const BURST: u8 = 16;
+
+    pub(crate) fn observe_worker(&self, complete: bool, elapsed: std::time::Duration) {
+        if !complete || elapsed >= std::time::Duration::from_micros(200) {
+            self.clear();
+            return;
+        }
+        let old = self.0.load(Ordering::Relaxed);
+        if old < Self::SAMPLES {
+            let next = if old + 1 == Self::SAMPLES {
+                old + Self::BURST
+            } else {
+                old + 1
+            };
+            // A competing sample may win. Dropping this observation is conservative.
+            let _ = self
+                .0
+                .compare_exchange(old, next, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn take(&self) -> bool {
+        let old = self.0.load(Ordering::Relaxed);
+        if old < Self::SAMPLES {
+            return false;
+        }
+        let next = if old == Self::SAMPLES { 0 } else { old - 1 };
+        self.0
+            .compare_exchange(old, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    }
+}
+
 /// An open file whose descriptor slot remains reserved for the complete
 /// lifetime of cache, caller, and backend-queue references.
 #[derive(Debug)]
@@ -293,6 +342,8 @@ pub(crate) struct LeasedFile {
     identity: FileIdentity,
     #[cfg(target_os = "linux")]
     scatter: ScatterHistory,
+    #[cfg(target_os = "linux")]
+    pub(crate) warm_scatter: WarmScatter,
     _permit: DescriptorPermit,
 }
 
@@ -303,6 +354,8 @@ impl LeasedFile {
             identity,
             #[cfg(target_os = "linux")]
             scatter: ScatterHistory::default(),
+            #[cfg(target_os = "linux")]
+            warm_scatter: WarmScatter::default(),
             _permit: permit,
         }
     }
@@ -346,6 +399,11 @@ impl LeasedFileHandle {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn warm_scatter(&self) -> &WarmScatter {
+        &self.file.warm_scatter
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn scatter_history(&self) -> &ScatterHistory {
         &self.file.scatter
     }
@@ -378,6 +436,59 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn warm_scatter_requires_consecutive_complete_fast_groups_on_one_descriptor() {
+        let state = WarmScatter::default();
+        let other = WarmScatter::default();
+        for _ in 0..3 {
+            state.observe_worker(true, Duration::ZERO);
+            assert!(!state.take());
+        }
+        state.observe_worker(false, Duration::ZERO);
+        for _ in 0..3 {
+            state.observe_worker(true, Duration::ZERO);
+            assert!(!state.take());
+        }
+        state.observe_worker(true, Duration::from_micros(200));
+        assert!(!state.take());
+        for _ in 0..4 {
+            state.observe_worker(true, Duration::ZERO);
+        }
+        assert!(!other.take());
+        for _ in 0..16 {
+            state.observe_worker(true, Duration::ZERO);
+            assert!(state.take());
+        }
+        assert!(!state.take());
+        for _ in 0..4 {
+            state.observe_worker(true, Duration::ZERO);
+        }
+        assert!(state.take());
+        state.clear();
+        assert!(!state.take());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn warm_scatter_cannot_issue_duplicate_retry_credits_to_racing_readers() {
+        let state = Arc::new(WarmScatter::default());
+        for _ in 0..4 {
+            state.observe_worker(true, Duration::ZERO);
+        }
+        let readers: Vec<_> = (0..6)
+            .map(|_| {
+                let state = Arc::clone(&state);
+                thread::spawn(move || (0..32).filter(|_| state.take()).count())
+            })
+            .collect();
+        let mut claimed: usize = readers.into_iter().map(|t| t.join().unwrap()).sum();
+        while state.take() {
+            claimed += 1;
+        }
+        assert_eq!(claimed, 16);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

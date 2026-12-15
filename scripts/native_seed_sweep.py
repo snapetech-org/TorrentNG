@@ -292,6 +292,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "miss"
     elif label in args.cluster_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "cluster"
+    elif label in args.feedback_prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "feedback"
     elif label in args.extent_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "extent"
     if label in args.drain:
@@ -407,6 +409,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     handoff_stats = handoff_totals(log, peers, handoff)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
+                    feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
                     one_arena=label in args.one_arena, trim_startup=label in args.trim_startup,
@@ -504,6 +507,8 @@ def main():
                    help="Sample process reads after receiving this many MiB from one seed")
     p.add_argument("--cluster-prefetch", action="append", default=[],
                    help="On eligible worker misses, hint the containing 128 KiB cluster")
+    p.add_argument("--feedback-prefetch", action="append", default=[],
+                   help="First-miss extent advice with descriptor-local retries after sustained worker hits")
     p.add_argument("--extent-prefetch", action="append", default=[],
                    help="On the first eligible miss in a worker group, hint up to 1 MiB")
     p.add_argument("--miss-prefetch", action="append", default=[],
@@ -570,13 +575,15 @@ def main():
     if set(args.vector) & set(args.verify_chunks):
         p.error("Choose --vector or --verify-chunks for each client")
     prefetch_modes = [set(mode) for mode in (args.prefetch, args.adaptive_prefetch, args.miss_prefetch,
-                                            args.cluster_prefetch, args.extent_prefetch)]
+                                            args.cluster_prefetch, args.extent_prefetch, args.feedback_prefetch)]
     if sum(map(len, prefetch_modes)) != len(set.union(*prefetch_modes)):
         p.error("Choose only one scattered prefetch mode per client")
     if set(args.one_arena) & set(args.two_arenas):
         p.error("Choose one arena count per client")
+    if set(args.feedback_prefetch) - set(args.hybrid_nowait + args.scatter_nowait):
+        p.error("--feedback-prefetch requires --scatter-nowait or --hybrid-nowait on the same client")
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
-                  + args.cluster_prefetch + args.extent_prefetch
+                  + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch
                   + args.hybrid_nowait + args.one_arena + args.trim_startup + args.miss_prefetch
                   + args.share + args.pace + args.wide + args.fair + args.nowait
                   + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)

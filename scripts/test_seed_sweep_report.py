@@ -152,7 +152,7 @@ class SweepReport(unittest.TestCase):
                 row.update(options)
         sweep.report(rows, "new", ["old", "new"], 10, [1])
         for flag in (*options, "scatter_nowait", "nowait", "retained", "adaptive_prefetch", "prefetch",
-                     "cluster_prefetch", "extent_prefetch", "two_arenas"):
+                     "cluster_prefetch", "extent_prefetch", "feedback_prefetch", "two_arenas"):
             broken = copy.deepcopy(rows)
             broken[0][flag] = flag not in options
             with self.assertRaises(ValueError, msg=flag):
@@ -166,6 +166,17 @@ class SweepReport(unittest.TestCase):
                         row.update(invalid)
                 with self.assertRaises(ValueError, msg=flag):
                     sweep.report(broken, "new", ["old", "new"], 10, [1])
+
+    def test_worker_feedback_is_always_paired_with_cache_only_reads(self):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row["feedback_prefetch"] = True
+        with self.assertRaises(ValueError):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for row in rows:
+            row["hybrid_nowait"] = row["client"] == "new"
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
 
     def test_peer_cache_treatment_and_post_transfer_gauges(self):
         clients = [("seed", "torrentngd", "x"), ("rt", "rtorrent", "y")]

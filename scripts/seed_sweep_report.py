@@ -154,8 +154,10 @@ def report(rows, candidate, labels, repeats, cases):
         prefetch = row.get("prefetch", False)
         adaptive = row.get("adaptive_prefetch", False)
         modes = (prefetch, adaptive, row.get("miss_prefetch", False),
-                 row.get("cluster_prefetch", False), row.get("extent_prefetch", False))
+                 row.get("cluster_prefetch", False), row.get("extent_prefetch", False),
+                 row.get("feedback_prefetch", False))
         if (any(type(mode) is not bool for mode in modes) or sum(modes) > 1
+                or (modes[-1] and not (row.get("hybrid_nowait") or row.get("scatter_nowait")))
                 or (any(modes) and identity[1] != "torrentngd")):
             raise ValueError("Invalid prefetch treatment")
         handoff = row.get("handoff")

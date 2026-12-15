@@ -13969,6 +13969,68 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn worker_feedback_retries_only_the_warm_file_during_scatter_backoff() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("warm");
+        let other = root.path().join("other");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        std::fs::write(&other, b"ABCDEFGHIJKLMNOP").unwrap();
+        let mut scheduler = scatter_scheduler();
+        scheduler.scatter_prefetch = scatter::Prefetch::Feedback;
+        scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(
+            Some("hybrid"),
+            Some("ext4"),
+            false,
+        ));
+        let file = scheduler
+            .file_pool
+            .get_or_open(&path, OpenMode::Read, false)
+            .unwrap();
+        for _ in 0..4 {
+            file.warm_scatter().observe_worker(true, Duration::ZERO);
+        }
+        scheduler
+            .warm_read
+            .record_scatter(false, Duration::from_millis(2));
+        let positions = [12, 0, 8];
+        let cold = scheduler
+            .read_peer_scatter(&other, &positions, 4, IoRequestPriority::normal())
+            .await
+            .unwrap();
+        assert_eq!(cold.as_slice(), b"MNOPABCDIJKL");
+        drop(cold);
+        let stats = scheduler.stats();
+        assert_eq!(
+            stats.peer_read_nowait_hits + stats.peer_read_nowait_fallbacks,
+            0
+        );
+        let read = scheduler
+            .read_peer_scatter(&path, &positions, 4, IoRequestPriority::normal())
+            .await
+            .unwrap();
+        assert_eq!(read.as_slice(), b"mnopabcdijkl");
+        drop(read);
+        let stats = scheduler.stats();
+        // Unsupported cache-only syscalls still count as an attempt and
+        // must finish by exact read with the same credit.
+        assert_eq!(
+            stats.peer_read_nowait_hits + stats.peer_read_nowait_fallbacks,
+            3
+        );
+        assert!(!scheduler.warm_read.probe_scatter());
+        assert!(scheduler.warm_read.probe());
+        std::fs::write(&path, b"abcd").unwrap();
+        assert!(matches!(
+            scheduler
+                .read_peer_scatter(&path, &positions, 4, IoRequestPriority::normal())
+                .await,
+            Err(StorageError::ShortIo { .. })
+        ));
+        assert_storage_admission_released(&scheduler);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn scatter_nowait_keeps_admission_and_revalidates_every_group() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("pieces");

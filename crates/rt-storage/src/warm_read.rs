@@ -75,6 +75,10 @@ impl Policy {
         self.enabled && self.sequential_budget.allows_probe()
     }
 
+    pub(crate) fn scatter_enabled(&self) -> bool {
+        self.scatter
+    }
+
     pub(crate) fn probe_scatter(&self) -> bool {
         self.scatter && self.scatter_budget.allows_probe()
     }

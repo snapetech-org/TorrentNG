@@ -285,10 +285,22 @@ impl HandleCache {
         path: &Path,
         end: u64,
     ) -> Option<LeasedFileHandle> {
+        self.try_get_cached_lease_if(path, end, |_| true)
+    }
+
+    // The predicate runs while holding the catalog lock. Only inspect the
+    // descriptor's atomic hint here. Both path and lease checks still run.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_get_cached_lease_if(
+        &self,
+        path: &Path,
+        end: u64,
+        admit: impl FnOnce(&LeasedFile) -> bool,
+    ) -> Option<LeasedFileHandle> {
         let (handle, identity) = {
             let inner = self.inner.try_lock().ok()?;
             let entry = inner.map.get(path)?;
-            if !access_satisfies(entry.access, Access::Read) {
+            if !access_satisfies(entry.access, Access::Read) || !admit(&entry.handle) {
                 return None;
             }
             (Arc::clone(&entry.handle), entry.identity)

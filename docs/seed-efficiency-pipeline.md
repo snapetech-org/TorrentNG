@@ -679,6 +679,18 @@ to the worker frame.
 | `cluster` | `--cluster-prefetch LABEL` | The aligned 128 KiB region containing each full, aligned 16 KiB miss. |
 | `extent` | `--extent-prefetch LABEL` | The first miss can cover 256 KiB for 2–3 blocks, 512 KiB for 4–7 or 1 MiB for 8. Later misses get exact hints. |
 
+For a separate retry trial set `TNG_STORAGE_SCATTER_PREFETCH=feedback`
+with `TNG_STORAGE_PEER_READ_NOWAIT=hybrid` or `scatter`. In the sweep
+select `--feedback-prefetch LABEL` and the matching NOWAIT mode. This
+uses the same first-miss extent advice. During scatter backoff the
+descriptor must earn retries. Four consecutive worker groups must each
+complete every block with NOWAIT and finish the measured worker interval
+in under 200 µs. At most 16 groups can then try inline during that pause.
+A slow or incomplete worker observation resets the count. A short or
+failed retry goes back through the exact worker path. Reopening a file
+starts with no credits. A retry never shortens another file's cooldown.
+The ordinary path and all earlier prefetch choices remain available.
+
 Short and unaligned blocks get exact hints. The two wider modes may
 populate adjacent file pages in the kernel cache. They never return
 unrequested bytes to a peer. The total advised length is below nine
