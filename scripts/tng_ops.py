@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 import hashlib
 import ipaddress
 import json
+import math
+import re
 import os
 from pathlib import Path
 import sqlite3
@@ -109,6 +111,80 @@ def replay(api, kind, days):
     return {'matching_events': len(matches), 'distinct_torrents': len({e['torrent'] for e in matches if e.get('torrent')}),
             'oldest_returned': min((e['timestamp'] for e in events), default=None),
             'at_query_cap': len(events) == 1000, 'history_coverage': 'retained events only', 'writes': 0}
+
+
+def commitments(api, config, key, action, now):
+    """Read-only preflight. Never substitute elapsed wall time for seed credit."""
+    if not re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})', key) or action not in ('stop', 'remove', 'compare'):
+        raise ValueError('Check the info hash and action')
+    rules = config.get('rule')
+    if not isinstance(rules, list) or not rules or set(config) - {'rule', 'credit'}:
+        raise ValueError('Provide named rules and optional tracker credit')
+    row = api(V1 + '/torrents/' + key)
+    if row['info_hash'] != key:
+        raise ValueError('Hash mismatch')
+    hosts = {parse.urlsplit(url).hostname for url in row['trackers']}
+    tags = set(row['tags'])
+    results = []
+    seen = set()
+    def number(value):
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError('Commitment values must be finite and nonnegative')
+        return value
+    for rule in rules:
+        allowed = {'name', 'tracker', 'category', 'tag', 'minimum_ratio', 'minimum_seed_hours',
+                   'grace_hours', 'exempt_tag', 'allow_public_comparison', 'credit_max_age_hours'}
+        if set(rule) - allowed or not any(rule.get(field) for field in ('tracker', 'category', 'tag')):
+            raise ValueError('Unknown setting or missing filter')
+        name = rule['name']
+        if not isinstance(name, str) or not name or name in seen:
+            raise ValueError('Give each rule a unique name')
+        seen.add(name)
+        for field in ('tracker', 'category', 'tag', 'exempt_tag'):
+            if field in rule and (not isinstance(rule[field], str) or not rule[field].strip()):
+                raise ValueError('Check rule filters')
+        if type(rule.get('allow_public_comparison', False)) is not bool:
+            raise ValueError('Comparison permission must be true or false')
+        for field in ('minimum_ratio', 'minimum_seed_hours', 'grace_hours', 'credit_max_age_hours'):
+            number(rule.get(field, 0))
+        if ('tracker' in rule and rule['tracker'].lower() not in hosts
+                or 'category' in rule and rule['category'] != row['category']
+                or 'tag' in rule and rule['tag'] not in tags):
+            continue
+        blocked, unknown = [], []
+        exempt = rule.get('exempt_tag') in tags
+        if action == 'compare':
+            if not rule.get('allow_public_comparison', False):
+                blocked.append('public_comparison_disabled')
+        elif not exempt:
+            if row.get('finalizing') or row['state'] == 'checking' or row['amount_left'] != 0:
+                blocked.append('transfer_unfinished')
+            grace = rule.get('grace_hours', 0)
+            if grace:
+                if not row.get('completed_at') or row['completed_at'] > now:
+                    unknown.append('completion_time')
+                elif now - row['completed_at'] < 3600 * grace:
+                    blocked.append('grace_period')
+            credit = config.get('credit', {}).get(key, {}).get(name, {})
+            stamp = number(credit.get('observed_at', 0))
+            fresh = stamp > 0 and 0 <= now - stamp <= 3600 * rule.get('credit_max_age_hours', 24)
+            for field in ('ratio', 'seed_hours'):
+                minimum = rule.get('minimum_' + field, 0)
+                if not minimum:
+                    continue
+                if not fresh or field not in credit:
+                    unknown.append(field)
+                elif number(credit[field]) < minimum:
+                    blocked.append(field)
+        results.append({'rule': name, 'exempt': exempt and action != 'compare',
+                        'blocked_by': blocked, 'unknown': unknown})
+    status = 'clear'
+    if not results or any(check['unknown'] for check in results):
+        status = 'review'
+    if any(check['blocked_by'] for check in results):
+        status = 'blocked'
+    return {'status': status, 'action': action, 'rules': results, 'writes': 0,
+            'basis': 'User-supplied rules and credit. No tracker queried.'}
 
 
 def priorities(api, ratio, limit):
@@ -313,6 +389,10 @@ def main():
     parser.add_argument('--token-file', type=Path, required=True, help='Single API token')
     commands = parser.add_subparsers(dest='cmd', required=True)
     commands.add_parser('doctor')
+    c = commands.add_parser('commitments')
+    c.add_argument('config', type=Path)
+    c.add_argument('hash')
+    c.add_argument('action', choices=['stop', 'remove', 'compare'])
     r = commands.add_parser('replay')
     r.add_argument('kind')
     r.add_argument('--days', type=int, default=7)
@@ -339,6 +419,8 @@ def main():
     api = API(args.url, args.token_file.read_text().strip())
     if args.cmd == 'doctor':
         result = doctor(api)
+    elif args.cmd == 'commitments':
+        result = commitments(api, tomllib.loads(args.config.read_text()), args.hash, args.action, int(time.time()))
     elif args.cmd == 'seeds':
         result = priorities(api, args.ratio, args.limit)
     elif args.cmd == 'replay':
@@ -355,6 +437,8 @@ def main():
         finally:
             state.close()
     print(json.dumps(result, indent=2))
+    if args.cmd == 'commitments' and result['status'] != 'clear':
+        raise SystemExit(2)
     if args.cmd == 'doctor' and any(step['result'] != 'ok' for step in result.values()):
         raise SystemExit(2)
 

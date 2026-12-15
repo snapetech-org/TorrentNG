@@ -176,3 +176,44 @@ hash, index and ledger to reconcile the interrupted job.
 ```sh
 python3 scripts/tng_finish.py "$HASH" 3 --token-file /private/tng.token --ledger /private/priority.db --restore
 ```
+
+## Check commitments before stopping or removing a torrent
+
+A preflight checks one native torrent against your policy. It uses the
+server's current category, tags, exact tracker hostnames and completion
+time. Supply credit from a tracker report separately because a local
+transfer ratio and elapsed wall time cannot establish tracker credit.
+
+```toml
+[[rule]]
+name = "archive"
+tracker = "tracker.example.org"
+category = "Archive"
+minimum_ratio = 1.2
+minimum_seed_hours = 72
+grace_hours = 6
+credit_max_age_hours = 24
+exempt_tag = "manual-release"
+allow_public_comparison = false
+
+[credit."0123456789abcdef0123456789abcdef01234567".archive]
+observed_at = 1797200000
+ratio = 1.5
+seed_hours = 84
+```
+
+```sh
+tng_ops commitments /private/commitments.toml 0123456789abcdef0123456789abcdef01234567 remove
+```
+
+Use `stop`, `remove`, or `compare`. Replace the sample hash and the
+observation time in Unix seconds. A filter uses `tracker`, `category`,
+`tag`, or a combination. All specified filters must match. All matching
+rules apply. Each credit record is specific to one torrent and rule.
+The exemption tag bypasses local stop and removal checks for its own rule.
+Comparison always requires explicit permission on every matching rule.
+No matching rule, missing credit or stale observations result in review.
+The command exits successfully only for a clear result. It never contacts a
+tracker, sends a public search, stops a torrent or deletes files. Run it as
+a precondition in your automation. Other clients and the daemon do not
+enforce this local policy file.

@@ -32,6 +32,41 @@ class Operations(unittest.TestCase):
         for text in ('sensitive', 'secret', 'private'):
             self.assertNotIn(text, report)
 
+    def test_commitment_rules_require_fresh_credit_and_all_applicable_checks(self):
+        key = 'a' * 40
+        row = {'info_hash': key, 'state': 'seeding', 'amount_left': 0, 'ratio': 100,
+               'trackers': ['https://private.example/secret'], 'category': 'archive',
+               'tags': ['keep'], 'completed_at': 1000}
+        calls = []
+        def server(path):
+            calls.append(path)
+            return row
+        ratio = {'name': 'ratio', 'tracker': 'private.example', 'minimum_ratio': 1.5, 'minimum_seed_hours': 72,
+                 'credit_max_age_hours': 1, 'allow_public_comparison': True}
+        grace = {'name': 'grace', 'category': 'archive', 'tag': 'keep', 'grace_hours': 1, 'exempt_tag': 'release'}
+        config = {'rule': [ratio, grace]}
+        def run(action='remove', now=5000):
+            return ops.commitments(server, config, key, action, now)
+        result = run()
+        self.assertEqual(result['status'], 'review')
+        self.assertEqual(result['rules'][0]['unknown'], ['ratio', 'seed_hours'])
+        self.assertNotIn('secret', str(result))
+        self.assertEqual(run('compare')['status'], 'blocked')
+        self.assertEqual(run(now=2000)['rules'][1]['blocked_by'], ['grace_period'])
+        credit = {'observed_at': 4500, 'ratio': 1, 'seed_hours': 82}
+        config['credit'] = {key: {'ratio': credit}}
+        self.assertEqual(run('stop')['rules'][0]['blocked_by'], ['ratio'])
+        credit['ratio'] = 2
+        self.assertEqual(run()['status'], 'clear')
+        self.assertEqual(run(now=9000)['status'], 'review')
+        row['tags'].append('release')
+        self.assertTrue(run()['rules'][1]['exempt'])
+        self.assertEqual(run('compare')['status'], 'blocked')
+        ratio['minimim_ratio'] = 1
+        self.assertRaises(ValueError, run)
+        self.assertEqual(set(calls), {ops.V1 + '/torrents/' + key})
+        self.assertRaises(ValueError, ops.commitments, server, config, '../bad', 'remove', 5000)
+
     def test_endpoint(self):
         ops.valid_endpoint('http://127.0.0.1:8080')
         ops.valid_endpoint('https://nas.invalid')
