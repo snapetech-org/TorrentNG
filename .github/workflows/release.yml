@@ -715,16 +715,27 @@ jobs:
           DESKTOP_BIN: ${{ matrix.desktop_bin }}
           ENGINE_BIN: ${{ matrix.engine_bin }}
           TNG_LINUX_PRIVATE_PEM: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'linux' && secrets.TNG_LINUX_PRIVATE_PEM || '' }}
-          TNG_WINDOWS_PFX_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'windows' && secrets.TNG_WINDOWS_PFX_BASE64 || '' }}
-          TNG_WINDOWS_PFX_PASSWORD: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'windows' && secrets.TNG_WINDOWS_PFX_PASSWORD || '' }}
-          TNG_MAC_P12_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && secrets.TNG_MAC_P12_BASE64 || '' }}
-          TNG_MAC_P12_PASSWORD: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && secrets.TNG_MAC_P12_PASSWORD || '' }}
-          TNG_NOTARY_P8_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && secrets.TNG_NOTARY_P8_BASE64 || '' }}
+          TNG_SIGNING_SOURCE: ${{ vars.TNG_SIGNING_SOURCE || 'dedicated' }}
+          TNG_WINDOWS_PFX_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'windows' && vars.TNG_SIGNING_SOURCE != 'shared' && secrets.TNG_WINDOWS_PFX_BASE64 || '' }}
+          TNG_SHARED_WINDOWS_PFX_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'windows' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 || '' }}
+          TNG_WINDOWS_PFX_PASSWORD: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'windows' && vars.TNG_SIGNING_SOURCE != 'shared' && secrets.TNG_WINDOWS_PFX_PASSWORD || '' }}
+          TNG_SHARED_WINDOWS_PFX_PASSWORD: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'windows' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}
+          TNG_MAC_P12_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE != 'shared' && secrets.TNG_MAC_P12_BASE64 || '' }}
+          TNG_SHARED_MAC_P12_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.MACOS_CERTIFICATE_BASE64 || '' }}
+          TNG_MAC_P12_PASSWORD: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE != 'shared' && secrets.TNG_MAC_P12_PASSWORD || '' }}
+          TNG_SHARED_MAC_P12_PASSWORD: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          TNG_NOTARY_P8_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE != 'shared' && secrets.TNG_NOTARY_P8_BASE64 || '' }}
+          TNG_SHARED_NOTARY_P8: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.APPLE_API_PRIVATE_KEY || '' }}
+          TNG_NOTARY_KEY_ID: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE != 'shared' && vars.TNG_NOTARY_KEY_ID || '' }}
+          TNG_SHARED_NOTARY_KEY_ID: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.APPLE_API_KEY_ID || '' }}
+          TNG_NOTARY_ISSUER: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE != 'shared' && vars.TNG_NOTARY_ISSUER || '' }}
+          TNG_SHARED_NOTARY_ISSUER: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.APPLE_API_ISSUER_ID || '' }}
+          TNG_SHARED_TEAM_ID: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.APPLE_TEAM_ID || '' }}
+          TNG_MAC_INSTALL_P12_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.TNG_MAC_INSTALL_P12_BASE64 || '' }}
+          TNG_MAC_INSTALL_P12_PASSWORD: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && vars.TNG_SIGNING_SOURCE == 'shared' && secrets.TNG_MAC_INSTALL_P12_PASSWORD || '' }}
           TNG_LINUX_VERIFY_PEM: ${{ vars.TNG_LINUX_VERIFY_PEM }}
           TNG_MAC_SIGN_IDENTITY: ${{ vars.TNG_MAC_SIGN_IDENTITY }}
           TNG_MAC_INSTALL_IDENTITY: ${{ vars.TNG_MAC_INSTALL_IDENTITY }}
-          TNG_NOTARY_KEY_ID: ${{ vars.TNG_NOTARY_KEY_ID }}
-          TNG_NOTARY_ISSUER: ${{ vars.TNG_NOTARY_ISSUER }}
           TNG_WINDOWS_CERT_SHA1: ${{ vars.TNG_WINDOWS_CERT_SHA1 }}
           TNG_WINDOWS_TIMESTAMP_URL: ${{ vars.TNG_WINDOWS_TIMESTAMP_URL }}
         run: |

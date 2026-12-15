@@ -99,6 +99,22 @@ class TrustedDesktop(unittest.TestCase):
         self.assertIn(b"downgrade and purge passed", result.stdout)
         self.assertFalse(list(self.temp.iterdir()))
 
+    def test_shared_identity_requires_explicit_source_and_matching_team(self):
+        common = dict(
+            TNG_MAC_SIGN_IDENTITY="Developer ID Application: Test (AB12345678)",
+            TNG_MAC_INSTALL_IDENTITY="Developer ID Installer: Test (AB12345678)",
+            TNG_SHARED_MAC_P12_PASSWORD="fixture-password",
+            TNG_SHARED_MAC_P12_BASE64="c2FtcGxl",
+        )
+        for source, team in (("invalid", "AB12345678"), ("shared", "XX12345678"), ("shared", "AB12345678")):
+            result = self.release("macos", TNG_SIGNING_SOURCE=source, TNG_SHARED_TEAM_ID=team, **common)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(b"fixture-password", result.stdout + result.stderr)
+            if team.startswith("XX"):
+                self.assertIn(b"does not match", result.stderr)
+            self.assertFalse(self.dest.exists())
+            self.assertFalse(list(self.temp.iterdir()))
+
     def test_mac_delivery_verifies_extracted_executables_before_publishing(self):
         # Linux can exercise the packaging order and failure behavior with
         # fixture tools. Only the native job validates actual Apple signatures.
@@ -153,8 +169,8 @@ esac
                         "PATH": f"{commands}:{self.env['PATH']}",
                         "TNG_REQUIRE_SIGNING": "1",
                         "TNG_NOTARY_PROFILE": "fixture",
-                        "TNG_MAC_SIGN_IDENTITY": "Developer ID Application: Fixture",
-                        "TNG_MAC_INSTALL_IDENTITY": "Developer ID Installer: Fixture",
+                        "TNG_MAC_SIGN_IDENTITY": "Developer ID Application: Fixture (AB12345678)",
+                        "TNG_MAC_INSTALL_IDENTITY": "Developer ID Installer: Fixture (AB12345678)",
                         "BREAK": fault,
                     },
                     capture_output=True,

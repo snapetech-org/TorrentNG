@@ -138,3 +138,36 @@ maintainer scripts and migration of a production session to separate tests.
 In a user namespace with no mapping for owner ID zero, use a disposable VM
 instead. The CI fixture tests rejection of either incorrect signing key and
 uses small executable stand-ins for the version switch.
+
+## Use an existing organization signing service
+
+The [availability check](../../.github/workflows/signing-readiness.yml) runs
+without checkout and receives only boolean checks for groups of inputs.
+It uses the release job's environment selector. Success only shows that
+a complete input group exists. Certificate validity, key access, team
+identity, timestamping and notarization are checked by the actual signer.
+
+For the signing names used by Pleazyng, set `TNG_SIGNING_SOURCE=shared`
+in the relevant protected signing environment and grant TorrentNG access
+to the appropriate organization secrets. A repository secret scoped only
+to a different project is unavailable. The default remains `dedicated`.
+The two credential sources cannot be mixed as fallback. Linux keeps its
+existing independent key. The trusted release switch, exact source gate
+and publisher pins still apply.
+
+- On Mac, use `MACOS_CERTIFICATE_BASE64`, `MACOS_CERTIFICATE_PASSWORD`,
+  `APPLE_TEAM_ID`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` and
+  `APPLE_API_PRIVATE_KEY`. The API private key is the original multiline
+  Apple key. Set both TorrentNG identity variables to full names with the
+  same team. If the original PKCS#12 contains only the Application
+  certificate, provide the separate Developer ID Installer certificate
+  and private key in `TNG_MAC_INSTALL_P12_BASE64` with
+  `TNG_MAC_INSTALL_P12_PASSWORD`. The package must pass installer trust
+  and ticket checks.
+- On Windows, use `WINDOWS_SIGNING_CERTIFICATE_BASE64` and
+  `WINDOWS_SIGNING_CERTIFICATE_PASSWORD`. Provide the expected thumbprint
+  and HTTPS timestamp service in the TorrentNG variables listed above.
+
+Never place private keys in source, job summaries, artifacts or a support
+request. Scope signing access to approved release jobs. This configuration
+does not modify another project's workflows or secrets.

@@ -13,6 +13,11 @@ case "${TNG_REQUIRE_SIGNING:-0}" in
   *) echo 'Signing mode must be 0 or 1' >&2; exit 2 ;;
 esac
 
+source_kind="${TNG_SIGNING_SOURCE:-dedicated}"
+case "$source_kind" in
+    dedicated|shared) ;;
+    *) echo 'Unknown certificate source' >&2; exit 2 ;;
+esac
 work="$(mktemp -d)"
 keychain=''
 old_keychain=''
@@ -34,8 +39,27 @@ case "$kind" in
         ;;
     macos)
         : "${TNG_MAC_SIGN_IDENTITY:?}" "${TNG_MAC_INSTALL_IDENTITY:?}"
+        if [[ "$source_kind" == shared ]]; then
+            [[ "${TNG_SHARED_TEAM_ID:?}" =~ ^[A-Z0-9]{10}$ &&
+               "$TNG_MAC_SIGN_IDENTITY" == *"($TNG_SHARED_TEAM_ID)" &&
+               "$TNG_MAC_INSTALL_IDENTITY" == *"($TNG_SHARED_TEAM_ID)" ]] ||
+                { echo 'Shared signing team does not match the pinned identities' >&2; exit 2; }
+            TNG_MAC_P12_BASE64="${TNG_SHARED_MAC_P12_BASE64:?}"
+            TNG_MAC_P12_PASSWORD="${TNG_SHARED_MAC_P12_PASSWORD:?}"
+            TNG_NOTARY_KEY_ID="${TNG_SHARED_NOTARY_KEY_ID:?}"
+            TNG_NOTARY_ISSUER="${TNG_SHARED_NOTARY_ISSUER:?}"
+            printf '%s\n' "${TNG_SHARED_NOTARY_P8:?}" >"$work/notary.p8"
+            unset TNG_SHARED_MAC_P12_BASE64 TNG_SHARED_MAC_P12_PASSWORD TNG_SHARED_NOTARY_P8
+            unset TNG_SHARED_TEAM_ID TNG_SHARED_NOTARY_KEY_ID TNG_SHARED_NOTARY_ISSUER
+            if [[ -n "${TNG_MAC_INSTALL_P12_BASE64:-}${TNG_MAC_INSTALL_P12_PASSWORD:-}" ]]; then
+                : "${TNG_MAC_INSTALL_P12_PASSWORD:?}"
+                printf '%s' "${TNG_MAC_INSTALL_P12_BASE64:?}" | base64 -D >"$work/installer.p12"
+                unset TNG_MAC_INSTALL_P12_BASE64
+            fi
+        else
+            printf '%s' "${TNG_NOTARY_P8_BASE64:?}" | base64 -D >"$work/notary.p8"
+        fi
         printf '%s' "${TNG_MAC_P12_BASE64:?}" | base64 -D >"$work/signing.p12"
-        printf '%s' "${TNG_NOTARY_P8_BASE64:?}" | base64 -D >"$work/notary.p8"
         unset TNG_MAC_P12_BASE64 TNG_NOTARY_P8_BASE64
         old_keychain="$(security default-keychain -d user | sed -E 's/^[[:space:]]*"//;s/"$//')"
         keychain="$work/signing.keychain-db"
@@ -47,14 +71,26 @@ case "$kind" in
         security import "$work/signing.p12" -k "$keychain" -P "${TNG_MAC_P12_PASSWORD:?}" \
             -T /usr/bin/codesign -T /usr/bin/pkgbuild -T /usr/bin/productsign
         unset TNG_MAC_P12_PASSWORD
+        if [[ -f "$work/installer.p12" ]]; then
+            security import "$work/installer.p12" -k "$keychain" -P "$TNG_MAC_INSTALL_P12_PASSWORD" \
+                -T /usr/bin/pkgbuild -T /usr/bin/productsign
+        fi
+        unset TNG_MAC_INSTALL_P12_PASSWORD
         security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
         unset password
         export TNG_NOTARY_PROFILE="TorrentNG-${GITHUB_RUN_ID:?}"
         xcrun notarytool store-credentials "$TNG_NOTARY_PROFILE" --key "$work/notary.p8" \
             --key-id "${TNG_NOTARY_KEY_ID:?}" --issuer "${TNG_NOTARY_ISSUER:?}" --keychain "$keychain"
         export TNG_MAC_KEYCHAIN="$keychain"
+        unset TNG_NOTARY_KEY_ID TNG_NOTARY_ISSUER
+        rm -f "$work/signing.p12" "$work/installer.p12" "$work/notary.p8"
         ;;
     windows)
+        if [[ "$source_kind" == shared ]]; then
+            export TNG_WINDOWS_PFX_BASE64="${TNG_SHARED_WINDOWS_PFX_BASE64:?}"
+            export TNG_WINDOWS_PFX_PASSWORD="${TNG_SHARED_WINDOWS_PFX_PASSWORD:?}"
+            unset TNG_SHARED_WINDOWS_PFX_BASE64 TNG_SHARED_WINDOWS_PFX_PASSWORD
+        fi
         # Import and remove the certificate in the same PowerShell process.
         pwsh -NoLogo -NoProfile -NonInteractive -File "$here/sign-windows.ps1"
         exit 0
