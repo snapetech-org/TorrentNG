@@ -1983,9 +1983,6 @@ async fn fetch_metadata_over_io_inner(
         decode_with_allocation_reservation(&metadata, &mut reserve_parser_memory)
             .context("fetched metadata is not valid bencode")?;
         validate_metadata_info_hash(&metadata, expected_info_hash)?;
-        if expected_info_hash.is_v2() && !remote_supports_v2 {
-            anyhow::bail!("pure-v2 metadata peer does not advertise BEP 52 support");
-        }
 
         v2_piece_layer_requirements_with_allocation_reservation(
             &metadata,
@@ -1995,7 +1992,9 @@ async fn fetch_metadata_over_io_inner(
     };
     let mut piece_layers = Vec::new();
     if let Some(requirements) = requirements {
-        if !requirements.files.is_empty() && !remote_supports_v2 {
+        // With a pure v2 magnet we already checked the truncated wire hash
+        // and the full SHA-256 digest. Only the v1 path needs an upgrade bit.
+        if !requirements.files.is_empty() && !expected_info_hash.is_v2() && !remote_supports_v2 {
             anyhow::bail!("peer does not advertise BEP 52 support for piece layers");
         }
         let layer_bytes = v2_piece_layer_bytes(&requirements.files)?;
@@ -3530,7 +3529,8 @@ mod tests {
             let response = Handshake {
                 info_hash: remote.info_hash,
                 peer_id: [b'P'; 20],
-                reserved: ExtensionFlags::with_v2_support(),
+                // A direct v2 peer does not need the hybrid upgrade bit.
+                reserved: ExtensionFlags::with_extension_protocol_and_fast(),
             };
             stream.write_all(&response.encode()).await.unwrap();
 

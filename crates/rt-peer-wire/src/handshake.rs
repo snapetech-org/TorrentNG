@@ -20,8 +20,8 @@ impl ExtensionFlags {
         self.0[7] & 0x04 != 0
     }
 
-    /// BEP 52 v2 peer support. The v2 bit is the fourth-most-significant bit
-    /// of the final reserved byte (`0x10`).
+    /// BEP 52 hybrid upgrade offer (bit 0x10 of the last reserved byte).
+    /// Peers already addressing the v2 wire hash can leave this bit clear.
     pub fn supports_v2(self) -> bool {
         self.0[7] & 0x10 != 0
     }

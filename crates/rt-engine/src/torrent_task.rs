@@ -2651,7 +2651,8 @@ fn incoming_hybrid_plane(
         return Some(Plane::V1);
     }
     let v2_wire_hash = hybrid_v2_wire_hash(hybrid_v2)?;
-    (handshake.info_hash == v2_wire_hash && handshake.reserved.supports_v2()).then_some(Plane::V2)
+    // Direct v2 and the upgrade response are identified by the wire hash.
+    (handshake.info_hash == v2_wire_hash).then_some(Plane::V2)
 }
 
 fn hybrid_v2_wire_hash(hybrid_v2: Option<&HybridV2Meta>) -> Option<[u8; 20]> {
@@ -2667,7 +2668,7 @@ fn outgoing_hybrid_plane(
     if remote.info_hash == v1_info_hash {
         return Ok(Plane::V1);
     }
-    if hybrid_v2_wire_hash(hybrid_v2) == Some(remote.info_hash) && remote.reserved.supports_v2() {
+    if hybrid_v2_wire_hash(hybrid_v2) == Some(remote.info_hash) {
         return Ok(Plane::V2);
     }
     anyhow::bail!("peer returned an unknown or unsupported hybrid infohash")
@@ -11087,15 +11088,26 @@ mod tests {
         );
         assert_eq!(
             incoming_hybrid_plane(v1.info_hash, Some(&projection), &v2_without_capability),
-            None
+            Some(Plane::V2)
         );
         assert!(matches!(
             outgoing_hybrid_plane(v1.info_hash, Some(&projection), &v2_handshake),
             Ok(Plane::V2)
         ));
-        assert!(
-            outgoing_hybrid_plane(v1.info_hash, Some(&projection), &v2_without_capability).is_err()
+        assert!(matches!(
+            outgoing_hybrid_plane(v1.info_hash, Some(&projection), &v2_without_capability),
+            Ok(Plane::V2)
+        ));
+        assert!(outgoing_hybrid_plane(v1.info_hash, None, &v2_without_capability).is_err());
+        let unknown = Handshake {
+            info_hash: [99; 20],
+            ..v2_without_capability
+        };
+        assert_eq!(
+            incoming_hybrid_plane(v1.info_hash, Some(&projection), &unknown),
+            None
         );
+        assert!(outgoing_hybrid_plane(v1.info_hash, Some(&projection), &unknown).is_err());
     }
 
     #[tokio::test]

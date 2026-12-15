@@ -2871,7 +2871,6 @@ impl V2TorrentTask {
         peer_permit: OwnedSemaphorePermit,
     ) {
         if handshake.info_hash != self.meta.info_hash_v2[..20]
-            || !handshake.reserved.supports_v2()
             || handshake.peer_id == crate::peer_id::our_peer_id()
             || self.peers.len() >= self.peer_capacity()
             || self.peers.contains_key(&peer)
@@ -2940,7 +2939,6 @@ impl V2TorrentTask {
         peer_permit: OwnedSemaphorePermit,
     ) {
         if handshake.info_hash != self.meta.info_hash_v2[..20]
-            || !handshake.reserved.supports_v2()
             || handshake.peer_id == crate::peer_id::our_peer_id()
             || self.peers.len() >= self.peer_capacity()
             || self.peers.contains_key(&peer)
@@ -3464,6 +3462,8 @@ async fn read_handshake(framed: &mut Framed<TcpStream, PeerCodec>) -> anyhow::Re
     Handshake::parse(&bytes).map_err(Into::into)
 }
 
+// BEP 52 uses the reserved bit to offer an upgrade from a hybrid's v1
+// handshake. A direct connection already names the truncated v2 digest.
 fn validate_remote_v2_handshake(
     handshake: &Handshake,
     info_hash: [u8; 20],
@@ -3471,9 +3471,6 @@ fn validate_remote_v2_handshake(
 ) -> anyhow::Result<()> {
     if handshake.info_hash != info_hash {
         anyhow::bail!("v2 peer info_hash mismatch from {addr}");
-    }
-    if !handshake.reserved.supports_v2() {
-        anyhow::bail!("peer {addr} does not advertise BEP 52 support");
     }
     if handshake.peer_id == crate::peer_id::our_peer_id() {
         anyhow::bail!("v2 peer handshake identifies this client");

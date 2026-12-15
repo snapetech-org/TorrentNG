@@ -5187,7 +5187,6 @@ impl V2TorrentTask {
         peer_permit: OwnedSemaphorePermit,
     ) {
         if handshake.info_hash != self.meta.info_hash_v2[..20]
-            || !handshake.reserved.supports_v2()
             || handshake.peer_id == crate::peer_id::our_peer_id()
             || self.peers.len() >= self.peer_capacity()
             || self.peers.contains_key(&peer)
@@ -5278,7 +5277,6 @@ impl V2TorrentTask {
         peer_permit: OwnedSemaphorePermit,
     ) {
         if handshake.info_hash != self.meta.info_hash_v2[..20]
-            || !handshake.reserved.supports_v2()
             || handshake.peer_id == crate::peer_id::our_peer_id()
             || self.peers.len() >= self.peer_capacity()
             || self.peers.contains_key(&peer)
@@ -5856,6 +5854,8 @@ async fn read_handshake(framed: &mut Framed<TcpStream, PeerCodec>) -> anyhow::Re
     Handshake::parse(&bytes).map_err(Into::into)
 }
 
+// BEP 52 uses the reserved bit to offer an upgrade from a hybrid's v1
+// handshake. A direct connection already names the truncated v2 digest.
 fn validate_remote_v2_handshake(
     handshake: &Handshake,
     info_hash: [u8; 20],
@@ -5863,9 +5863,6 @@ fn validate_remote_v2_handshake(
 ) -> anyhow::Result<()> {
     if handshake.info_hash != info_hash {
         anyhow::bail!("v2 peer info_hash mismatch from {addr}");
-    }
-    if !handshake.reserved.supports_v2() {
-        anyhow::bail!("peer {addr} does not advertise BEP 52 support");
     }
     if handshake.peer_id == crate::peer_id::our_peer_id() {
         anyhow::bail!("v2 peer handshake identifies this client");
@@ -9111,6 +9108,22 @@ fn expected_v2_piece_hash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_v2_requires_matching_hash_and_remote_identity_without_upgrade_bit() {
+        let addr = "127.0.0.1:40001".parse().unwrap();
+        let mut id = crate::peer_id::our_peer_id();
+        id[0] ^= 1;
+        let mut peer = Handshake {
+            info_hash: [7; 20],
+            reserved: ExtensionFlags::with_extension_protocol_and_fast(),
+            peer_id: id,
+        };
+        assert!(validate_remote_v2_handshake(&peer, [7; 20], addr).is_ok());
+        assert!(validate_remote_v2_handshake(&peer, [8; 20], addr).is_err());
+        peer.peer_id = crate::peer_id::our_peer_id();
+        assert!(validate_remote_v2_handshake(&peer, [7; 20], addr).is_err());
+    }
 
     #[test]
     fn requestability_wakes_only_peers_parked_on_rate_admission() {

@@ -353,9 +353,6 @@ async fn sample_peer(
             return None;
         }
         reachable = true;
-        if candidate.public_hash.len() == 64 && !remote.reserved.supports_v2() {
-            return None;
-        }
         for _ in 0..8 {
             let len = socket.read_u32().await.ok()? as usize;
             if len == 0 {
