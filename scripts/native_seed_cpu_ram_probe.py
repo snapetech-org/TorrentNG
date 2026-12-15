@@ -387,12 +387,12 @@ def request_latency(durations, blocks):
 
 
 def concurrent_leechers(count, port, ih, size, directory, digest, timeout, sample, register, rate,
-                        window, pattern, seed, *, request_timings=False):
+                        window, pattern, seed, *, request_timings=False, same_order=False):
     with concurrent.futures.ThreadPoolExecutor(max_workers=count) as workers:
         results = list(workers.map(lambda index: leecher(
             port, ih, size, directory / f"downloaded-{index}.bin", digest, timeout, sample,
             register_peer=register, rate=rate, window=window, request_pattern=pattern,
-            request_seed=seed + index, peer_number=index, request_timings=request_timings), range(count)))
+            request_seed=seed if same_order else seed + index, peer_number=index, request_timings=request_timings), range(count)))
     first = min(results, key=lambda result: result["first_payload_sample"]["monotonic"])
     last = max(results, key=lambda result: result["payload_complete_sample"]["monotonic"])
     combined = dict(first)

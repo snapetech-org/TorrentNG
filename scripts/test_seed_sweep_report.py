@@ -1,6 +1,8 @@
 import copy
+import json
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 
 import native_seed_sweep as probe
@@ -17,6 +19,67 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux mincore probe")
+    def test_residency_observes_partial_final_page_without_changing_data(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "fixture"
+            expected = b"private" * 65537
+            path.write_bytes(expected)
+            cold = probe.prepare_pages(path, "drop-file-pages")
+            warm = probe.prepare_pages(path, "warm-file-pages")
+            self.assertEqual(warm["total"], (len(expected) - 1) // warm["page_size"] + 1)
+            self.assertEqual(warm["resident"], warm["total"])
+            self.assertLessEqual(cold["resident"], cold["total"])
+            self.assertEqual(path.read_bytes(), expected)
+
+    def test_adjusted_cache_requires_residency_and_process_bytes(self):
+        rows = sample()
+        for row in rows:
+            row["workload"].update(cache="warm-file-pages")
+            row.update(pages_before=dict(page_size=4096, total=262144, resident=262144),
+                       process=dict(ticks_per_second=100, user_ticks=1, system_ticks=1, syscr=3,
+                                    syscw=2, minor_faults=5, major_faults=1, read_bytes=0, write_bytes=0))
+        def report():
+            return sweep.report(rows, "new", ["new", "old"], 10, [1])
+        report()
+        for patch in (dict(total=0), dict(page_size=1), dict(resident=262143), dict(resident=True)):
+            saved = rows[0]["pages_before"]
+            rows[0]["pages_before"] = dict(saved, **patch)
+            with self.assertRaises(ValueError):
+                report()
+            rows[0]["pages_before"] = saved
+        rows[0].pop("pages_before")
+        with self.assertRaises(ValueError):
+            report()
+
+    def test_drain_statistics_require_complete_balanced_counters(self):
+        fields = dict(message="upload_drain_summary", turns=4, probes=3, paired=1, pending=1,
+                      deferred=1, control=1, frames=8, payload=131072, writes=5)
+        event = json.dumps(dict(fields=fields, target="torrentng::upload_drain"))
+        pretty = "torrentng::upload_drain: upload_drain_summary " + ", ".join(
+            f"{k}: {v}" for k, v in fields.items() if k != "message")
+        result = probe.drain_totals([event, pretty], 2, 131072)
+        self.assertEqual((result["writes"], result["paired"], result["frames"]), (10, 2, 16))
+        self.assertNotIn("message", result)
+        for bad in ([], [event, pretty], [pretty.replace("paired: 1", "paired: 2")],
+                    [event.replace("131072", "1")], [event.replace("torrentng::", "unrelated::")]):
+            with self.assertRaises(ValueError):
+                probe.drain_totals(bad, 1, 131072)
+
+    def test_drain_and_retained_may_combine_but_diagnostics_cannot_be_timed(self):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row.update(drain=True, retained=True)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(prefetch=True), dict(prefetch=1), dict(drain=False), dict(retained=False), dict(resident=True),
+                       dict(recent=True), dict(nowait=True), dict(kind="rtorrent"),
+                       dict(drain=1), dict(retained="1"), dict(drain_stats={}), dict(diagnostic=True)):
+            broken = copy.deepcopy(rows)
+            broken[0].update(change)
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+
     def test_peer_cache_treatment_and_post_transfer_gauges(self):
         clients = [("seed", "torrentngd", "x"), ("rt", "rtorrent", "y")]
         self.assertEqual(probe.seed.peer_cache_line(None), "")

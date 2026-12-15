@@ -103,7 +103,7 @@ def thread_delta(before, after, cpu_ns):
 
 def counters(path):
     return {key: int(value) for key, value in re.findall(
-        r"^torrentng_storage_((?:backend|prepared|read_|peer_read)[a-z0-9_]*_total)\s+(\d+)$",
+        r"^torrentng_storage_((?:backend|prepared|read_|peer_read|page_cache_advise_)[a-z0-9_]*_total)\s+(\d+)$",
         path.read_text(), re.M)}
 
 
@@ -153,12 +153,85 @@ def scatter_limits(options, clients):
     return result
 
 
+def prepare_pages(path, policy):
+    """Check Linux cache residency on this client's private file before timing."""
+    import ctypes
+    import mmap
+    with path.open("rb") as payload:
+        if policy == "drop-file-pages":
+            os.fsync(payload.fileno())
+            os.posix_fadvise(payload.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        elif policy == "warm-file-pages":
+            while payload.read(MIB):
+                pass
+        else:
+            raise ValueError("Unknown file cache policy")
+        # A private mapping permits from_buffer without dirtying the file.
+        # Do not touch or retain the mapping across a measurement.
+        with mmap.mmap(payload.fileno(), 0, access=mmap.ACCESS_COPY) as view:
+            size = len(view)
+            count = (size + mmap.PAGESIZE - 1) // mmap.PAGESIZE
+            status = (ctypes.c_ubyte * count)()
+            check = ctypes.CDLL(None, use_errno=True).mincore
+            check.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_ubyte)]
+            check.restype = ctypes.c_int
+            if check(ctypes.addressof(ctypes.c_char.from_buffer(view)), size, status):
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error))
+            present = sum(item & 1 for item in status)
+            if policy == "warm-file-pages" and present != count:
+                raise RuntimeError("The entire payload must be resident for a warm trial")
+            return dict(page_size=mmap.PAGESIZE, total=count, resident=present)
+
+
+def drain_totals(lines, peers, size):
+    """Discard all free-form logs and identifiers. Require complete per-receiver totals."""
+    fields = ("turns", "probes", "pending", "deferred", "paired", "control", "writes", "frames", "payload")
+    totals = dict.fromkeys(fields, 0)
+    count = 0
+    for line in lines:
+        if "upload_drain_summary" not in line:
+            continue
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        if clean.lstrip().startswith("{"):
+            event = json.loads(clean)
+            if event.get("target") != "torrentng::upload_drain":
+                continue
+            values = event["fields"]
+            if values.get("message") != "upload_drain_summary":
+                continue
+        else:
+            if "torrentng::upload_drain" not in clean:
+                continue
+            values = {k: int(v) for k, v in re.findall(r"\b(\w+)\s*[=:]\s*(\d+)\b", clean)}
+        if (any(type(values.get(k)) is not int or values[k] < 0 for k in fields)
+                or values["payload"] != size or values["frames"] * seed.BLOCK != size
+                or values["probes"] != values["pending"] + values["deferred"] + values["paired"]
+                or values["probes"] + values["control"] > values["turns"]
+                or not values["writes"] or not values["turns"]):
+            raise ValueError("Incomplete upload drain counters")
+        for k in fields:
+            totals[k] += values[k]
+        count += 1
+    if count != peers:
+        raise ValueError("Expected one upload drain summary per receiver")
+    return totals
+
+
 def measure(args, client, case, folder, fixture, torrent, ih, digest):
     label, kind, binary = client
     size = case["mib"] * MIB
     peers = case["peers"]
     rate = case["mib_per_second"] * MIB
     env = {"TNG_STORAGE_SHARE_PEER_READS": "1"} if label in args.share else {}
+    if label in args.prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "1"
+    if label in args.drain:
+        env["TNG_UPLOAD_DRAIN"] = "1"
+    if label in args.retained:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "retained"
+    if args.drain_stats and kind == "torrentngd":
+        env["RUST_LOG"] = "warn,torrentng::upload_drain=debug"
     if label in args.vector:
         env["TNG_STORAGE_ANON_LARGE_FRAMES"] = "0"
     if label in args.verify_chunks:
@@ -207,6 +280,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
             def register(address):
                 seed.add_torrent_peer(item["api_port"], ih.hex(), address)
         time.sleep(.35)
+        pages = (prepare_pages(folder / label / "download" / "payload.bin", case["cache"])
+                 if case.get("cache") else None)
         idle = memory(pid)
         sampler.start()
         if peers == 1:
@@ -216,7 +291,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         else:
             result = seed.concurrent_leechers(peers, item["peer_port"], ih, size, folder,
                 digest, args.timeout, sample, register, rate, case["window"], case["pattern"], args.seed,
-                request_timings=args.request_timings)
+                request_timings=args.request_timings, same_order=case.get("same_order", False))
         stop.set()
         sampler.join()
         samples.append(memory(pid))
@@ -231,7 +306,13 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         gauges = (storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
                   if kind == "torrentngd" else {})
+        drain_stats = None
+        if args.drain_stats and kind == "torrentngd":
+            with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
+                drain_stats = drain_totals(log, peers, size)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
+                    prefetch=label in args.prefetch, drain=label in args.drain, retained=label in args.retained,
+                    drain_stats=drain_stats, diagnostic=args.drain_stats, pages_before=pages,
                     storage_after=gauges, peer_cache_mib=args.peer_cache_mib.get(label),
                     scatter=args.scatter.get(label), two_arenas=label in args.two_arenas,
                     vector=label in args.vector, verify_chunks=label in args.verify_chunks,
@@ -309,6 +390,10 @@ def main():
                    help="Use scoped 1 MiB verification maps for LABEL")
     p.add_argument("--two-arenas", action="append", default=[],
                    help="Set MALLOC_ARENA_MAX=2 for a named TorrentNG client on glibc")
+    p.add_argument("--prefetch", action="append", default=[], help="Hint only admitted Linux scatter ranges for LABEL")
+    p.add_argument("--drain", action="append", default=[], help="Drain already-ready TCP groups for LABEL")
+    p.add_argument("--retained", action="append", default=[], help="Probe retained scattered ranges for LABEL")
+    p.add_argument("--drain-stats", action="store_true", help="Diagnostic run only, collect per-peer drain totals")
     p.add_argument("--client-cpus")
     p.add_argument("--request-timings", action="store_true",
                    help="Collect each peer's request-to-full-response p99, including receiver pacing")
@@ -345,13 +430,14 @@ def main():
     if (not all(re.fullmatch("[a-zA-Z0-9_-]+", label) for label in labels)
             or len(labels) < 2 or len(labels) != len(args.client)):
         p.error("Specify at least two distinct safe client labels")
-    if set(args.resident) & set(args.nowait) or set(args.recent) & set(args.resident + args.nowait):
-        p.error("--recent, --resident and --nowait are mutually exclusive for the same client")
+    read_modes = [set(mode) for mode in (args.resident, args.recent, args.nowait, args.retained)]
+    if sum(map(len, read_modes)) != len(set.union(*read_modes)):
+        p.error("Choose only one of --retained, --recent, --resident, --nowait per client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
     if set(args.vector) & set(args.verify_chunks):
         p.error("Choose --vector or --verify-chunks for each client")
-    controlled = (args.share + args.pace + args.wide + args.fair + args.nowait
+    controlled = (args.prefetch + args.drain + args.retained + args.share + args.pace + args.wide + args.fair + args.nowait
                   + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)
     if not set(controlled) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
         p.error("Experimental storage, pacing and allocator settings require a named TorrentNG client")
@@ -359,11 +445,13 @@ def main():
         p.error("Invalid repeat count, seed or timeout")
     path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"
     corpus = json.loads(path.read_text())
-    cases = corpus["validation"] + corpus.get("scatter_validation", [])
+    cases = corpus["validation"] + corpus.get("scatter_validation", []) + corpus.get("drain_validation", [])
     # Explicit cases can opt into extra screens without lengthening older runs.
     indices = args.case or list(range(1, len(corpus["validation"]) + 1))
     if len(set(indices)) != len(indices) or any(not 1 <= i <= len(cases) for i in indices):
         p.error("Choose distinct validation cases")
+    if any(cases[i - 1].get("cache") for i in indices) and not args.os_counters:
+        p.error("Use --os-counters to measure storage reads after cache preparation")
     if args.interleave_limits:
         try:
             check_limit_pair([cases[i - 1] for i in indices])

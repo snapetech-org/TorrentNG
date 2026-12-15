@@ -114,6 +114,17 @@ def report(rows, candidate, labels, repeats, cases):
                 or sum(identity[3:6]) > 1 or sum(identity[6:]) > 1
                 or (identity[1] != "torrentngd" and any(identity[2:]))):
             raise ValueError("Invalid experimental treatment")
+        if row.get("diagnostic", False) is not False or row.get("drain_stats") is not None:
+            raise ValueError("Upload diagnostics must stay separate from timing comparisons")
+        drain, retained = row.get("drain", False), row.get("retained", False)
+        if (type(drain) is not bool or type(retained) is not bool
+                or (retained and any(identity[6:]))
+                or ((drain or retained) and identity[1] != "torrentngd")):
+            raise ValueError("Invalid upload drain or retained-read treatment")
+        prefetch = row.get("prefetch", False)
+        if type(prefetch) is not bool or (prefetch and identity[1] != "torrentngd"):
+            raise ValueError("Invalid prefetch treatment")
+        identity += (drain, retained, prefetch)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
                                     or identity[1] != "torrentngd"):
@@ -132,6 +143,18 @@ def report(rows, candidate, labels, repeats, cases):
         counters = row.get("process")
         if counters is not None:
             validate_counters(counters)
+        pages = row.get("pages_before")
+        if spec.get("cache"):
+            if (spec["cache"] not in ("warm-file-pages", "drop-file-pages")
+                    or counters is None or "read_bytes" not in counters
+                    or not isinstance(pages, dict) or set(pages) != {"page_size", "total", "resident"}
+                    or any(type(v) is not int for v in pages.values())
+                    or pages["page_size"] <= 0 or pages["total"] * pages["page_size"] != spec["mib"] * 2**20
+                    or not 0 <= pages["resident"] <= pages["total"]
+                    or (spec["cache"] == "warm-file-pages" and pages["resident"] != pages["total"])):
+                raise ValueError("Incomplete file cache evidence")
+        elif pages is not None:
+            raise ValueError("Unexpected file cache treatment")
         threads = row.get("threads")
         if threads is not None:
             validate_threads(threads, row["cpu_ns"])

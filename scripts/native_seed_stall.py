@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Hold one Linux loopback receiver at a closed TCP window and verify both files.
+
+This probe deliberately logs drain counters and establishes socket backlog.
+Use native_seed_sweep for comparable timing results.
+"""
+import argparse
+import hashlib
+import json
+import random
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+from contextlib import closing
+from pathlib import Path
+
+import native_seed_cpu_ram_probe as seed
+import native_seed_trace as trace
+from native_seed_sweep import drain_totals, storage_delta
+
+
+def server_backlog(sock):
+    client, server = sock.getsockname()[1], sock.getpeername()[1]
+    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        fields = line.split()
+        if fields[1:3] == [f"0100007F:{server:04X}", f"0100007F:{client:04X}"]:
+            return int(fields[4].split(":")[0], 16)
+    raise RuntimeError("Missing server socket")
+
+
+def trial(root, args):
+    size = 16 * trace.MIB
+    _, torrent, ih, digest = seed.make_fixture(root / "fixture", size, args.seed)
+    env = {"RUST_LOG": "warn,torrentng::upload_drain=debug"}
+    if args.drain:
+        env["TNG_UPLOAD_DRAIN"] = "1"
+    if args.retained:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "retained"
+    daemon = seed.start_client(("stall", "torrentngd", str(args.daemon)), root, root / "fixture",
+        torrent, ih, 30, env_overrides=env, client_cpus=args.client_cpus,
+        upload_limit=args.limit * trace.MIB)
+    child = daemon["process"]
+    try:
+        deadline = time.monotonic() + 35
+        with closing(trace.connect(daemon, ih, size // seed.PIECE, 0, deadline)) as slow:
+            slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
+            order = list(range(size // seed.BLOCK))
+            random.Random(args.seed).shuffle(order)
+            slow.sendall(b"".join(trace.request(i) for i in order))
+            time.sleep(.65)
+            before = server_backlog(slow)
+            def register(address):
+                seed.add_torrent_peer(daemon["api_port"], ih.hex(), address)
+            fast = seed.leecher(daemon["peer_port"], ih, size, root / "healthy", digest, 15,
+                lambda: {"monotonic": time.monotonic()}, register_peer=register, rate=64 * trace.MIB,
+                window=32, request_pattern="random", request_seed=args.seed + 1, peer_number=1,
+                request_timings=True)
+            after = server_backlog(slow)
+            if min(before, after) < 2 * seed.BLOCK:
+                raise RuntimeError(f"Insufficient socket backlog {before} and {after}")
+            slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2 * trace.MIB)
+            missing = set(order)
+            with (root / "resumed").open("w+b") as output:
+                while missing:
+                    body = trace.read_message(slow, deadline)
+                    if not body or body[0] != 7:
+                        continue
+                    piece, offset = struct.unpack(">II", body[1:9])
+                    index, remainder = divmod(piece * seed.PIECE + offset, seed.BLOCK)
+                    if index not in missing or remainder or offset >= seed.PIECE or len(body) != seed.BLOCK + 9:
+                        raise RuntimeError("Unexpected frame during recovery")
+                    missing.remove(index)
+                    output.seek(index * seed.BLOCK)
+                    output.write(body[9:])
+                output.seek(0)
+                if hashlib.sha256(output.read()).hexdigest() != digest or not fast["verified"]:
+                    raise RuntimeError("File digest mismatch")
+            result = dict(drain=args.drain, retained=args.retained, limit=args.limit, seed=args.seed, verified=True,
+                        fixture_sha256=digest, binary_sha256=daemon["binary_sha256"], per_receiver=size,
+                        queue_before=before, queue_after=after, healthy_s=fast["payload_elapsed_seconds"],
+                        healthy_p99_ms=fast["request_p99_ms"])
+        storage_delta(daemon)
+        with Path(daemon["log"].name).open(encoding="utf8", errors="replace") as log:
+            result["drain_stats"] = drain_totals(log, 2, size)
+        return result
+    finally:
+        child.terminate()
+        try:
+            child.wait(8)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        finally:
+            daemon["log"].close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("daemon", type=Path)
+    parser.add_argument("scratch", type=Path)
+    parser.add_argument("--limit", type=int, choices=[0, 16], default=16)
+    parser.add_argument("--seed", type=int, default=734071)
+    parser.add_argument("--drain", action="store_true")
+    parser.add_argument("--retained", action="store_true")
+    parser.add_argument("--client-cpus", default="1-4")
+    options = parser.parse_args()
+    if not 0 <= options.seed < 2**64:
+        parser.error("Use an unsigned 64-bit seed")
+    options.daemon = options.daemon.resolve(strict=True)
+    with tempfile.TemporaryDirectory(dir=options.scratch) as temp:
+        print(json.dumps(trial(Path(temp), options)))

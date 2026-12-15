@@ -19,12 +19,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import native_download_window_probe as download
 import native_seed_trace as trace
 import native_seed_sweep as sweep
+import native_seed_stall as stall
 import seed_trace_report as live
 import seed_phase_pages as pages
 import seed_phase_symbols as symbols
 
 
 class TransferProbes(unittest.TestCase):
+    def test_stall_requires_the_matching_servers_transmit_queue(self):
+        client = SimpleNamespace(getsockname=lambda: ("127.0.0.1", 0xb),
+                                 getpeername=lambda: ("127.0.0.1", 0xc))
+        rows = ("sl local_address rem_address st tx_queue:rx_queue\n"
+                "0: 0100007F:000B 0100007F:000C 01 000000FF:00000010\n"
+                "1: 0100007F:000C 0100007F:000A 01 00000001:00000003\n")
+        with patch.object(Path, "read_text", return_value=rows):
+            with self.assertRaises(RuntimeError):
+                stall.server_backlog(client)
+        rows += "2: 0100007F:000C 0100007F:000B 01 00003000:00000010\n"
+        with patch.object(Path, "read_text", return_value=rows):
+            self.assertEqual(stall.server_backlog(client), 12288)
+
     def test_spread_pieces_wraps_once_without_missing_or_repeating_blocks(self):
         for pieces, peers in [(4, 4), (13, 3), (16, 4)]:
             starts = [trace.first_piece(i, peers, pieces) for i in range(peers)]
@@ -83,7 +97,7 @@ class TransferProbes(unittest.TestCase):
                       dict(limit=16), dict(client="new"), dict(fair=True),
                       dict(verified=False), dict(unpaced=True), dict(wide=True), dict(process={}),
                       dict(next_turn=True), dict(next_turn=True, wide=True),
-                      dict(seed_slots=True), dict(resident=True), dict(recent=True), dict(spread_pieces=True), dict(common_service=[]), dict(session_cpu_ns=1),
+                      dict(seed_slots=True), dict(retained=True), dict(drain=True), dict(resident=True), dict(recent=True), dict(spread_pieces=True), dict(common_service=[]), dict(session_cpu_ns=1),
                       dict(fixture_sha256="changed"), dict(client_cpus="0"), dict(mode="clock")):
             broken = copy.deepcopy(rows)
             broken[0].update(patch)
