@@ -11196,10 +11196,20 @@ fn fastresume_dir(config: &Config) -> PathBuf {
 
 fn register_configured_storage(conn: &Connection, config: &Config) -> anyhow::Result<()> {
     rt_storage::create_dir_all_no_follow(&config.storage.download_dir)?;
-    let path = normalized_path_string(&config.storage.download_dir);
+    register_storage_directory(conn, &config.storage.download_dir)
+}
+
+/// Register an operator-selected storage root and its mount without creating
+/// any payload directories. Never derive a root from an untrusted resume file.
+pub fn register_storage_directory(conn: &Connection, directory: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        directory.is_dir(),
+        "storage root must be an existing directory"
+    );
+    let path = normalized_path_string(directory);
     let now = unix_now_i64();
     let root_id = stable_id("root", &path);
-    let mount_id = stable_mount_id(&config.storage.download_dir);
+    let mount_id = stable_mount_id(directory);
     rt_db::upsert_storage_root(
         conn,
         &rt_db::StorageRootRow {
@@ -11215,7 +11225,7 @@ fn register_configured_storage(conn: &Connection, config: &Config) -> anyhow::Re
             mount_id,
             path,
             fs_type: Some("unknown".to_owned()),
-            device: storage_device_id(&config.storage.download_dir),
+            device: storage_device_id(directory),
             queue_depth: 1,
             read_concurrency: 1,
             write_concurrency: 1,

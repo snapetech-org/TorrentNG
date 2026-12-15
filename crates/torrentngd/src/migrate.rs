@@ -37,6 +37,9 @@ REQUIRED:
 
 OPTIONS:
     --stage <DIR>      with --apply, build a new paused session in a fresh absolute directory
+    --storage-root <DIR>
+                       authorize an existing download directory for --stage
+                       (repeat for each independent download tree)
     --apply            perform the import (default: dry-run report only)
     --policy <P>       fast-resume trust policy: verify | trust-hints |
                        trust-all (default: trust-hints). If the source
@@ -80,7 +83,7 @@ client pass --policy verify.";
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
-    Migrate(MigrateArgs),
+    Migrate(Box<MigrateArgs>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -89,6 +92,7 @@ pub struct MigrateArgs {
     pub from: PathBuf,
     pub apply: bool,
     pub stage: Option<PathBuf>,
+    pub storage_roots: Vec<PathBuf>,
     pub policy: ImportPolicy,
     pub remaps: Vec<PathRemap>,
     pub default_save_path: Option<PathBuf>,
@@ -143,6 +147,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut from: Option<PathBuf> = None;
     let mut apply = false;
     let mut stage = None;
+    let mut storage_roots = Vec::new();
     let mut policy = ImportPolicy::TrustHints;
     let mut remaps = Vec::new();
     let mut default_save_path = None;
@@ -171,6 +176,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
                     Some(parse_source(&raw).ok_or_else(|| format!("unknown --source `{raw}`"))?);
             }
             "--from" => from = Some(PathBuf::from(value("--from")?)),
+            "--storage-root" => storage_roots.push(PathBuf::from(value("--storage-root")?)),
             "--stage" => stage = Some(PathBuf::from(value("--stage")?)),
             "--apply" => apply = true,
             "--yes" | "-y" => assume_yes = true,
@@ -202,11 +208,15 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
     {
         return Err("--stage requires --apply and an absolute new directory without --config or --allow-running-source".into());
     }
-    Ok(Command::Migrate(MigrateArgs {
+    if stage.is_none() && !storage_roots.is_empty() {
+        return Err("--storage-root requires --stage".into());
+    }
+    Ok(Command::Migrate(Box::new(MigrateArgs {
         source,
         from,
         apply,
         stage,
+        storage_roots,
         policy,
         remaps,
         default_save_path,
@@ -219,7 +229,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         trust_unclean_source,
         allow_running_source,
         source_lock,
-    }))
+    })))
 }
 
 /// What to do about the source client's shutdown state.
@@ -501,6 +511,56 @@ fn persist_torrent_blobs(plan: &MigrationPlan, blob_dir: &Path) -> anyhow::Resul
     Ok(blobs)
 }
 
+/// A staged import must be visible to the daemon's normal storage checks.
+/// The only implicit destination is the stage's own fresh downloads folder.
+fn stage_roots(
+    stage: &Path,
+    requested: &[PathBuf],
+    plan: &MigrationPlan,
+    options: &ImportOptions,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let mut roots = Vec::new();
+    for path in requested {
+        if !path.is_absolute() || !path.is_dir() {
+            bail!(
+                "--storage-root requires an existing absolute directory: {}",
+                path.display()
+            );
+        }
+        let root = path.canonicalize()?;
+        if root.parent().is_none() || stage.starts_with(&root) || root.to_str().is_none() {
+            bail!(
+                "choose a specific download folder outside the private stage with --storage-root"
+            );
+        }
+        roots.push(root);
+    }
+    let authority = if roots.is_empty() {
+        None
+    } else {
+        Some(rt_engine::ServerStorageRoots::from_configured_paths(roots)?)
+    };
+    let downloads = stage.join("downloads");
+    let mut checked = std::collections::HashSet::new();
+    for torrent in &plan.torrents {
+        let target = PathBuf::from(torrent.to_db_rows(options).torrent.save_path);
+        if target == downloads || !checked.insert(target.clone()) {
+            continue;
+        }
+        let hint = || {
+            format!("{} requires an approved download directory. Supply --storage-root for each download tree or --remap to move the target.", target.display())
+        };
+        authority
+            .as_ref()
+            .with_context(hint)?
+            .authorize_path(&target)
+            .with_context(hint)?;
+    }
+    Ok(authority
+        .map(rt_engine::ServerStorageRoots::into_roots)
+        .unwrap_or_default())
+}
+
 /// Entry point for `torrentngd migrate <args>`.
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let command = match parse_args(args) {
@@ -524,7 +584,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     }
 
     let options = ImportOptions {
-        default_save_path: args.default_save_path.clone(),
+        default_save_path: args
+            .default_save_path
+            .clone()
+            .or_else(|| args.stage.as_ref().map(|root| root.join("downloads"))),
         path_remaps: args.remaps.clone(),
         added_at: now_unix(),
     };
@@ -586,9 +649,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let mut storage_roots = Vec::new();
     let config = if let Some(root) = &args.stage {
         if root.try_exists()? {
             bail!("stage directory already exists, choose a new path");
+        }
+        storage_roots = stage_roots(root, &args.storage_roots, &plan, &options)?;
+        for directory in &storage_roots {
+            println!("Approved storage root: {}", directory.display());
         }
         let mut cfg = Config::default();
         cfg.daemon.session_dir = root.join("session");
@@ -648,6 +716,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut conn = rusqlite::Connection::open(&db_path)
         .with_context(|| format!("opening database {}", db_path.display()))?;
     rt_db::migrate(&conn).context("migrating database schema")?;
+
+    for directory in storage_roots {
+        rt_engine::engine::register_storage_directory(&conn, &directory)?;
+    }
 
     // Blob persistence must succeed before any import row is committed. A
     // missing blob makes the row unusable on restart, so reporting a

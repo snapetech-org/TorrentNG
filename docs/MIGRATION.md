@@ -1,5 +1,11 @@
 # Migration Guide
 
+Start with a [paused trial in a separate session](LIBRARY_TOOLS.md#stage-a-reversible-native-migration).
+Keep the original client stopped during cutover. Check the download folders,
+file selections and limits before resuming any imported torrent. To roll back,
+stop the trial and return to the previous session. File changes made after
+resuming remain on disk.
+
 This guide covers moving existing client state into TorrentNG. The migration
 goal is the import side of universal compatibility: preserve the torrent
 metadata, paths, labels/categories/tags, counters, file priorities, and resume
@@ -53,6 +59,11 @@ torrentngd migrate --source <SRC> --from <DIR> [OPTIONS]
   `utorrent`, `biglybt`, `tixati`, or `generic`
 - `--from` — the source client state directory (never modified)
 - `--apply` — perform the import; **omit for a dry-run report** (the default)
+- `--stage DIR` with `--apply` creates a new, paused session in a fresh
+  absolute directory. Omit `--config` for this mode.
+- `--storage-root DIR` authorizes an existing, absolute download directory
+  for the new session. Repeat for other trees. Choose only payload folders.
+- `--report-json FILE` writes a private per-torrent field comparison.
 - `--policy` — fast-resume trust: `verify`, `trust-hints` (default), or
   `trust-all`. `trust-hints` only trusts complete state when the data files
   are present at the expected sizes; anything else falls back to verification.

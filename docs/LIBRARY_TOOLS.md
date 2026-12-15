@@ -142,7 +142,8 @@ inbox directory without a confirmation. Check that directory before
 retrying. An existing destination always blocks a retry. Keep an external
 record of completed imports if a downstream application moves the directory.
 This is a one-shot local publisher. TorrentNG's live download path is
-unchanged. Separate Sonarr and Radarr end-to-end checks are still needed.
+unchanged. To test direct imports over the qBittorrent API, see the
+[Sonarr and Radarr rehearsal](OPERATOR_JOBS.md#test-sonarr-and-radarr-imports-locally).
 
 ## Stage a reversible native migration
 
@@ -154,7 +155,8 @@ downloads concurrently.
 torrentngd migrate --source qbittorrent --from /old/BT_backup \
   --report-json /private/preview.json
 torrentngd migrate --source qbittorrent --from /old/BT_backup \
-  --apply --stage /private/try-1 --policy verify --report-json /private/result.json
+  --apply --stage /private/try-1 --storage-root /data/downloads \
+  --policy verify --report-json /private/result.json
 TORRENTNGD_CONFIG=/private/try-1/torrentng.toml torrentngd
 ```
 
@@ -164,6 +166,13 @@ paths, source pause state, dates, category, tags, counters, effective file
 selection, limits, target path and target state. Use `--remap OLD=NEW` if
 paths changed. Transmission low priority maps to normal. The importer treats
 its block progress as unverified. Recheck the files in TorrentNG.
+
+Review the preview's target paths. Pass `--storage-root` once for each
+existing download tree the daemon may access. Keep session files outside
+these trees. Staging refuses paths outside the approved roots, including
+symlink escapes. A torrent with no recorded path defaults to the new
+session's empty `downloads` folder unless you set `--default-save-path`.
+The importer never grants a directory access based solely on a resume file.
 
 A stage always starts stopped with DHT disabled, a new token in the private
 config and the API on loopback port 8080. The config appears only after
