@@ -7,13 +7,14 @@ from pathlib import Path
 from statistics import median
 
 from native_seed_trace import common_service
-from seed_sweep_report import validate_threads
+from seed_sweep_report import interval, validate_threads
 
 
 def live_metrics(row):
     peers = row["peers"]
     if (row["mode"] != "live" or row["ready_together"] is not True or row["join_ms"]
-            or row.get("request_lag_ms") or row["changes"] or row["cancel_every"] or row["verified"] is not True
+            or row.get("request_lag_ms") or row.get("torrent_limit") or row["changes"]
+            or row["cancel_every"] or row["verified"] is not True
             or len(peers) < 2 or row["mib"] <= 0):
         raise ValueError("Require simultaneous verified live sessions with fixed limits")
     for peer in peers:
@@ -37,10 +38,32 @@ def live_metrics(row):
     return dict(cpu_s_gib=row["session_cpu_s_gib"], mib_s=size / max(p["seconds"] for p in peers),
                 worst_peer_p99_ms=max(p["p99_ms"] for p in peers),
                 median_jain=median(b["jain"] or 0 for b in bins),
-                intervals=len(bins), gaps=sum(b["idle_peers"] > 0 for b in bins))
+                intervals=len(bins), gaps=sum(b["idle_peers"] > 0 for b in bins),
+                silent_intervals=sum(b["total_blocks"] == 0 for b in bins))
 
 
-def report(rows, labels, repeats):
+def paired(samples, candidate):
+    """Keep complete rounds together even when execution order rotates."""
+    metrics = ("cpu_s_gib", "mib_s", "worst_peer_p99_ms")
+    if candidate not in samples:
+        raise ValueError("Unknown candidate")
+    family = len(metrics) * (len(samples) - 1)
+    comparisons = {}
+    for label, rows in samples.items():
+        if label == candidate:
+            continue
+        table = {}
+        for metric in metrics:
+            ratios = [a[metric] / b[metric] for a, b in zip(samples[candidate], rows, strict=True)]
+            table[metric] = dict(median_ratio=median(ratios), range=[min(ratios), max(ratios)],
+                                 below_one=sum(r < 1 for r in ratios),
+                                 above_one=sum(r > 1 for r in ratios),
+                                 simultaneous_95=interval(ratios, family))
+        comparisons[label] = table
+    return dict(candidate=candidate, family=family, candidate_over=comparisons)
+
+
+def report(rows, labels, repeats, candidate=None):
     if (repeats <= 0 or len(set(labels)) != len(labels) or len(labels) < 2
             or len(rows) != repeats * len(labels)):
         raise ValueError("Declare complete rounds and distinct clients")
@@ -66,9 +89,12 @@ def report(rows, labels, repeats):
             samples[label].append(live_metrics(row))
     result = {}
     for label, series in samples.items():
-        result[label] = {k: (sum if k in ("intervals", "gaps") else median)(r[k] for r in series)
+        result[label] = {k: (sum if k in ("intervals", "gaps", "silent_intervals") else median)(r[k] for r in series)
                          for k in series[0]}
-    return dict(rounds=repeats, clients=result)
+    output = dict(rounds=repeats, clients=result)
+    if candidate is not None:
+        output.update(paired(samples, candidate))
+    return output
 
 
 if __name__ == "__main__":
@@ -76,7 +102,8 @@ if __name__ == "__main__":
     parser.add_argument("input", type=Path)
     parser.add_argument("--clients", nargs="+", required=True)
     parser.add_argument("--repeats", type=int, required=True)
+    parser.add_argument("--candidate", help="Report paired CPU, throughput and latency ratios for this client")
     args = parser.parse_args()
     with args.input.open() as source:
-        print(json.dumps(report(list(map(json.loads, source)), args.clients, args.repeats),
+        print(json.dumps(report(list(map(json.loads, source)), args.clients, args.repeats, args.candidate),
                          indent=2, allow_nan=False))

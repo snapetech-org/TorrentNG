@@ -59,7 +59,8 @@ class TransferProbes(unittest.TestCase):
         labels = ["old", "new"]
         found = live.report(rows, labels, 2)["clients"]["new"]
         self.assertEqual((found["gaps"], found["intervals"], found["worst_peer_p99_ms"]), (2, 4, 15))
-        for patch in (dict(join_ms=1), dict(request_lag_ms=100), dict(limit=16), dict(client="new"), dict(fair=True),
+        for patch in (dict(join_ms=1), dict(request_lag_ms=100), dict(torrent_limit=True),
+                      dict(limit=16), dict(client="new"), dict(fair=True),
                       dict(verified=False), dict(unpaced=True), dict(resident=True), dict(common_service=[]), dict(session_cpu_ns=1),
                       dict(fixture_sha256="changed"), dict(client_cpus="0"), dict(mode="clock")):
             broken = copy.deepcopy(rows)
@@ -69,6 +70,26 @@ class TransferProbes(unittest.TestCase):
         rows[0]["peers"][0]["quarter_blocks"][1] = 30
         with self.assertRaises(ValueError):
             live.report(rows, labels, 2)
+
+    def test_live_ratios_pair_rotated_clients_and_separate_collective_pauses(self):
+        peers = [dict(verified=True, blocks=64, seconds=.76, quarter_blocks=[0, 25, 32, 7], p99_ms=7),
+                 dict(verified=True, blocks=64, seconds=.78, quarter_blocks=[0, 0, 35, 29], p99_ms=18)]
+        rows = [dict(client=label, kind="torrentngd", binary_sha256=label, fixture_sha256="test",
+                     ready_together=True, mode="live", limit=4, mib=1, join_ms=0, cancel_every=0,
+                     changes=[], anon=False, share=False, paced=False, fair=False, client_cpus="1-4",
+                     verified=True, peers=peers, common_service=trace.common_service(peers),
+                     session_cpu_ns=ns, session_cpu_s_gib=ns * 1e-9 * 512)
+                for label, ns in [("old", 10000), ("new", 20000), ("new", 10000), ("old", 40000)]]
+        result = live.report(rows, ["old", "new"], 2, candidate="new")
+        cpu = result["candidate_over"]["old"]["cpu_s_gib"]
+        self.assertEqual(cpu["median_ratio"], 1.125)
+        self.assertEqual((cpu["below_one"], cpu["above_one"]), (1, 1))
+        self.assertIsNone(cpu["simultaneous_95"])
+        self.assertEqual(result["family"], 3)
+        self.assertEqual(result["clients"]["new"]["gaps"], 4)
+        self.assertEqual(result["clients"]["new"]["silent_intervals"], 2)
+        with self.assertRaisesRegex(ValueError, "Unknown candidate"):
+            live.report(rows, ["old", "new"], 2, candidate="missing")
 
     def test_thread_delta_excludes_reused_ids_and_keeps_signed_residual(self):
         def task(cpu):

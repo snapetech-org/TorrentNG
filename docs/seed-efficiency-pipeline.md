@@ -527,7 +527,20 @@ the order and including every client exactly once per round. Run
 `scripts/seed_trace_report.py FILE --clients base fair rt --repeats 8` with
 the labels and count used. It rejects mixed fixtures and incomplete rounds,
 reports the worst peer's p99 per session and counts complete 250 ms intervals
-with at least one idle peer while all peers still need data.
+with at least one idle peer while all peers still need data. The
+`silent_intervals` subset counts intervals where every peer got zero bytes.
+This distinguishes whole-swarm pauses from uneven distribution. Supply
+`--candidate LABEL` for per-round CPU, speed and worst p99 ratios against
+each control. `below_one` and `above_one` count ratios strictly below and
+above one. Lower CPU and latency are better. Higher throughput is better.
+The simultaneous bounds are null with too few independent rounds.
+
+When the peer count exceeds the number of active upload slots, omit
+`--ready-together`. The first receiver can start while others wait to be
+unchoked. Each peer's `join_delay_ms` includes the connection and slot
+wait for that mode. Waiting for all unchokes before allowing any requests
+can stall a swarm. Keep slot turnover tests separate from the synchronized
+CPU and latency comparisons.
 
 For delayed demand use `--ready-together --mode live --request-lag-ms 750`
 to hold back the final peer's requests after it connects. Keep those runs

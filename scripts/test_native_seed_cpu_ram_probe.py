@@ -396,17 +396,22 @@ other_metric 999
     def test_host_proc_mapping_resolves_child_pid(self):
         # Use the running Python interpreter rather than a coreutils path that
         # may resolve to a different executable on hosted runners.
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
-        try:
-            host_pid = probe.host_proc_pid(child.pid, sys.executable)
-            self.assertGreater(host_pid, 0)
-            sample = probe.process_sample(host_pid)
-            self.assertIn(host_pid, sample["pids"])
-            self.assertGreater(sample["rss_bytes"], 0)
-            self.assertGreater(sample["pss_bytes"], 0)
-        finally:
-            child.terminate()
-            child.wait(timeout=5)
+        # As in the real probe, synchronize with the child before inspecting
+        # its executable, command line and memory. Popen alone can return
+        # before these are all observable on a shared CPU.
+        script = "import time; print('ready', flush=True); time.sleep(5)"
+        with subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE) as child:
+            try:
+                self.assertEqual(child.stdout.readline(), b"ready\n")
+                host_pid = probe.host_proc_pid(child.pid, sys.executable)
+                self.assertGreater(host_pid, 0)
+                sample = probe.process_sample(host_pid)
+                self.assertIn(host_pid, sample["pids"])
+                self.assertGreater(sample["rss_bytes"], 0)
+                self.assertGreater(sample["pss_bytes"], 0)
+            finally:
+                child.terminate()
+                child.wait(timeout=5)
 
 
 if __name__ == "__main__":
