@@ -643,6 +643,32 @@ Hints stay within admitted nonurgent ranges, and successful NOWAIT
 probes never use them. Reopening a file starts with no history.
 This is a separate opt-in from unconditional prefetch (`1`).
 
+### Measuring memory with several active torrents
+
+For a Linux comparison of executable layout and allocator settings, run
+the same-object pair against stock rTorrent with four **different** private
+32 MiB torrents. Use an output path on the volume being measured. The
+script generates and verifies each file separately. Each torrent has one
+receiver offering 8 MiB/s with randomized requests and a window of 32.
+This is a paced memory comparison. It cannot establish maximum throughput.
+
+```sh
+taskset -c 5-8 python3 scripts/native_seed_multitorrent.py \
+  --ordinary "$experiment/results/ordinary" \
+  --ordered "$experiment/results/ordered-relr" \
+  --rtorrent /absolute/path/to/rtorrent --client-cpus 1-4 \
+  --repeats 4 /absolute/path/to/new-multi.jsonl
+```
+
+Use a compatible glibc loader for RELR. The `pure` and `layout` arms
+use identical runtime controls. The `packed` arm uses the same ordered
+binary with two glibc arenas and scoped verification buffers. The `rt`
+arm measures rTorrent. The script balances positions every four rounds.
+`active_pss_kib` is median PSS during the overlap of all four payload
+intervals. `peak_kib` includes the ramp and completion samples. The
+process CPU clock spans the first payload through the last completion.
+Every run needs a sample with all four transfers active.
+
 ### Comparing held-out workloads
 
 Run the five validation cases against directly launched executables. The
