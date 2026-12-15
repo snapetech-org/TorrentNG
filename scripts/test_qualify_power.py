@@ -1,6 +1,8 @@
 """The server-only test needs an independent restoration signal."""
 
 import errno
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +22,38 @@ class Power(unittest.TestCase):
 
     def run_scratch(self, live=True):
         testbed.scratch(self.local, self.volume, self.data, live)
+
+    def test_invalid_checkpoint_rejected_before_opening_volume(self):
+        record = {
+            "name": "tng-power-" + "a" * 24,
+            "hash": "0" * 40,
+            "payload": "1" * 64,
+        }
+        (self.local / "ready").touch()
+        for field, value in [
+            ("name", ".."),
+            ("name", "/"),
+            ("name", "elsewhere"),
+            ("hash", "a/b"),
+            ("payload", None),
+        ]:
+            (self.local / "checkpoint.json").write_text(
+                json.dumps({**record, field: value})
+            )
+            with (
+                self.subTest(field=field, value=value),
+                self.assertRaisesRegex(RuntimeError, "Invalid checkpoint"),
+            ):
+                testbed.recover(None, self.local, self.volume)
+
+    @unittest.skipUnless(os.name == "posix", "Linux lab symlink checks")
+    def test_valid_checkpoint_cannot_redirect_through_symlink(self):
+        name = "tng-power-" + "e" * 24
+        (self.local / "ready").touch()
+        testbed.checkpoint(self.local, name, "f" * 40, b"example")
+        (self.volume / name).symlink_to(self.local, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, "Unexpected share"):
+            testbed.recover(None, self.local, self.volume)
 
     def test_refuses_stale_acknowledgement(self):
         (self.local / "restored").touch()

@@ -43,8 +43,8 @@ the same disk. The NFS test passed twice on fresh volumes. A separate
 Linux guest using the kernel SMB server and an SMB 3.1.1 client with
 `cache=none` passed the same interruption and recovery sequence. Host
 disk caches remained powered. This exercises client and
-server restart together. It leaves physical controller cache loss, a
-separate NAS outage during a peer download and SMB hardware unqualified.
+server restart together. The server-only tests below keep the client
+running. Physical controller cache loss and SMB hardware remain unqualified.
 
 ### Keep the client running during the outage
 
@@ -74,8 +74,44 @@ ext4 disk. Both clients observed loss and restoration of server reachability
 on an isolated network. NFSv4.2 used a hard mount with `actimeo=0`.
 SMB 3.1.1 used `cache=none` and returned EAGAIN on the disposable scratch
 handle. Both clients verified a new 4 KiB write, the original 4 MiB payload
-and live and restarted sessions. These trials did not interrupt power to a
-physical disk controller or an active peer download.
+and live and restarted sessions. These scratch-write tests kept the physical
+disk controller powered.
+
+### Interrupt a peer download
+
+To test an active download, start a fresh session on the client with a
+separate share. This mode creates a private loopback tracker and two daemon
+processes on the client. The seed uses the local disk. Only the receiving
+daemon puts data on the test share.
+
+```sh
+python3 scripts/qualify_power.py transfer /opt/torrentng/torrentngd /var/tmp/tng-download-1 /mnt/lab
+```
+
+The signal `TNG_POWER_READY` reports the verified bytes in a 4 MiB file.
+Interrupt only the disposable file server while the file is incomplete.
+Record the actual interruption time and confirm reachability is lost.
+After restoring the same export, use a second client terminal to run
+`touch /var/tmp/tng-download-1/restored`. This acknowledges the operator's
+observation. The test has no power controls.
+
+The receiver must finish without manual intervention. The test checks the
+destination, compares every byte, requires one completed announce with zero
+bytes left and restarts the client to check the database, SHA-256 digest
+and verified pieces. If the initial download finished before power was
+removed, discard the result and repeat with a fresh session. Keep a separate
+record of controller power loss, write-cache policy and mount settings.
+
+On 15 December 2026 two more isolated QEMU runs interrupted the file
+server while the receiver downloaded from the local peer. At the ready
+signal, the NFSv4.2 client had verified 224 KiB and the SMB 3.1.1 client
+had verified 528 KiB. Each client observed its server disappear and
+return with the same ext4 disk. With no manual recheck or restart, both
+downloads finished at their original destinations with identical bytes
+and one completion event each. Both then passed the daemon restart,
+database, digest and piece checks. The NFS hard mount used `actimeo=0`
+and SMB used `cache=none`. Each case ran once. The host and its physical
+storage retained power.
 
 ## Commercial provider disconnect
 

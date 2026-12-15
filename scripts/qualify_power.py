@@ -4,14 +4,17 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
+import threading
 import time
 import tomllib
+from http.server import HTTPServer
 from pathlib import Path
 from urllib import request
 
-from practice_download import Session, encode, wait_for
+from practice_download import Session, Tracker, encode, wait_for
 
 
 def synced(path, data):
@@ -74,7 +77,7 @@ def scratch(root, target, data, live):
         raise RuntimeError("No confirmed restoration before deadline")
 
 
-def arm(binary, root, share, live=False):
+def fresh_session(root, share):
     root.mkdir(mode=0o700)
     session = Session(root)
     name = "tng-power-" + secrets.token_hex(12)
@@ -86,12 +89,13 @@ def arm(binary, root, share, live=False):
         )
     )
     session.data = target
-    data = secrets.token_bytes(4 * 1024 * 1024)
-    file = target / "verified.bin"
-    synced(file, data)
+    return session, name, target
+
+
+def torrent_for(data, announce):
     piece = 16384
     info = {
-        "name": file.name,
+        "name": "verified.bin",
         "private": 1,
         "piece length": piece,
         "length": len(data),
@@ -100,17 +104,102 @@ def arm(binary, root, share, live=False):
             for i in range(0, len(data), piece)
         ),
     }
-    torrent = encode({"announce": "http://127.0.0.1:1/announce", "info": info})
+    return encode({"announce": announce, "info": info})
+
+
+def checkpoint(root, name, key, data):
+    synced(
+        root / "checkpoint.json",
+        json.dumps(
+            {"name": name, "hash": key, "payload": hashlib.sha256(data).hexdigest()}
+        ).encode(),
+    )
+
+
+def transfer(binary, root, share):
+    session, name, target = fresh_session(root, share)
+    seed = Session(root / "seed")
+    if len({seed.peer, seed.api_port, session.peer, session.api_port}) != 4:
+        raise RuntimeError("Local test port collision")
+    data = secrets.token_bytes(4 * 1024 * 1024)
+    synced(seed.data / "verified.bin", data)
+    restored = root / "restored"
+    with HTTPServer(("127.0.0.1", 0), Tracker) as tracker:
+        tracker.peers = {seed.peer: [], session.peer: []}
+        torrent = torrent_for(data, f"http://127.0.0.1:{tracker.server_port}/announce")
+        thread = threading.Thread(target=tracker.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with seed.run(binary), session.run(binary):
+                key = seed.add(torrent)
+                uri = "/api/v1/torrents/" + key
+                verify(seed, uri)
+                seed.call(
+                    "/api/v1/transfer/limits", "PUT", {"upload_limit": 128 * 1024}
+                )
+                seed.call(uri + "/start", "POST")
+                wait_for(lambda: seed.call(uri)["state"] == "seeding", "seed", 60)
+                if session.add(torrent) != key:
+                    raise RuntimeError("Mismatched transfer")
+                checkpoint(root, name, key, data)
+                session.call(uri + "/start", "POST")
+
+                def partial():
+                    verified = session.call(uri + "/files")[0]["verified_bytes"]
+                    if verified >= len(data):
+                        raise RuntimeError(
+                            "Download already complete, no interruption tested"
+                        )
+                    return verified if verified >= 65536 else False
+
+                verified = wait_for(partial, "in-progress download", 90)
+                if restored.exists() or not (target / "verified.bin").is_file():
+                    raise RuntimeError("Expected a live partial file on the share")
+                synced(root / "ready", b"transferring")
+                print(
+                    f"TNG_POWER_READY verified={verified} total={len(data)}", flush=True
+                )
+                wait_for(restored.is_file, "external restoration confirmation", 300)
+                wait_for(
+                    lambda: session.call(uri)["state"] == "seeding", "live resume", 210
+                )
+                if (target / "verified.bin").read_bytes() != data:
+                    raise RuntimeError("Payload differs after outage")
+                if Path(session.call(uri)["save_path"]) != target:
+                    raise RuntimeError("Live session changed destination")
+                wait_for(
+                    lambda: any(
+                        e[0] == "completed" for e in tracker.peers[session.peer]
+                    ),
+                    "confirmed completion",
+                    60,
+                )
+                completed = [
+                    e[1] for e in tracker.peers[session.peer] if e[0] == "completed"
+                ]
+                if completed != [0]:
+                    raise RuntimeError("Duplicate or premature completion")
+                print(
+                    "PASS live peer download resumed with one complete announce",
+                    flush=True,
+                )
+            recover(binary, root, share)
+        finally:
+            tracker.shutdown()
+            thread.join()
+
+
+def arm(binary, root, share, live=False):
+    session, name, target = fresh_session(root, share)
+    data = secrets.token_bytes(4 * 1024 * 1024)
+    file = target / "verified.bin"
+    synced(file, data)
+    torrent = torrent_for(data, "http://127.0.0.1:1/announce")
     with session.run(binary):
         key = session.add(torrent)
         uri = "/api/v1/torrents/" + key
         verify(session, uri)
-        synced(
-            root / "checkpoint.json",
-            json.dumps(
-                {"name": name, "hash": key, "payload": hashlib.sha256(data).hexdigest()}
-            ).encode(),
-        )
+        checkpoint(root, name, key, data)
         os.sync()
         scratch(root, target, data, live)
         # Prove the share accepts a fresh write, not just a cached read.
@@ -133,6 +222,15 @@ def recover(binary, root, share):
     if not (root / "ready").is_file():
         raise RuntimeError("Incomplete setup")
     record = json.loads((root / "checkpoint.json").read_text())
+    if not isinstance(record, dict) or not all(
+        isinstance(record.get(field), str) and re.fullmatch(pattern, record[field])
+        for field, pattern in (
+            ("name", r"tng-power-[a-f0-9]{24}"),
+            ("hash", r"[a-f0-9]{40}"),
+            ("payload", r"[a-f0-9]{64}"),
+        )
+    ):
+        raise RuntimeError("Invalid checkpoint")
     target = share / record["name"]
     if (
         target.parent != share
@@ -178,7 +276,7 @@ def recover(binary, root, share):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("arm", "recover"))
+    parser.add_argument("phase", choices=("arm", "recover", "transfer"))
     parser.add_argument("daemon", type=Path)
     parser.add_argument(
         "local", type=Path, help="New private non-network session directory"
@@ -204,5 +302,7 @@ if __name__ == "__main__":
     )
     if args.phase == "arm":
         arm(*arguments, live=args.live)
+    elif args.phase == "transfer":
+        transfer(*arguments)
     else:
         recover(*arguments)
