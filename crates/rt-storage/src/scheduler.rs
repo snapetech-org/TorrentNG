@@ -100,16 +100,6 @@ const QUEUED_DISK_JOB_OVERHEAD_BYTES: u64 = 1024;
 const MAX_HASH_QUEUE_RETRIES: usize = 10_000;
 
 #[cfg(target_os = "linux")]
-static PEER_READ_NOWAIT_ENABLED: Lazy<bool> = Lazy::new(|| {
-    std::env::var("TNG_STORAGE_PEER_READ_NOWAIT").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-});
-
-#[cfg(target_os = "linux")]
 fn preadv2_nowait(file: &File, frame: &mut Frame, offset: u64) -> io::Result<usize> {
     let offset = libc::off_t::try_from(offset)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "file offset exceeds off_t"))?;
@@ -599,15 +589,6 @@ impl FilePool {
     ) -> Result<LeasedFileHandle, StorageError> {
         self.catalog
             .get_or_open_normalized_lease(key, mode == OpenMode::Write, create)
-            .map_err(|error| StorageError::io(key.display().to_string(), error))
-    }
-
-    fn try_get_cached_normalized(
-        &self,
-        key: &Path,
-    ) -> Result<Option<LeasedFileHandle>, StorageError> {
-        self.catalog
-            .try_get_cached_normalized_lease(key, false)
             .map_err(|error| StorageError::io(key.display().to_string(), error))
     }
 
@@ -1233,6 +1214,8 @@ impl FileSyncFenceRegistry {
 /// Per-mount I/O scheduler.
 #[derive(Debug, Clone)]
 pub struct MountScheduler {
+    #[cfg(target_os = "linux")]
+    warm_read: Arc<crate::warm_read::Policy>,
     #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
     mapped_upload_cache: Arc<Mutex<crate::mapped_upload::MappedUploadCache>>,
     prepared_completions: Arc<crate::completion::CompletionPool<PreparedReadJob>>,
@@ -3933,6 +3916,15 @@ impl MountScheduler {
         config: &SchedulerConfig,
     ) -> Self {
         let topology = detect_storage_topology(path);
+        #[cfg(target_os = "linux")]
+        let topology = {
+            let mut value = topology;
+            if value.fs_type.is_none() {
+                // A virtual device can have mountinfo but no /sys/block.
+                value.fs_type = crate::device::detect_mount_details(path).map(|m| m.fs_type);
+            }
+            value
+        };
         let profile = match &config.profile {
             StorageProfile::Unknown => topology.profile.clone(),
             profile => profile.clone(),
@@ -4089,6 +4081,17 @@ impl MountScheduler {
         }
 
         MountScheduler {
+            #[cfg(target_os = "linux")]
+            warm_read: Arc::new(crate::warm_read::Policy::new(
+                std::env::var("TNG_STORAGE_PEER_READ_NOWAIT")
+                    .ok()
+                    .as_deref(),
+                topology.as_ref().and_then(|t| t.fs_type.as_deref()),
+                matches!(profile, StorageProfile::Network)
+                    || topology
+                        .as_ref()
+                        .is_some_and(|t| t.profile == StorageProfile::Network),
+            )),
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload_cache,
             prepared_completions: Arc::new(crate::completion::CompletionPool::new(4)),
@@ -4641,9 +4644,15 @@ impl MountScheduler {
                 .fetch_add(1, Ordering::Relaxed);
             None
         };
-        let file = match self.file_pool.try_get_cached_normalized(&key) {
-            Ok(Some(file)) => file,
-            Ok(None) | Err(_) => return Ok(fallback()),
+        let Some(end) = offset.checked_add(len as u64) else {
+            return Ok(fallback());
+        };
+        let Some(file) = self
+            .file_pool
+            .catalog
+            .try_get_cached_normalized_lease(&key, end)
+        else {
+            return Ok(fallback());
         };
         let identity = file.identity();
         let readahead_enabled = self.io_config.peer_read_cache_entries > 0
@@ -4663,7 +4672,9 @@ impl MountScheduler {
             if let Some(bytes) =
                 peer_read_cache_hit(&self.peer_read_cache, &key, identity, offset, len)
             {
-                current_file_identity(&key, &file, "payload_read")?;
+                if !crate::warm_read::cached_extent(&key, identity, end).unwrap_or(false) {
+                    return Ok(fallback());
+                }
                 lock_recover(&self.peer_read_streams).observe(
                     &key,
                     offset,
@@ -4698,7 +4709,9 @@ impl MountScheduler {
         };
         debug_assert_eq!(read, len);
         frame.mark_initialized();
-        current_file_identity(&key, &file, "payload_read")?;
+        if !crate::warm_read::cached_extent(&key, identity, end).unwrap_or(false) {
+            return Ok(fallback());
+        }
         if readahead_enabled {
             lock_recover(&self.peer_read_streams).observe(
                 &key,
@@ -4818,11 +4831,22 @@ impl MountScheduler {
         checked_file_range_end(path, offset, len as u64)?;
         #[cfg(target_os = "linux")]
         if class == IoClass::PeerRead
-            && *PEER_READ_NOWAIT_ENABLED
             && self.disk_backend.uses_pread_workers()
+            && !self.peer_read_elevator_enabled
+            && self.warm_read.probe()
         {
-            if let Some(read) = self.try_read_peer_nowait(path, offset, len)? {
-                return Ok(read);
+            // Never queue a speculative probe ahead of admitted work.
+            if let (Some(_peer), Ok(_queue), Some(_device)) = (
+                self.try_acquire(class),
+                self.queue_sem.try_acquire(),
+                self.device_queue.try_acquire_uncontended(),
+            ) {
+                let start = Instant::now();
+                let read = self.try_read_peer_nowait(path, offset, len)?;
+                self.warm_read.record(read.is_some(), start.elapsed());
+                if let Some(read) = read {
+                    return Ok(read);
+                }
             }
         }
         let _permit = self.acquire(class).await?;

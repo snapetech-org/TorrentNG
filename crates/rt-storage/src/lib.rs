@@ -18,6 +18,8 @@ pub mod plan;
 pub mod runtime;
 pub mod scheduler;
 pub mod verify;
+#[cfg(target_os = "linux")]
+mod warm_read;
 
 #[cfg(test)]
 pub(crate) mod test_support;

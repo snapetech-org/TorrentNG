@@ -277,17 +277,32 @@ impl HandleCache {
             .map(LeasedFileHandle::new)
     }
 
-    /// Borrow an existing cached descriptor without opening on a miss. The
-    /// normal identity revalidation still runs before the lease is returned.
+    /// Pin the descriptor and validate through the cache-only Linux lookup.
+    /// A cold lookup falls back to a worker without evicting a good handle.
+    #[cfg(target_os = "linux")]
     pub(crate) fn try_get_cached_normalized_lease(
         &self,
         path: &Path,
-        write: bool,
-    ) -> io::Result<Option<LeasedFileHandle>> {
-        let access = if write { Access::Write } else { Access::Read };
-        Ok(self
-            .touch_for_access(path, access)
-            .map(LeasedFileHandle::new))
+        end: u64,
+    ) -> Option<LeasedFileHandle> {
+        let (handle, identity) = {
+            let inner = self.inner.try_lock().ok()?;
+            let entry = inner.map.get(path)?;
+            if !access_satisfies(entry.access, Access::Read) {
+                return None;
+            }
+            (Arc::clone(&entry.handle), entry.identity)
+        };
+        if !crate::warm_read::cached_extent(path, identity, end).ok()? {
+            return None;
+        }
+        let mut inner = self.inner.try_lock().ok()?;
+        if !Arc::ptr_eq(&inner.map.get(path)?.handle, &handle) {
+            return None;
+        }
+        self.refresh_locked(&mut inner, path);
+        self.counters.hits.fetch_add(1, Ordering::Relaxed);
+        Some(LeasedFileHandle::new(handle))
     }
 
     /// Open a leased operation descriptor through the shared catalog without

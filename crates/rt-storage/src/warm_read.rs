@@ -1,0 +1,153 @@
+//! Admission for cache-only Linux peer reads. A miss is never an IO failure:
+//! the normal worker path owns cold data, unsupported mounts and validation.
+use std::fs::File;
+use std::io;
+use std::os::fd::FromRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use crate::open::FileIdentity;
+
+#[derive(Debug)]
+pub(crate) struct Policy {
+    enabled: bool,
+    skip: AtomicU32,
+    misses: AtomicU32,
+}
+
+impl Policy {
+    pub(crate) fn new(setting: Option<&str>, fs: Option<&str>, network: bool) -> Self {
+        let eligible = matches!(fs, Some("ext4" | "xfs" | "btrfs" | "tmpfs"));
+        let enabled = !network
+            && match setting
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                None | Some("auto") => eligible,
+                Some("1" | "true" | "yes" | "on") => true,
+                _ => false,
+            };
+        Self {
+            enabled,
+            skip: AtomicU32::new(0),
+            misses: AtomicU32::new(0),
+        }
+    }
+
+    pub(crate) fn probe(&self) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let mut left = self.skip.load(Ordering::Relaxed);
+        while left > 0 {
+            match self.skip.compare_exchange_weak(
+                left,
+                left - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return false,
+                Err(n) => left = n,
+            }
+        }
+        true
+    }
+
+    pub(crate) fn record(&self, hit: bool, elapsed: Duration) {
+        if elapsed >= Duration::from_millis(1) {
+            self.skip.store(1024, Ordering::Relaxed);
+        }
+        if hit {
+            self.misses.store(0, Ordering::Relaxed);
+        } else {
+            let misses = self.misses.fetch_add(1, Ordering::Relaxed);
+            if misses >= 2 {
+                self.skip
+                    .fetch_max(16u32 << (misses - 2).min(7), Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Validate both pathname and extent without initiating a cold pathname
+/// lookup. Never substitute an ordinary stat on RESOLVE_CACHED failure.
+pub(crate) fn cached_extent(path: &Path, expected: FileIdentity, end: u64) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: zeroed open_how specifies no options. All fields are integers.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_CACHED | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    // SAFETY: name and how are valid until this synchronous syscall returns.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            &how,
+            std::mem::size_of_val(&how),
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful openat2 transferred ownership of a new descriptor.
+    let file = unsafe { File::from_raw_fd(fd as libc::c_int) };
+    let md = file.metadata()?;
+    Ok(md.is_file() && md.len() >= end && expected.matches_unix(md.dev(), md.ino()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn automatic_selection_stays_local_and_backs_off() {
+        for fs in [
+            None,
+            Some("cifs"),
+            Some("nfs4"),
+            Some("fuse"),
+            Some("overlay"),
+        ] {
+            assert!(!Policy::new(None, fs, false).probe());
+        }
+        assert!(!Policy::new(Some("1"), Some("ext4"), true).probe());
+        assert!(!Policy::new(Some("0"), Some("ext4"), false).probe());
+        let p = Policy::new(None, Some("ext4"), false);
+        for _ in 0..3 {
+            assert!(p.probe());
+            p.record(false, Duration::ZERO);
+        }
+        for _ in 0..16 {
+            assert!(!p.probe());
+        }
+        assert!(p.probe());
+        p.record(true, Duration::ZERO);
+        assert!(p.probe());
+        p.record(true, Duration::from_millis(2));
+        assert!(!p.probe());
+    }
+    #[test]
+    fn cached_extent_rejects_truncation_replacement_and_links() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("data");
+        std::fs::write(&path, [1; 42]).unwrap();
+        let f = File::open(&path).unwrap();
+        let id = crate::open::file_identity(&f).unwrap();
+        if !cached_extent(&path, id, 42).unwrap_or(false) {
+            return;
+        }
+        std::fs::write(&path, [1; 20]).unwrap();
+        assert!(!cached_extent(&path, id, 42).unwrap_or(false));
+        let saved = d.path().join("old");
+        std::fs::rename(&path, &saved).unwrap();
+        std::fs::write(&path, [2; 42]).unwrap();
+        assert!(!cached_extent(&path, id, 42).unwrap_or(false));
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(saved, &path).unwrap();
+        assert!(!cached_extent(&path, id, 1).unwrap_or(false));
+    }
+}

@@ -50,6 +50,13 @@ pub(crate) struct FileIdentity {
     file_index: u64,
 }
 
+#[cfg(target_os = "linux")]
+impl FileIdentity {
+    pub(crate) fn matches_unix(self, device: u64, inode: u64) -> bool {
+        self.device == device && self.inode == inode
+    }
+}
+
 /// Give every path-backed storage cache the same absolute key spelling.
 /// This deliberately does not canonicalize through the filesystem: doing so
 /// would follow links before the secure no-follow open has checked them.
