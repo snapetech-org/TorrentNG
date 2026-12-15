@@ -6,7 +6,8 @@ torrent, installed configuration or third-party Python library is needed.
 
 ```sh
 python3 scripts/practice_download.py ./target/release/torrentngd
-python3 scripts/practice_download.py ./target/release/torrentngd --magnet
+python3 scripts/practice_download.py ./target/release/torrentngd --magnet --delay 0
+python3 scripts/practice_download.py ./target/release/torrentngd --restart-partial
 ```
 
 The exercise runs two temporary libraries, their own credentials, and a
@@ -26,6 +27,9 @@ DHT is disabled. The exercise never contacts a public tracker.
 
 A successful run prints five steps and exits with status zero. A failure names
 the step and exits nonzero. For immediate selection changes add `--delay 0`.
+The extra `--restart-partial` run restarts after step 2, checks that the
+selection survived, and exercises an idle seed that must return to downloading
+when the selection grows. It can also be combined with `--magnet`.
 The test cleans up its own sessions on exit. The host's disk performance,
 public connectivity and tracker acceptance require separate checks.
 

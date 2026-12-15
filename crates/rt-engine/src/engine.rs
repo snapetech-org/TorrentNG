@@ -4242,10 +4242,32 @@ impl Engine {
                 priority,
                 reply,
             } => {
-                let result = self
+                match self
                     .update_file_priorities_inner(&info_hash, file_ids, priority)
-                    .await;
-                let _ = reply.send(result);
+                    .await
+                {
+                    // A restored seed usually has no task to receive ReloadFilePolicy.
+                    // Promote it through the normal bounded resume path, which
+                    // rechecks the persisted selection before talking to peers.
+                    // A concurrent pause cancels this pending promotion.
+                    Ok(true) => {
+                        if let TorrentPromotionBegin::Ready(action) = self
+                            .begin_torrent_task_promotion(
+                                &info_hash,
+                                TorrentPromotionAction::Resume { reply },
+                            )
+                            .await
+                        {
+                            self.execute_torrent_promotion_action(
+                                &info_hash, *action, false, false,
+                            )
+                            .await;
+                        }
+                    }
+                    result => {
+                        let _ = reply.send(result.map(|_| ()));
+                    }
+                }
             }
             EngineCmd::RenameFilePath {
                 info_hash,
@@ -5089,14 +5111,15 @@ impl Engine {
         info_hash: &str,
         file_ids: Vec<u32>,
         priority: i64,
-    ) -> CmdResult<()> {
+    ) -> CmdResult<bool> {
         self.ensure_torrent_jobs_idle(info_hash).await?;
-        {
-            let reg = self.registry.read().await;
-            if reg.get(info_hash).is_none() {
-                return Err(format!("torrent {info_hash} not found"));
-            }
-        }
+        let state = self
+            .registry
+            .read()
+            .await
+            .get(info_hash)
+            .ok_or_else(|| format!("torrent {info_hash} not found"))?
+            .state;
         let priority = priority.clamp(0, 2);
         let wanted = priority > 0;
         let ids = file_ids
@@ -5116,38 +5139,45 @@ impl Engine {
         );
         let info_hash_owned = info_hash.to_owned();
         let retention = self.config.logging.event_retention;
-        self.run_db("update_file_priorities", move |db| {
-            let mut files =
-                rt_db::list_torrent_files(db, &info_hash_owned).map_err(|e| e.to_string())?;
-            if files.is_empty() {
-                return Err(format!("torrent {info_hash_owned} has no persisted files"));
-            }
-            let apply_all = ids.is_empty();
-            let mut touched = 0usize;
-            for file in &mut files {
-                if apply_all
-                    || u32::try_from(file.file_index)
-                        .ok()
-                        .is_some_and(|file_id| ids.contains(&file_id))
-                {
-                    file.priority = priority;
-                    file.wanted = wanted;
-                    touched += 1;
+        let expanded = self
+            .run_db("update_file_priorities", move |db| {
+                let mut files =
+                    rt_db::list_torrent_files(db, &info_hash_owned).map_err(|e| e.to_string())?;
+                if files.is_empty() {
+                    return Err(format!("torrent {info_hash_owned} has no persisted files"));
                 }
-            }
-            if touched == 0 {
-                return Err(format!("no matching files for torrent {info_hash_owned}"));
-            }
-            let tx = db.transaction().map_err(|e| e.to_string())?;
-            rt_db::replace_torrent_files_in_tx(&tx, &info_hash_owned, &files)
-                .map_err(|e| e.to_string())?;
-            rt_db::append_session_event_in_tx(&tx, &priorities_event).map_err(|e| e.to_string())?;
-            rt_db::prune_session_events_in_tx(&tx, retention).map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())
-        })
-        .await?;
+                let apply_all = ids.is_empty();
+                let mut touched = 0usize;
+                let mut expanded = false;
+                for file in &mut files {
+                    if apply_all
+                        || u32::try_from(file.file_index)
+                            .ok()
+                            .is_some_and(|file_id| ids.contains(&file_id))
+                    {
+                        expanded |= wanted && !file.wanted;
+                        file.priority = priority;
+                        file.wanted = wanted;
+                        touched += 1;
+                    }
+                }
+                if touched == 0 || (!apply_all && touched != ids.len()) {
+                    return Err(format!("no matching files for torrent {info_hash_owned}"));
+                }
+                let tx = db.transaction().map_err(|e| e.to_string())?;
+                rt_db::replace_torrent_files_in_tx(&tx, &info_hash_owned, &files)
+                    .map_err(|e| e.to_string())?;
+                rt_db::append_session_event_in_tx(&tx, &priorities_event)
+                    .map_err(|e| e.to_string())?;
+                rt_db::prune_session_events_in_tx(&tx, retention).map_err(|e| e.to_string())?;
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok(expanded)
+            })
+            .await?;
         self.reload_torrent_file_policy(info_hash).await?;
-        Ok(())
+        Ok(expanded
+            && matches!(state, TorrentState::Seeding | TorrentState::Downloading)
+            && !self.runtime.torrent_chans.contains_key(info_hash))
     }
 
     async fn begin_add_peers(
@@ -21197,6 +21227,15 @@ mod tests {
             .unwrap();
 
         assert_eq!(hash, expected_hash);
+        // Editing the selection on a user-paused torrent must not promote it.
+        engine
+            .update_file_priorities(hash.clone(), vec![0], 0)
+            .await
+            .unwrap();
+        engine
+            .update_file_priorities(hash.clone(), vec![0], 1)
+            .await
+            .unwrap();
         assert!(registry.read().await.is_dormant(&hash));
         let stats = engine.stats().await.unwrap();
         assert_eq!(stats.torrents_paused, 1);

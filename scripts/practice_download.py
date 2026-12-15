@@ -153,7 +153,7 @@ api_tokens=["{self.token}"]
                     proc.wait()
 
 
-def practice(daemon, root, tracker, magnet, delay):
+def practice(daemon, root, tracker, magnet, delay, restart_partial=False):
     seed, client = Session(root / 'seed'), Session(root / 'client')
     require(len({seed.peer, seed.api_port, client.peer, client.api_port}) == 4,
             'Port collision. Run again.')
@@ -181,7 +181,8 @@ def practice(daemon, root, tracker, magnet, delay):
         seed.call(uri + '/start', 'POST')
         wait_for(lambda: seed.call(uri)['state'] == 'seeding', 'seed availability')
         print('1/5  Seed verified. Starting a separate empty library.', flush=True)
-        with client.run(daemon):
+        with contextlib.ExitStack() as running:
+            running.enter_context(client.run(daemon))
             if magnet:
                 link = 'magnet:?xt=urn:btih:' + key + '&tr=' + parse.quote(url, safe='')
                 client.call('/api/v1/torrents', 'POST', {
@@ -199,6 +200,14 @@ def practice(daemon, root, tracker, magnet, delay):
             events = tracker.peers[client.peer]
             require(not last.exists() and not any(x[0] == 'completed' for x in events),
                     'Skipped file transferred or completion announced too early')
+            if restart_partial:
+                running.close()
+                running.enter_context(client.run(daemon))
+                wait_for(lambda: client.call(uri)['amount_left'] == 0, 'selected files after restart')
+                require([file['priority'] for file in client.call(uri + '/files')] == [1, 0],
+                        'Restart changed file priorities')
+                require(not last.exists() and not any(x[0] == 'completed' for x in events),
+                        'Restart ignored the selection or announced completion')
             print('2/5  First file verified. Skipped file is absent.', flush=True)
             client.call(uri + '/files', 'PATCH', {'files': [{'index': 1, 'priority': 1}]})
             wait_for(lambda: last.exists() and last.read_bytes() == b, 'newly wanted file')
@@ -212,6 +221,8 @@ def practice(daemon, root, tracker, magnet, delay):
         with client.run(daemon):
             wait_for(lambda: client.call(uri)['amount_left'] == 0, 'resume state')
             require(first.read_bytes() == a and last.read_bytes() == b, 'Restart changed data')
+            require(len([x for x in events if x[0] == 'completed']) == 1,
+                    'Restart duplicated completion')
             print('4/5  Restart preserved the selected data.', flush=True)
             other = client.add(encode({'announce': url, 'info': dict(info, source='Second')}))
             impact = client.call(uri + '/removal-impact')
@@ -232,11 +243,12 @@ def main():
     parser.add_argument('daemon', type=Path)
     parser.add_argument('--magnet', action='store_true', help='Request metadata before choosing files')
     parser.add_argument('--delay', type=float, default=4, help='Seconds to leave a file skipped')
+    parser.add_argument('--restart-partial', action='store_true', help='Restart with the second file skipped')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='tng-practice-') as tmp, HTTPServer(('127.0.0.1', 0), Tracker) as tracker:
         threading.Thread(target=tracker.serve_forever, daemon=True).start()
         try:
-            practice(args.daemon.resolve(strict=True), Path(tmp).resolve(), tracker, args.magnet, args.delay)
+            practice(args.daemon.resolve(strict=True), Path(tmp).resolve(), tracker, args.magnet, args.delay, args.restart_partial)
         finally:
             tracker.shutdown()
 
