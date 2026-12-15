@@ -36,6 +36,7 @@ def process_counters(pid):
     io = dict(line.split(": ", 1) for line in (path / "io").read_text().splitlines())
     return dict(user_ticks=int(fields[11]), system_ticks=int(fields[12]),
                 syscr=int(io["syscr"]), syscw=int(io["syscw"]),
+                read_bytes=int(io["read_bytes"]), write_bytes=int(io["write_bytes"]),
                 minor_faults=int(fields[7]), major_faults=int(fields[9]))
 
 
@@ -275,7 +276,7 @@ def main():
     p.add_argument("--request-timings", action="store_true",
                    help="Collect each peer's request-to-full-response p99, including receiver pacing")
     p.add_argument("--os-counters", action="store_true",
-                   help="Sample Linux process syscall, fault and user/system tick deltas at payload boundaries")
+                   help="Sample Linux process syscall, storage byte, fault and user/system tick deltas at payload boundaries")
     p.add_argument("--thread-costs", action="store_true",
                    help="Attribute Linux task CPU and context switches between payload boundaries")
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",

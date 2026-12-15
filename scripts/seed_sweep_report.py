@@ -29,7 +29,10 @@ def interval(values, family):
 def validate_counters(counters):
     fields = {"ticks_per_second", "user_ticks", "system_ticks", "syscr", "syscw",
               "minor_faults", "major_faults"}
-    if (not isinstance(counters, dict) or set(counters) != fields
+    # Older traces captured syscall counts only. A comparison cannot mix
+    # instruments, or report a missing storage byte count as a measured zero.
+    if (not isinstance(counters, dict)
+            or set(counters) not in (fields, fields | {"read_bytes", "write_bytes"})
             or any(type(v) is not int or v < 0 for v in counters.values())
             or not counters["ticks_per_second"]):
         raise ValueError("Invalid process counters")
@@ -127,7 +130,7 @@ def report(rows, candidate, labels, repeats, cases):
             validate_threads(threads, row["cpu_ns"])
         timings = row.get("request_timings")
         context = (threads is not None, spec, row["fixture_sha256"], row["seed"], row["client_cpus"],
-                   counters["ticks_per_second"] if counters is not None else None, timings is not None)
+                   (counters["ticks_per_second"], "read_bytes" in counters) if counters is not None else None, timings is not None)
         if not row["fixture_sha256"] or context != config.setdefault(case, context):
             raise ValueError("Different fixture or workload in the same case")
         if row["bytes"] != spec["mib"] * 2**20 * spec["peers"]:

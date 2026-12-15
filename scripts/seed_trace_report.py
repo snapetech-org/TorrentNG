@@ -97,7 +97,7 @@ def report(rows, labels, repeats, candidate=None):
                 validate_counters(counters)
             case = (row["fixture_sha256"], row["mib"], len(row["peers"]), row["limit"],
                     row["client_cpus"], row.get("threads") is not None, row.get("pages") is not None,
-                    row.get("spread_pieces", False), counters["ticks_per_second"] if counters is not None else None)
+                    row.get("spread_pieces", False), (counters["ticks_per_second"], "read_bytes" in counters) if counters is not None else None)
             if not case[0] or (context is not None and case != context):
                 raise ValueError("Transfer workload, CPU placement or instrumentation changed")
             context = case

@@ -523,6 +523,13 @@ full response at the receiver. This includes any pacing delay while the
 response waits in the socket. The report takes the largest per-peer
 nearest-rank p99 for each run. It rejects partial timing coverage.
 
+With `--os-counters`, `process.read_bytes` and `process.write_bytes` give
+the change in the corresponding Linux `/proc/<pid>/io` fields during
+measurement. Keep these separate from the application's positioned reads
+and worker dispatches. Cached transfers can issue thousands of reads
+without charging any storage bytes to the process during that interval.
+Legacy files without both fields remain comparable to each other.
+
 To isolate the high cap from the uncapped case, add
 `--case 1 --case 5 --interleave-limits` and set `--repeats 6` with
 three clients. Use a fresh output path. Both cases use the same fixture

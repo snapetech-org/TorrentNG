@@ -15,6 +15,27 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_storage_bytes_require_consistent_process_counters(self):
+        rows = sample()
+        def report():
+            return sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for row in rows:
+            row["process"] = dict(ticks_per_second=100, user_ticks=12, system_ticks=10,
+                                  syscr=10, syscw=4, minor_faults=1, major_faults=0)
+        report()  # Legacy observations are still comparable to one another.
+        rows[0]["process"].update(read_bytes=0, write_bytes=34)
+        with self.assertRaises(ValueError):
+            report()
+        for row in rows:
+            row["process"].update(read_bytes=0, write_bytes=34)
+        report()
+        rows[0]["process"]["read_bytes"] = -1
+        with self.assertRaises(ValueError):
+            report()
+        del rows[0]["process"]["read_bytes"]
+        with self.assertRaises(ValueError):
+            report()
+
     def test_request_latency_includes_every_block_and_reports_the_slowest_peer(self):
         self.assertEqual(probe.seed.request_latency(list(range(100, 0, -1)), 100)["request_p99_ms"], 99)
         self.assertEqual(probe.seed.request_latency([4, 3], 2)["request_p99_ms"], 4)

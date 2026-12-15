@@ -398,7 +398,7 @@ def main():
     p.add_argument("--torrent-limit", action="store_true")
     p.add_argument("--client-cpus")
     p.add_argument("--os-counters", action="store_true",
-                   help="Record Linux I/O calls, CPU ticks, page faults and TorrentNG storage counters")
+                   help="Record Linux I/O calls and storage bytes, CPU ticks, page faults and TorrentNG storage counters")
     p.add_argument("--thread-costs", action="store_true",
                    help="Sample Linux task CPU and context switches around the session clock")
     p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
