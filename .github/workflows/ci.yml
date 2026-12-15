@@ -657,8 +657,10 @@ jobs:
         timeout-minutes: 8
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool at-spi2-core python3-pyatspi dbus-x11 libgl1-mesa-dri libxkbcommon-x11-0 gnome-keyring libsecret-tools fakeroot nsis desktop-file-utils libglib2.0-bin
+          # These packages are all from Ubuntu's archive.
+          ubuntu_apt=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${ubuntu_apt[@]}" update -qq
+          sudo apt-get "${ubuntu_apt[@]}" install -y --no-install-recommends xvfb xauth xdotool at-spi2-core python3-pyatspi dbus-x11 libgl1-mesa-dri libxkbcommon-x11-0 gnome-keyring libsecret-tools fakeroot nsis desktop-file-utils libglib2.0-bin
           cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
           xvfb-run -a -s '-screen 0 1280x960x24' dbus-run-session -- \
             /usr/bin/python3 scripts/desktop_atspi.py crates/torrentng-desktop/target/debug/torrentng-desktop
