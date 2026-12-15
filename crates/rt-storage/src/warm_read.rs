@@ -13,6 +13,7 @@ use crate::open::FileIdentity;
 #[derive(Debug)]
 pub(crate) struct Policy {
     enabled: bool,
+    resident_only: bool,
     skip: AtomicU32,
     misses: AtomicU32,
 }
@@ -20,21 +21,23 @@ pub(crate) struct Policy {
 impl Policy {
     pub(crate) fn new(setting: Option<&str>, fs: Option<&str>, network: bool) -> Self {
         let eligible = matches!(fs, Some("ext4" | "xfs" | "btrfs" | "tmpfs"));
+        let setting = setting.map(str::trim).map(str::to_ascii_lowercase);
         let enabled = !network
-            && match setting
-                .map(str::trim)
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("auto") => eligible,
+            && match setting.as_deref() {
+                Some("auto" | "resident") => eligible,
                 Some("1" | "true" | "yes" | "on") => true,
                 _ => false,
             };
         Self {
             enabled,
+            resident_only: setting.as_deref() == Some("resident"),
             skip: AtomicU32::new(0),
             misses: AtomicU32::new(0),
         }
+    }
+
+    pub(crate) fn resident_only(&self) -> bool {
+        self.resident_only
     }
 
     pub(crate) fn probe(&self) -> bool {
@@ -113,7 +116,12 @@ mod tests {
             Some("overlay"),
         ] {
             assert!(!Policy::new(Some("auto"), fs, false).probe());
+            assert!(!Policy::new(Some("resident"), fs, false).probe());
         }
+        let resident = Policy::new(Some("resident"), Some("ext4"), false);
+        assert!(resident.probe() && resident.resident_only());
+        assert!(!Policy::new(Some("resident"), Some("ext4"), true).probe());
+        assert!(!Policy::new(Some("auto"), Some("ext4"), false).resident_only());
         assert!(!Policy::new(Some("1"), Some("ext4"), true).probe());
         assert!(!Policy::new(Some("0"), Some("ext4"), false).probe());
         assert!(!Policy::new(None, Some("ext4"), false).probe());

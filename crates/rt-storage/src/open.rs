@@ -107,6 +107,26 @@ pub(crate) fn path_identity(path: &Path) -> io::Result<FileIdentity> {
     })
 }
 
+/// A cached upload must also survive a same-inode truncation check.
+/// On Unix the existing path lookup supplies both identity and length.
+pub(crate) fn identity_covers_range(
+    path: &Path,
+    identity: FileIdentity,
+    end: u64,
+) -> io::Result<bool> {
+    let md = std::fs::symlink_metadata(path)?;
+    if !md.is_file() || md.len() < end {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(identity.device == md.dev() && identity.inode == md.ino())
+    }
+    #[cfg(not(unix))]
+    identity_matches_path(path, identity)
+}
+
 /// Compare a cached identity with the current path without consulting the
 /// cached descriptor while the catalog lock is held.
 pub(crate) fn identity_matches_path(path: &Path, identity: FileIdentity) -> io::Result<bool> {

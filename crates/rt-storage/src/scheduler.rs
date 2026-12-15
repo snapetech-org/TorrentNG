@@ -2358,7 +2358,10 @@ impl PreparedPread {
                 (source.identity() == identity).then_some((source, bytes))
             });
             if let Some((source, bytes)) = candidate.filter(|(source, _)| {
-                identity_matches_path(&key, source.identity()).unwrap_or(false)
+                offset.checked_add(len as u64).is_some_and(|end| {
+                    crate::open::identity_covers_range(&key, source.identity(), end)
+                        .unwrap_or(false)
+                })
             }) {
                 lock_recover(&self.peer_read_streams).observe(
                     &key,
@@ -4728,6 +4731,60 @@ impl MountScheduler {
         elevator.clone()
     }
 
+    /// Serve a slice of a retained upload window on the peer task. This
+    /// borrows the existing byte budget. Never read file data, create a
+    /// mapping, wait for a lock, or acquire a new catalog lease on a miss.
+    /// Nothing in this path can bypass the normal read and device permits.
+    #[cfg(target_os = "linux")]
+    fn try_resident_peer_read(&self, path: &Path, offset: u64, len: usize) -> Option<StorageRead> {
+        let started = Instant::now();
+        let window = self
+            .io_config
+            .peer_read_readahead_bytes
+            .min(self.io_config.peer_read_cache_bytes);
+        if !path.is_absolute()
+            || len == 0
+            || window <= len
+            || self.io_config.peer_read_cache_entries == 0
+        {
+            return None;
+        }
+        #[cfg(feature = "seed-mmap")]
+        if crate::mapped_upload::enabled() {
+            return None;
+        }
+        let end = offset.checked_add(len as u64)?;
+        let epoch = self.peer_read_cache_epoch.load(Ordering::Acquire);
+        let (identity, bytes, weak) = self
+            .peer_read_cache
+            .try_lock()
+            .ok()?
+            .candidate(path, offset, len)?;
+        // A new file can reuse an inode number. Keep the original source
+        // alive until we have validated the current path and file extent.
+        let source = LeasedFileHandle::new(weak.upgrade()?);
+        if source.identity() != identity
+            || !crate::warm_read::cached_extent(path, identity, end).ok()?
+            || self.peer_read_cache_epoch.load(Ordering::Acquire) != epoch
+        {
+            return None;
+        }
+        self.peer_read_streams
+            .try_lock()
+            .ok()?
+            .observe(path, offset, len, window, true);
+        let index = class_index(IoClass::PeerRead);
+        self.counters
+            .peer_read_cache_hits
+            .fetch_add(1, Ordering::Relaxed);
+        self.counters.read_ops_by_class[index].fetch_add(1, Ordering::Relaxed);
+        self.counters.bytes_read_by_class[index].fetch_add(len as u64, Ordering::Relaxed);
+        let latency = latency_ns_since(started);
+        self.counters.read_latency_ns_by_class[index].fetch_add(latency, Ordering::Relaxed);
+        record_latency_bucket(&self.counters.read_latency_buckets, latency);
+        Some(StorageRead::Bytes(bytes))
+    }
+
     #[cfg(target_os = "linux")]
     fn try_read_peer_nowait(
         &self,
@@ -4932,7 +4989,10 @@ impl MountScheduler {
         #[cfg(target_os = "linux")]
         if class == IoClass::PeerRead
             && self.disk_backend.uses_pread_workers()
-            && !self.peer_read_elevator_enabled
+            // A retained window is only eligible when read-ahead exceeds
+            // len, exactly the reads that skip the HDD elevator below.
+            // Keep speculative data reads off elevator-managed mounts.
+            && (!self.peer_read_elevator_enabled || self.warm_read.resident_only())
             && self.warm_read.probe()
         {
             // Never queue a speculative probe ahead of admitted work.
@@ -4942,7 +5002,11 @@ impl MountScheduler {
                 self.device_queue.try_acquire_uncontended(),
             ) {
                 let start = Instant::now();
-                let read = self.try_read_peer_nowait(path, offset, len)?;
+                let read = if self.warm_read.resident_only() {
+                    self.try_resident_peer_read(path, offset, len)
+                } else {
+                    self.try_read_peer_nowait(path, offset, len)?
+                };
                 self.warm_read.record(read.is_some(), start.elapsed());
                 if let Some(read) = read {
                     return Ok(read);
@@ -5120,7 +5184,13 @@ impl MountScheduler {
                             file.identity(),
                             offset,
                             len,
-                        ) {
+                        )
+                        .filter(|_| {
+                            offset.checked_add(len as u64).is_some_and(|end| {
+                                crate::open::identity_covers_range(&key, file.identity(), end)
+                                    .unwrap_or(false)
+                            })
+                        }) {
                             lock_recover(&peer_read_streams).observe(
                                 &key,
                                 offset,
@@ -10481,6 +10551,109 @@ mod tests {
             stats.backend_read_ops_by_class[class_index(IoClass::PeerRead)],
             2
         );
+    }
+
+    #[tokio::test]
+    async fn cached_upload_rechecks_length_on_a_same_inode_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("truncated.bin");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        let scheduler = MountScheduler::new(
+            StorageRootId::new(),
+            &SchedulerConfig {
+                profile: StorageProfile::Hdd,
+                storage_io: StorageIoConfig {
+                    peer_read_readahead_bytes: 16,
+                    peer_read_readahead_sequential_only: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        scheduler
+            .read_owned_at(IoClass::PeerRead, &path, 0, 4)
+            .await
+            .unwrap();
+        assert_eq!(scheduler.stats().peer_read_cache_entries, 1);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(5)
+            .unwrap();
+        assert!(scheduler
+            .read_owned_at(IoClass::PeerRead, &path, 4, 4)
+            .await
+            .is_err());
+        assert_eq!(scheduler.stats().peer_read_cache_hits, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn resident_window_avoids_a_second_worker_and_falls_back_on_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resident.bin");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        let mut scheduler = MountScheduler::new(
+            StorageRootId::new(),
+            &SchedulerConfig {
+                profile: StorageProfile::Hdd,
+                storage_io: StorageIoConfig {
+                    peer_read_readahead_bytes: 16,
+                    peer_read_readahead_sequential_only: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(
+            Some("resident"),
+            Some("ext4"),
+            false,
+        ));
+        let first = scheduler
+            .read_owned_at(IoClass::PeerRead, &path, 0, 4)
+            .await
+            .unwrap();
+        assert_eq!(first.as_slice(), b"abcd");
+        let jobs = || {
+            scheduler
+                .counters
+                .prepared_pread_operations
+                .load(Ordering::Relaxed)
+        };
+        let before = jobs();
+        assert_eq!(before, 1);
+        assert_eq!(scheduler.stats().peer_read_cache_entries, 1);
+        {
+            let _lock = scheduler.peer_read_cache.lock().unwrap();
+            assert!(scheduler.try_resident_peer_read(&path, 4, 4).is_none());
+        }
+        let source = scheduler
+            .file_pool
+            .get_or_open_normalized(&path, OpenMode::Read, false)
+            .unwrap();
+        let supported =
+            crate::warm_read::cached_extent(&path, source.identity(), 8).unwrap_or(false);
+        let second = scheduler
+            .read_owned_at(IoClass::PeerRead, &path, 4, 4)
+            .await
+            .unwrap();
+        assert_eq!(second.as_slice(), b"efgh");
+        if supported {
+            assert_eq!(jobs(), before);
+        }
+        assert_eq!(scheduler.stats().peer_read_nowait_hits, 0);
+        std::fs::rename(&path, dir.path().join("old")).unwrap();
+        std::fs::write(&path, b"1234567890uvwxyz").unwrap();
+        assert!(scheduler.try_resident_peer_read(&path, 8, 4).is_none());
+        let third = scheduler
+            .read_owned_at(IoClass::PeerRead, &path, 8, 4)
+            .await
+            .unwrap();
+        assert_eq!(third.as_slice(), b"90uv");
+        assert!(jobs() > before);
+        assert_eq!(second.as_slice(), b"efgh");
     }
 
     #[tokio::test]
