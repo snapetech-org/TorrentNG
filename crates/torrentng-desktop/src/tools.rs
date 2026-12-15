@@ -39,6 +39,7 @@ const fn tool(
 static TOOLS: &[Tool] = &[
     tool("Try a download","Two temporary libraries exchange 48 KiB on this computer. No public tracker or existing downloads. Both temporary folders are removed when the test ends. The two peer listeners use the engine's normal binding policy.","practice_download","$daemon --magnet --restart-partial",None),
     tool("Create a torrent","Choose a file or folder to share. Use a fresh .torrent filename outside that folder. Private torrents require a tracker list. Only share files you intend to make available.","tng_library","create $source $output --format $format ?private ?trackers",Some(("Create torrent",""))),
+    tool("Seed existing files","Use the local desktop engine. Choose a .torrent and its exact save folder. Preview verifies the original files. Starting shares them with peers and contacts the configured trackers after a second local check. Keep other writers stopped.","tng_library","seed $torrent $root --desktop-config @desktop",Some(("Verify and start sharing","--confirm @review"))),
     tool("Check a migration","Choose a .torrent file or a directory of them. Find existing data by name and size, then verify pieces. The source remains untouched.","tng_library","rehearse $source $root --scan --verify",None),
     tool("Find existing files","Verify candidates including renamed files. Optionally copy verified files into a fresh directory inside the staging folder. The originals stay in place.","tng_library","recover $torrent $root",Some(("Copy verified files","--copy-to $staging"))),
     tool("Create a backup key","Save the private identity outside the download and session folders. Keep a separate secure copy. The public recipient will fill in automatically.","tng_state","keygen $newkey",Some(("Create private key",""))),
@@ -136,6 +137,22 @@ fn arguments(tool: &Tool, values: &Values, write: bool) -> Result<Vec<String>, S
     let mut args = Vec::new();
     let local = values.get("local").is_some_and(|s| !s.is_empty());
     for token in words.into_iter().flat_map(tokens) {
+        if token == "@desktop" {
+            let config = values
+                .get("desktop_config")
+                .filter(|s| !s.trim().is_empty() && !s.starts_with('-') && !s.contains('\0'))
+                .ok_or("Start the local desktop engine first.")?;
+            args.push(config.clone());
+            continue;
+        }
+        if token == "@review" {
+            let digest = values
+                .get("seed_review")
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or("Verify the files and review the preview first.")?;
+            args.push(digest.clone());
+            continue;
+        }
         if local {
             match token {
                 "--url" => {
@@ -383,6 +400,7 @@ impl Toolbox {
         self.confirm = false;
     }
     fn reset(&mut self) {
+        self.values.remove("seed_review");
         self.ready = false;
         self.confirm = false;
         self.output.clear();
@@ -465,6 +483,31 @@ impl Toolbox {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&self.output) {
                             if let Some(s) = v["recipient"].as_str() {
                                 self.values.insert("recipient", s.to_owned());
+                            }
+                        }
+                    }
+                    if tool.args.starts_with("seed ") && ready {
+                        let preview = serde_json::from_str::<serde_json::Value>(&self.output).ok();
+                        match preview
+                            .as_ref()
+                            .and_then(|v| v["review"].as_str())
+                            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        {
+                            Some(digest) => {
+                                self.values.insert("seed_review", digest.to_owned());
+                                if let Some(mut review) = preview {
+                                    if let Some(values) = review.as_object_mut() {
+                                        values.remove("review");
+                                    }
+                                    self.output =
+                                        serde_json::to_string_pretty(&review).unwrap_or_default();
+                                }
+                            }
+                            None => {
+                                self.ready = false;
+                                self.status =
+                                    "Could not verify the preview. Check the files and try again."
+                                        .into();
                             }
                         }
                     }
@@ -631,7 +674,7 @@ impl Toolbox {
             ui.monospace(&self.output);
         }
         ui.separator();
-        ui.weak("Requires Python 3.11+. Creation and recovery use libtorrent. Encrypted backups use pyrage. Feeds use defusedxml. Closing this window leaves the job running.");
+        ui.weak("Requires Python 3.11+. Creation, recovery and seeding existing files use libtorrent. Encrypted backups use pyrage. Feeds use defusedxml. Closing this window leaves the job running.");
     }
 }
 
@@ -646,6 +689,12 @@ mod tests {
             for field in fields(tool) {
                 assert_ne!(label(field), field);
                 values.insert(field, "example with spaces".into());
+            }
+            if tool.args.contains("@desktop") {
+                assert!(arguments(tool, &values, false).is_err());
+                values.insert("desktop_config", "/private/my settings".into());
+                assert!(arguments(tool, &values, true).is_err());
+                values.insert("seed_review", "a".repeat(64));
             }
             let write_only = tool.write.is_some_and(|(_, arg)| arg.is_empty());
             if write_only {
@@ -676,6 +725,35 @@ mod tests {
                     .any(|v| matches!(v.as_str(), "--url" | "--token-file")));
             }
         }
+    }
+
+    #[test]
+    fn seed_confirmation_pins_the_preview_and_always_uses_local_auth() {
+        let tool = TOOLS.iter().find(|t| t.args.starts_with("seed ")).unwrap();
+        let mut tools = Toolbox::default();
+        tools.values.insert("torrent", "file.torrent".into());
+        tools.values.insert("root", "folder".into());
+        tools.values.insert("desktop_config", "private.toml".into());
+        tools.values.insert("url", "https://remote.example".into());
+        tools.values.insert("seed_review", "a".repeat(64));
+        let commit = arguments(tool, &tools.values, true).unwrap();
+        assert_eq!(
+            commit,
+            vec![
+                "seed",
+                "file.torrent",
+                "folder",
+                "--desktop-config",
+                "private.toml",
+                "--confirm",
+                &"a".repeat(64)
+            ]
+        );
+        tools.reset();
+        assert!(arguments(tool, &tools.values, true).is_err());
+        assert!(!arguments(tool, &tools.values, false)
+            .unwrap()
+            .contains(&"--confirm".to_owned()));
     }
 
     #[test]

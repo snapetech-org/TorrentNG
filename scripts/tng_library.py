@@ -2,6 +2,7 @@
 """Create torrent files and rehearse a library migration without assuming ownership of the data."""
 from collections import defaultdict
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import time
 import sys
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 import libtorrent as lt
@@ -345,6 +347,113 @@ def recover(metafile, roots, destination=None):
     return report
 
 
+def seed_existing(api, metafile, root, confirm=None, timeout=24 * 3600):
+    """Verify an exact layout and explicitly adopt it into a local engine."""
+    if urlsplit(api.url).hostname != '127.0.0.1':
+        raise ValueError('Choose the local engine on 127.0.0.1')
+    if file_stamp(metafile)[2] > 16 * 1024**2:
+        raise ValueError('Metadata exceeds upload limit')
+    with metafile.open('rb') as source:
+        raw = source.read(16 * 1024**2 + 1)
+    if not raw or len(raw) > 16 * 1024**2:
+        raise ValueError('Invalid metadata size')
+    metadata = lt.load_torrent_buffer(raw)
+    torrent = metadata.ti
+    if not torrent:
+        raise ValueError('Missing metadata')
+    root = root.resolve(strict=True)
+    if not root.is_dir() or str(root) != str(root).strip():
+        raise ValueError('Choose the exact save folder')
+    hashes = torrent.info_hashes()
+    key = str(hashes.v1 if hashes.has_v1() else hashes.v2)
+    uri = '/api/v1/torrents/' + key
+    try:
+        api(uri)
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+    else:
+        raise ValueError('Already in this library. Review the existing transfer instead.')
+    names = native_paths(torrent, raw)
+    paths = {i: root / name for i, name in names.items()}
+    fs = torrent.files()
+    expected = {name.as_posix(): fs.file_size(i) for i, name in names.items()}
+    size = sum(expected.values())
+    if not size:
+        raise ValueError('No payload to share')
+
+    def inspect():
+        stamps = {}
+        for i, path in paths.items():
+            if path.resolve(strict=True) != path:
+                raise ValueError('A file or folder is a link')
+            stamp = file_stamp(path)
+            if stamp[2] != fs.file_size(i):
+                raise ValueError('File size mismatch')
+            stamps[i] = stamp
+        return stamps
+
+    stamps = inspect()
+    # Pin the entire metainfo (including trackers), destination, local server
+    # and source identities to what was reviewed, including on repeated runs.
+    digest = hashlib.sha256(raw)
+    digest.update(json.dumps([api.scope, api.url, str(root), stamps], sort_keys=True).encode())
+    review = digest.hexdigest()
+    if confirm is not None and confirm != review:
+        raise ValueError('The preview changed. Check the new files and preview again.')
+    if verified_subset(torrent, paths) != set(names) or inspect() != stamps:
+        raise ValueError('One or more files changed or failed verification')
+    plan = {'files': len(names), 'verified_bytes': size, 'private': bool(torrent.priv()),
+            'trackers': len(metadata.trackers), 'save_path': str(root), 'info_hash': key}
+    if confirm is None:
+        return dict(plan, status='verified_preview', review=review)
+
+    def readback():
+        row = api(uri)
+        files = [item for item in row['files'] if not item.get('padding')]
+        if (row['info_hash'] != key or Path(row['save_path']).resolve(strict=True) != root
+                or len(files) != len(expected)
+                or {Path(f['path']).as_posix(): f['length'] for f in files} != expected):
+            raise ValueError('Check the saved transfer and its data folder')
+        complete = row['amount_left'] == 0 and not row.get('finalizing') and all(
+            f.get('verified_bytes') == f['length'] for f in files)
+        return row['state'], complete
+
+    # Never retry an ambiguous submission, remove data, or start an existing
+    # torrent. Only a new, paused addition is eligible for the second check.
+    created = api('/api/v1/torrents', 'POST',
+                  {'save_path': str(root), 'start': False, 'torrent_b64': base64.b64encode(raw).decode()})
+    if created['info_hash'] != key or readback()[0] != 'paused':
+        raise ValueError('Unexpected new transfer. Check the library.')
+    api(uri + '/recheck', 'POST')
+    deadline = time.monotonic() + timeout
+    idle_deadline = time.monotonic() + 10
+    while True:
+        state, complete = readback()
+        if state == 'paused' and complete:
+            break
+        if state not in ('checking', 'checking_resume_data', 'queued_checking', 'paused'):
+            raise ValueError('Recheck interrupted. Inspect the transfer.')
+        # A successful request can return before the cached paused row
+        # changes. Give it a bounded grace period both before and after work.
+        if state != 'paused':
+            idle_deadline = time.monotonic() + 10
+        if time.monotonic() >= min(deadline, idle_deadline):
+            raise ValueError('Incomplete verification. Inspect the paused transfer.')
+        time.sleep(0.25 if state == 'paused' else 2)
+    if inspect() != stamps or readback() != ('paused', True):
+        raise ValueError('The transfer or files changed before starting.')
+    api(uri + '/start', 'POST')
+    for _ in range(30):
+        state, complete = readback()
+        if complete and state == 'seeding':
+            return dict(plan, status='seeding')
+        if state == 'error':
+            break
+        time.sleep(0.25)
+    return dict(plan, status='start_requested_check_library')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(dest='cmd', required=True)
@@ -355,6 +464,11 @@ def main():
     c.add_argument('--private', action='store_true')
     c.add_argument('--trackers', type=Path, help='One tier per line with space-separated URLs')
     c.add_argument('--piece-kib', type=int, default=0)
+    seed = cmds.add_parser('seed', help='Verify existing files and optionally start seeding on this computer')
+    seed.add_argument('source', type=Path, help='The .torrent file')
+    seed.add_argument('root', type=Path, help='Exact save folder for the native engine')
+    seed.add_argument('--desktop-config', type=Path, required=True, help='Local engine-config.toml')
+    seed.add_argument('--confirm', help='Start sharing only if this preview digest still matches')
     r = cmds.add_parser('recover')
     r.add_argument('source', type=Path, help='A single torrent file')
     r.add_argument('roots', type=Path, nargs='+')
@@ -367,6 +481,19 @@ def main():
     e.add_argument('--sample', type=int, help='Limit the number of torrent files examined')
     e.add_argument('--paths', action='store_true', help='Include potentially sensitive file paths')
     args = parser.parse_args()
+    if args.cmd == 'seed':
+        from tng_ops import connect
+        try:
+            result = seed_existing(connect(args), args.source, args.root, args.confirm)
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+            message = str(exc) if type(exc) is ValueError else 'Check the metadata, local files and running engine.'
+            print(json.dumps({'status': 'needs_review', 'reason': message,
+                              'next': 'Check the library before retrying.' if args.confirm else 'No changes submitted.'}))
+            raise SystemExit(2) from None
+        print(json.dumps(result))
+        if result['status'] == 'start_requested_check_library':
+            raise SystemExit(2)
+        return
     if args.cmd == 'create':
         tiers = [line.strip() for line in args.trackers.read_text().splitlines() if line.strip()] if args.trackers else []
         print(json.dumps(create(args.source, args.output, args.format, args.piece_kib, tiers, args.private)))

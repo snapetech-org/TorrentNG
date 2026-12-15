@@ -1,0 +1,142 @@
+"""Check in-place seeding without any public swarm or an existing library."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import HTTPServer
+
+from practice_download import Session, Tracker, wait_for
+
+
+@unittest.skipUnless(importlib.util.find_spec('libtorrent') and os.environ.get('TORRENTNGD_BIN'),
+                     'set TORRENTNGD_BIN and install the libtorrent Python bindings')
+class SeedExisting(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.session = Session(self.root / 'local')
+        self.binary = Path(os.environ['TORRENTNGD_BIN']).resolve(strict=True)
+
+    def example(self, kind, port=1):
+        import tng_library as library
+        folder = self.session.data / kind
+        folder.mkdir()
+        files = {folder / 'one': os.urandom(42000), folder / 'two': os.urandom(3300)}
+        for path, data in files.items():
+            path.write_bytes(data)
+        meta = self.root / (kind + '.torrent')
+        report = library.create(folder, meta, kind, 16, [f'http://127.0.0.1:{port}/private'], True, False)
+        return meta, (folder if report['torrentng_save_path'] == 'source directory' else folder.parent), files
+
+    def invoke(self, meta, root, review=None, failure=False):
+        command = [sys.executable, str(Path(__file__).with_name('tng_library.py')),
+                   'seed', str(meta), str(root), '--desktop-config', str(self.session.config)]
+        if review:
+            command.extend(['--confirm', review])
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=25)
+        self.assertEqual(proc.returncode, 2 if failure else 0, proc.stdout + proc.stderr)
+        self.assertNotIn('/private', proc.stdout)
+        return json.loads(proc.stdout)
+
+    def test_seed_all_formats_without_changing_originals_or_adopting_duplicates(self):
+        with self.session.run(self.binary):
+            for kind in ('v1', 'hybrid', 'v2'):
+                with self.subTest(kind=kind):
+                    meta, root, files = self.example(kind)
+                    before = {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in files}
+                    plan = self.invoke(meta, root)
+                    self.assertEqual(plan['status'], 'verified_preview')
+                    self.assertEqual(plan['verified_bytes'], 45300)
+                    self.assertEqual(plan['files'], 2)
+                    self.assertEqual(plan['trackers'], 1)
+                    accepted = self.invoke(meta, root, plan['review'])
+                    self.assertEqual(accepted['status'], 'seeding')
+                    self.assertEqual(self.invoke(meta, root, plan['review'], True)['status'], 'needs_review')
+                    self.assertEqual(self.session.call('/api/v1/torrents/' + plan['info_hash'])['state'], 'seeding')
+                    for p, data in files.items():
+                        self.assertEqual(p.read_bytes(), data)
+                        self.assertEqual((p.stat().st_ino, p.stat().st_mtime_ns), before[p])
+
+    def test_fresh_client_downloads_the_generated_torrents(self):
+        import libtorrent as lt
+        with self.session.run(self.binary):
+            for kind in ('v1', 'hybrid', 'v2'):
+                with self.subTest(kind=kind), HTTPServer(('127.0.0.1', 0), Tracker) as tracker:
+                    remote = lt.session({
+                        'listen_interfaces': '127.0.0.1:0', 'enable_dht': False, 'enable_lsd': False,
+                        'enable_upnp': False, 'enable_natpmp': False, 'enable_ip_notifier': False,
+                        'enable_outgoing_utp': False, 'enable_incoming_tcp': False,
+                        'enable_incoming_utp': False, 'out_enc_policy': int(lt.enc_policy.disabled),
+                    })
+                    wait_for(lambda: remote.listen_port() > 0, 'loopback listener', 8)
+                    tracker.peers = {self.session.peer: [], remote.listen_port(): []}
+                    threading.Thread(target=tracker.serve_forever, daemon=True).start()
+                    try:
+                        meta, root, files = self.example(kind, tracker.server_port)
+                        plan = self.invoke(meta, root)
+                        self.invoke(meta, root, plan['review'])
+                        wait_for(lambda: tracker.peers[self.session.peer], 'private tracker approval', 10)
+                        params = lt.add_torrent_params()
+                        params.ti = lt.torrent_info(lt.bdecode(meta.read_bytes()))
+                        target = self.root / 'received' / kind
+                        params.save_path = str(target)
+                        handle = remote.add_torrent(params)
+                        handle.unset_flags(lt.torrent_flags.auto_managed)
+                        handle.resume()
+                        handle.connect_peer(('127.0.0.1', self.session.peer))
+                        wait_for(lambda: handle.status().is_seeding, 'independent download', 30)
+                        for path, data in files.items():
+                            received = target / kind / path.name
+                            wait_for(lambda: received.is_file() and received.read_bytes() == data,
+                                     'exact original bytes', 10)
+                        self.assertTrue(all(left == 0 and event != 'completed'
+                                            for event, left, _ in tracker.peers[self.session.peer]))
+                    finally:
+                        remote.pause()
+                        tracker.shutdown()
+
+    def test_changed_metadata_or_wrong_bytes_cannot_be_submitted(self):
+        with self.session.run(self.binary):
+            meta, root, files = self.example('hybrid')
+            plan = self.invoke(meta, root)
+            original = meta.read_bytes()
+            meta.write_bytes(original.replace(b'/private', b'/altered'))
+            self.invoke(meta, root, plan['review'], True)
+            meta.write_bytes(original)
+            first = next(iter(files))
+            first.write_bytes(b'x' * len(files[first]))
+            self.invoke(meta, root, failure=True)
+            self.invoke(meta, root, plan['review'], True)
+            self.assertEqual(self.session.call('/api/v1/torrents?limit=1')['total'], 0)
+
+    def test_changed_payload_at_native_recheck_never_starts(self):
+        import tng_library as library
+        from tng_ops import API
+        with self.session.run(self.binary):
+            meta, root, files = self.example('v1')
+            changed = next(iter(files))
+            starts = []
+
+            class ConcurrentChange(API):
+                def __call__(self, path, method='GET', data=None):
+                    if path.endswith('/recheck'):
+                        changed.write_bytes(b'Z' * len(files[changed]))
+                    if path.endswith('/start'):
+                        starts.append(path)
+                    return super().__call__(path, method, data)
+
+            client = ConcurrentChange(f'http://127.0.0.1:{self.session.api_port}', self.session.token)
+            plan = library.seed_existing(client, meta, root)
+            with self.assertRaisesRegex(ValueError, 'Incomplete verification'):
+                library.seed_existing(client, meta, root, plan['review'], timeout=1.0)
+            self.assertFalse(starts)
+            uri = '/api/v1/torrents/' + plan['info_hash']
+            wait_for(lambda: client(uri)['state'] == 'paused', 'failed verification kept paused', 8)
+            self.assertGreater(client(uri)['amount_left'], 0)
+            self.assertEqual(changed.read_bytes(), b'Z' * len(files[changed]))

@@ -203,6 +203,8 @@ ordinary downloads. Install additional packages in that same environment for
 the features you use. The launcher ignores `PYTHONPATH`.
 
 - [Create, migrate or find files](LIBRARY_TOOLS.md) with Python libtorrent.
+  [Seed existing files](LIBRARY_TOOLS.md#seed-existing-files) checks an exact
+  layout and starts sharing after confirmation and a local engine recheck.
   The same bindings are required for sending to another server and publishing a media copy.
 - [Make or restore an encrypted backup](BACKUP_RESTORE.md) with pyrage.
   Restore into a new folder, verify it and keep the old session until the new one works.
