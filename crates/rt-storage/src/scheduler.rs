@@ -2954,6 +2954,34 @@ async fn await_backend_io_with_fence<T, G, O>(
     }
 }
 
+// Process-wide because all schedulers, including cross-mount copy workers,
+// contend with the same external player. No file I/O in the dispatch path.
+static PLAYBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_playback_active(active: bool) {
+    PLAYBACK.store(active, Ordering::Relaxed);
+}
+pub fn playback_active() -> bool {
+    PLAYBACK.load(Ordering::Relaxed)
+}
+
+fn playback_weight(class: IoClass) -> usize {
+    match class {
+        IoClass::Foreground => 24,
+        IoClass::PeerRead => 3,
+        IoClass::PeerWrite => 2,
+        IoClass::MoveCopy | IoClass::Recheck | IoClass::Metadata => 1,
+    }
+}
+
+async fn pace_maintenance(class: IoClass) {
+    if playback_active() && matches!(class, IoClass::Recheck | IoClass::MoveCopy) {
+        // Yield before taking any physical-device permits, even when an
+        // external player is invisible to our internal queue.
+        tokio::time::sleep(Duration::from_millis(12)).await;
+    }
+}
+
 const DEVICE_CLASS_ORDER: [IoClass; 6] = [
     IoClass::Foreground,
     IoClass::PeerRead,
@@ -3387,9 +3415,17 @@ fn next_device_cursor(slot: usize) -> usize {
 }
 
 fn device_dispatch_class(slot: usize) -> IoClass {
+    dispatch_class(slot, playback_active())
+}
+
+fn dispatch_class(slot: usize, playback: bool) -> IoClass {
     let mut position = slot % DEVICE_DISPATCH_SLOT_COUNT;
     for class in DEVICE_CLASS_ORDER {
-        let weight = elevator_class_weight(class);
+        let weight = if playback {
+            playback_weight(class)
+        } else {
+            elevator_class_weight(class)
+        };
         if position < weight {
             return class;
         }
@@ -4486,6 +4522,7 @@ impl MountScheduler {
         T: Send + 'static,
         F: FnOnce() -> Result<T, StorageError> + Send + 'static,
     {
+        pace_maintenance(class).await;
         let mut queues = additional_queues;
         let mount = format!("storage-root-{}", self.storage_root.0);
         queues.push((
@@ -4619,6 +4656,9 @@ impl MountScheduler {
         class: IoClass,
         priority: IoRequestPriority,
     ) -> Result<DeviceOperationPermit, StorageError> {
+        if !priority.is_urgent() {
+            pace_maintenance(class).await;
+        }
         let device_operation = self
             .device_queue
             .acquire_with_priority(
@@ -6881,6 +6921,27 @@ fn full_preallocate(file: &File, len: u64) -> Result<(), StorageError> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn playback_leaves_every_lane_a_turn() {
+        for enabled in [false, true] {
+            for class in DEVICE_CLASS_ORDER {
+                let count = (0..DEVICE_DISPATCH_SLOT_COUNT)
+                    .filter(|slot| dispatch_class(*slot, enabled) == class)
+                    .count();
+                assert!(count > 0);
+                assert_eq!(
+                    count,
+                    if enabled {
+                        playback_weight(class)
+                    } else {
+                        elevator_class_weight(class)
+                    }
+                );
+            }
+        }
+        assert!(playback_weight(IoClass::Foreground) > elevator_class_weight(IoClass::Foreground));
+    }
 
     use super::*;
     use crate::elevator::DeviceId;

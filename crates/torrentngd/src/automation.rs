@@ -146,6 +146,26 @@ fn battery_state() -> Option<bool> {
     }
     detected.then_some(false)
 }
+pub(crate) fn watch_playback(marker: Option<PathBuf>, audio: bool) -> Result<()> {
+    if marker.is_none() && !audio {
+        return Ok(());
+    }
+    let active = move || {
+        marker
+            .as_ref()
+            .is_some_and(|p| p.try_exists().unwrap_or(true))
+            || (audio && audio_playing())
+    };
+    rt_storage::scheduler::set_playback_active(active());
+    std::thread::Builder::new()
+        .name("playback-monitor".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            rt_storage::scheduler::set_playback_active(active());
+        })?;
+    Ok(())
+}
+
 fn audio_playing() -> bool {
     fn children(dir: &Path, prefix: &'static str) -> impl Iterator<Item = PathBuf> {
         std::fs::read_dir(dir)

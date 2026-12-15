@@ -318,6 +318,10 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     let _owners = ownership::acquire(&mut config)?;
     let config = Arc::new(config);
     let jobs = automation::Plan::load()?;
+    automation::watch_playback(
+        config.storage.playback_marker.clone(),
+        config.storage.playback_audio,
+    )?;
     let resources =
         requirements::Requirements::from_env().context("checking required resources")?;
     let api_addr: SocketAddr = config

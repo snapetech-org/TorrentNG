@@ -85,6 +85,8 @@ mod lifecycle;
 mod read_model;
 #[path = "engine/restore.rs"]
 mod restore;
+#[path = "engine/staging.rs"]
+mod staging;
 #[path = "engine/storage.rs"]
 mod storage;
 #[path = "storage_control.rs"]
@@ -2449,6 +2451,7 @@ impl Engine {
     }
 
     async fn run(mut self, peer_listener_stop: watch::Sender<bool>) {
+        let mut staged = staging::Pending::default();
         let mut tier_tick = tokio::time::interval(Duration::from_secs(5));
         let mut task_health_tick = tokio::time::interval(Duration::from_secs(1));
         let mut heartbeat_tick = tokio::time::interval(Duration::from_secs(
@@ -2476,6 +2479,9 @@ impl Engine {
                     }
                 }
                 _ = tier_tick.tick() => {
+                    if self.config.storage.incomplete_dir.is_some() {
+                        staged.advance(&mut self).await;
+                    }
                     if self.runtime.has_file_boosts {
                         if let Err(error) = self.reap_file_boosts().await {
                             warn!(%error, "file priority restoration will retry");
@@ -11275,7 +11281,17 @@ fn fastresume_dir(config: &Config) -> PathBuf {
 
 fn register_configured_storage(conn: &Connection, config: &Config) -> anyhow::Result<()> {
     rt_storage::create_dir_all_no_follow(&config.storage.download_dir)?;
-    register_storage_directory(conn, &config.storage.download_dir)
+    register_storage_directory(conn, &config.storage.download_dir)?;
+    if let Some(stage) = &config.storage.incomplete_dir {
+        anyhow::ensure!(
+            std::fs::symlink_metadata(stage)?.is_dir(),
+            "incomplete root must exist"
+        );
+        if !stage.starts_with(&config.storage.download_dir) {
+            register_storage_directory(conn, stage)?;
+        }
+    }
+    Ok(())
 }
 
 /// Register an operator-selected storage root and its mount without creating

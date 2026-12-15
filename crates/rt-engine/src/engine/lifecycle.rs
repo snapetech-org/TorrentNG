@@ -210,6 +210,9 @@ impl Engine {
 
         let save = save_path.unwrap_or_else(|| self.config.storage.download_dir.clone());
         self.authorize_storage_path_async(&save).await?;
+        let save = self
+            .incomplete_path(save, &info_hash_hex, Some(meta.name()))
+            .await?;
 
         // Register in session
         {
@@ -394,6 +397,7 @@ impl Engine {
 
         let save = save_path.unwrap_or_else(|| self.config.storage.download_dir.clone());
         self.authorize_storage_path_async(&save).await?;
+        let save = self.incomplete_path(save, &info_hash_hex, None).await?;
         let name = magnet
             .display_name
             .clone()

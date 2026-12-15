@@ -114,6 +114,12 @@ pub struct NetworkConfig {
 pub struct StorageConfig {
     /// Default directory for downloaded content.
     pub download_dir: PathBuf,
+    /// Optional existing root for unfinished payloads. Disabled by default.
+    pub incomplete_dir: Option<PathBuf>,
+    /// Existing marker means playback is active. Checked outside the disk queue.
+    pub playback_marker: Option<PathBuf>,
+    /// Also watch local ALSA playback on Linux.
+    pub playback_audio: bool,
     /// Enable per-device peer-read elevator scheduling where storage profiles benefit.
     pub device_elevator_enabled: bool,
     pub file_pool_size: usize,
@@ -568,6 +574,9 @@ impl Default for StorageConfig {
     fn default() -> Self {
         StorageConfig {
             download_dir: dirs_default_download(),
+            incomplete_dir: None,
+            playback_marker: None,
+            playback_audio: false,
             device_elevator_enabled: true,
             file_pool_size: 512,
             idle_file_ttl_secs: 300,
@@ -745,6 +754,18 @@ impl Config {
             !self.storage.download_dir.as_os_str().is_empty(),
             "storage.download_dir must not be empty",
         )?;
+        if let Some(stage) = &self.storage.incomplete_dir {
+            require(stage.is_absolute() && self.storage.download_dir.is_absolute()
+                && !self.storage.download_dir.starts_with(stage)
+                && !stage.components().chain(self.storage.download_dir.components()).any(|c|matches!(c,std::path::Component::ParentDir)),
+                "incomplete_dir and download_dir must be absolute, distinct and free of parent traversal. Keep download_dir outside incomplete_dir")?;
+        }
+        if let Some(marker) = &self.storage.playback_marker {
+            require(
+                marker.is_absolute(),
+                "playback_marker must be an absolute file path",
+            )?;
+        }
         require(
             self.storage.file_pool_size > 0,
             "storage.file_pool_size must be greater than zero",

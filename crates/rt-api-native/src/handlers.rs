@@ -6008,6 +6008,7 @@ pub async fn engine_diagnostics(State(state): State<AppState>) -> impl IntoRespo
                 "connected": engine_alive,
                 "alive": engine_alive,
                 "peer_listener_healthy": peer_listener_healthy,
+                "playback_active": rt_storage::scheduler::playback_active(),
                 "inbound_handshakes": observation,
                 "capabilities": torrentng_client_webui_capabilities(),
             },
