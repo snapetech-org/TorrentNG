@@ -34,6 +34,7 @@ use rt_config::Config;
 use rt_engine::Engine;
 use rt_session::SessionRegistry;
 
+mod automation;
 mod export;
 mod migrate;
 mod requirements;
@@ -299,6 +300,9 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
                     anyhow::Error::msg(rt_engine::task_join_error_summary("export command", &error))
                 })?;
         }
+        Some("automation") => {
+            return automation::inspect(&load_config()?.daemon.session_dir, &argv[2..])
+        }
         Some("auth-token") => {
             let config = load_config()?;
             let (_, credentials, _) = resolve_auth_credentials(&config)?;
@@ -309,6 +313,7 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     }
 
     let config = Arc::new(load_config()?);
+    let jobs = automation::Plan::load()?;
     let resources =
         requirements::Requirements::from_env().context("checking required resources")?;
     let api_addr: SocketAddr = config
@@ -410,6 +415,7 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         public_bind,
         local_webui_session_token.clone(),
     );
+    let jobs = jobs.map(|plan| (plan, torrentng_api_state.clone()));
     let torrentng_api_router = rt_api_native::router::build_router(torrentng_api_state);
 
     let shutdown_notify = Arc::new(Notify::new());
@@ -524,6 +530,17 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         }
     };
 
+    let scheduler = if let Some((plan, state)) = jobs {
+        match plan.launch(state, &config.daemon.session_dir) {
+            Ok(sender) => Some(sender),
+            Err(err) => {
+                engine_handle.shutdown().await;
+                return Err(err.context("starting automation"));
+            }
+        }
+    } else {
+        None
+    };
     let (shutdown_started_tx, shutdown_started_rx) = oneshot::channel();
     let api_shutdown_started = Arc::new(Notify::new());
     let shutdown_started_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -569,6 +586,7 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     // before waiting on the engine so long-lived SSE/WebSocket clients cannot
     // keep the daemon process alive after the API deadline.
     drop(serve);
+    drop(scheduler);
     if serve_result.is_err() && !shutdown_started_flag.load(Ordering::Acquire) {
         // A server failure can occur without a signal. Do not leave the
         // signal waiter detached while the main task performs the fallback
@@ -699,7 +717,7 @@ async fn shutdown_signal(
 
 fn print_help() {
     println!(
-        "torrentngd {}\n\nUSAGE:\n    torrentngd [migrate|export] [OPTIONS]\n\nENV:\n    TORRENTNGD_CONFIG  Path to TorrentNG client config\n    TNG_STATIC_DIR     Built WebUI directory to serve, default /usr/share/torrentng/webui\n\nCOMMANDS:\n    migrate            Import existing client state into the TorrentNG client\n    export             Export TorrentNG client state for another client\n    help               Print this help\n    version            Print version",
+        "torrentngd {}\n\nUSAGE:\n    torrentngd [migrate|export|automation] [OPTIONS]\n\nENV:\n    TORRENTNGD_CONFIG  Path to TorrentNG client config\n    TNG_STATIC_DIR     Built WebUI directory to serve, default /usr/share/torrentng/webui\n\nCOMMANDS:\n    automation         Inspect scheduled jobs or retry a receipt\n    migrate            Import existing client state into the TorrentNG client\n    export             Export TorrentNG client state for another client\n    help               Print this help\n    version            Print version",
         rt_api_model::BUILD_VERSION
     );
 }

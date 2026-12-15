@@ -1,0 +1,169 @@
+"""Daemon recurrence, restart, RSS and override tests with isolated storage."""
+
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from datetime import datetime, timezone, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from practice_download import Session, encode, wait_for
+
+LIMITS = "/api/v1/transfer/limits"
+
+
+class Feed(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.server.auth.append(self.headers.get("Authorization"))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(
+            b"<rss><channel><item><title>Practice</title><link>magnet:?xt=urn:btih:"
+            + b"1" * 40
+            + b"&amp;dn=Example</link></item></channel></rss>"
+        )
+
+
+@unittest.skipUnless(os.environ.get("TORRENTNGD_BIN"), "set TORRENTNGD_BIN")
+class Automation(unittest.TestCase):
+    def test_restart_and_manual_override(self):
+        with tempfile.TemporaryDirectory() as temp, HTTPServer(("127.0.0.1", 0), Feed) as server:
+            server.auth = []
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                self.exercise(Path(temp), server)
+            finally:
+                server.shutdown()
+
+    def exercise(self, root, server):
+        binary = Path(os.environ["TORRENTNGD_BIN"])
+        session = Session(root / "instance")
+        inbox = root / "inbox"
+        inbox.mkdir()
+        marker = root / "busy"
+        marker.touch()
+        config = root / "jobs.json"
+        db = session.config.parent / "state/automation.sqlite"
+
+        def query(sql):
+            with closing(sqlite3.connect(db)) as conn:
+                return conn.execute(sql).fetchall()
+
+        info = {
+            "name": "example",
+            "length": 1,
+            "piece length": 16384,
+            "private": 1,
+            "pieces": hashlib.sha1(b"a", usedforsecurity=False).digest(),
+        }
+        raw = encode({"info": info})
+        (inbox / "practice.torrent").write_bytes(raw)
+        (inbox / "bad.torrent").write_bytes(b"broken")
+        jobs = [
+            dict(
+                id="inbox",
+                every_seconds=5,
+                task=dict(
+                    kind="watch", directory=str(inbox), save_path=str(session.data), category="incoming"
+                ),
+            ),
+            dict(
+                id="news",
+                every_seconds=5,
+                task=dict(kind="feed", url=f"http://127.0.0.1:{server.server_port}/"),
+            ),
+            dict(id="sort", every_seconds=5, task=dict(kind="workflow", rule="sort")),
+        ]
+        now = datetime.now(timezone.utc)
+        quiet = dict(
+            timezone="UTC",
+            days=list(range(1, 8)),
+            start=(now - timedelta(hours=1)).strftime("%H:%M"),
+            end=(now + timedelta(hours=1)).strftime("%H:%M"),
+            download_kib=100,
+            upload_kib=20,
+            when_present=[str(marker)],
+        )
+        config.write_text(json.dumps(dict(quiet=quiet, jobs=jobs)))
+        with session.run(binary):
+            original = session.call(LIMITS)
+            session.call(
+                "/api/v1/workflows",
+                "POST",
+                dict(id="sort", category="incoming", action="set_category", target_category="sorted"),
+            )
+            session.call(
+                "/api/v1/rss-rules",
+                "POST",
+                dict(
+                    id="practice",
+                    contains="Practice",
+                    category="feeds",
+                    start=False,
+                    save_path=str(session.data),
+                ),
+            )
+        env = dict(TORRENTNG_AUTOMATION_FILE=str(config), TORRENTNGD_CONFIG=str(session.config))
+
+        def items():
+            return session.call("/api/v2/torrents/info")
+
+        with patch.dict(os.environ, env):
+            with session.run(binary):
+                wait_for(lambda: session.call(LIMITS)["download_limit"] == 102400, "quiet hours")
+                wait_for(
+                    lambda: {r["category"] for r in items()} == {"sorted", "feeds"},
+                    "automatic actions",
+                    40,
+                )
+                self.assertTrue(
+                    all(r["state"] in ("pausedDL", "stoppedDL", "metaDL", "stoppedUP") for r in items())
+                )
+                self.assertEqual(set(server.auth), {None})
+                self.assertEqual(
+                    query(
+                        "select count(*) from receipts where status='applied' and kind in ('watch','feed')"
+                    ),
+                    [(2,)],
+                )
+                [(key,)] = query("select key from receipts where status='unconfirmed'")
+            marker.unlink()
+            with session.run(binary):
+                wait_for(lambda: session.call(LIMITS) == original, "restore after restart")
+                wait_for(lambda: not query("select * from quiet"), "prior schedule close")
+                marker.touch()
+                wait_for(lambda: session.call(LIMITS)["download_limit"] == 102400, "second quiet period")
+                session.call(LIMITS, "PUT", dict(download_limit=50000))
+                wait_for(
+                    lambda: query("select value from quiet where value like '%\"manual\":true%'"),
+                    "manual override",
+                )
+                marker.unlink()
+                wait_for(lambda: not query("select * from quiet"), "release manual override")
+                self.assertEqual(session.call(LIMITS)["download_limit"], 50000)
+                self.assertEqual(len(items()), 2)
+                receipts = subprocess.check_output([binary, "automation"], text=True)
+                self.assertIn(key, receipts)
+                self.assertNotIn(session.token, receipts)
+                subprocess.run([binary, "automation", "retry", key], check=True, capture_output=True)
+                wait_for(
+                    lambda: query("select key from receipts where status='unconfirmed'") == [(key,)],
+                    "explicit retry",
+                )
+                self.assertEqual(
+                    query("select count(*) from receipts where kind in ('watch','feed')"), [(3,)]
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

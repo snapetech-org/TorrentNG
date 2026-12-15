@@ -374,3 +374,53 @@ again after removing the torrent while keeping data.
 This passed with Sonarr 4.0.20.3014 and Radarr 7.0.3.10918 on Linux.
 It exercises completed download handling. Indexer search, remote NAS path
 semantics and manager-initiated data deletion require separate tests.
+
+## Run schedules in torrentngd
+
+Set `TORRENTNG_AUTOMATION_FILE` to an absolute path to a private JSON file and
+restart the daemon. No browser, Python process, external timer or API token
+file is involved. Example for an existing saved workflow named `sort` and
+existing RSS rules in the WebUI.
+
+```json
+{
+  "jobs": [
+    {"id":"inbox","every_seconds":30,"task":{"kind":"watch","directory":"/data/inbox","save_path":"/data/downloads","category":"incoming","start":false}},
+    {"id":"news","every_seconds":900,"task":{"kind":"feed","url":"https://example.org/releases.xml"}},
+    {"id":"organize","every_seconds":600,"task":{"kind":"workflow","rule":"sort"}}
+  ],
+  "quiet": {
+    "timezone":"America/Regina","days":[1,2,3,4,5],
+    "start":"18:00","end":"23:00","download_kib":4096,"upload_kib":512
+  }
+}
+```
+
+Jobs run in order on a separate worker. Use unique alphanumeric IDs with
+optional underscores or hyphens. Intervals range from 5 seconds to 7 days.
+The daemon remembers the last attempt across restarts and runs once when
+overdue. Limit this file to 32 jobs. Inspect existing rules first. A workflow
+can move files. Schedule rules with narrow filters that exclude their own
+outputs. A feed applies matching RSS rules including their start settings.
+Use HTTPS for feeds. Redirects are refused and the daemon egress policy
+applies. RSS and Atom must be UTF-8, under 4 MiB and provide magnet links.
+The first 512 entries are considered. A watch directory must have at most
+4,096 entries. Regular .torrent files up to 16 MiB must have stable size and
+mtime for two successive scans. Move completed files into the folder
+atomically. Watch and feed jobs each attempt at most 32 new inputs per scan.
+
+Weekdays run from Monday (1) to Sunday (7). Overnight windows belong to the
+starting day. To require a local condition add a `when_present` array of
+absolute marker paths to `quiet`. Changes take effect on the next worker
+pass. Manual changes suppress restoration until the window ends. To disable
+a schedule, run once with an empty JSON object while the old limits are
+still visible so any outstanding override can be released before unsetting
+the variable.
+
+Run `torrentngd automation` against the same daemon configuration to see
+status, Unix time and the last 100 receipt IDs. The ledger lives in
+`automation.sqlite` in the session directory. An interrupted or rejected
+submission stays unconfirmed. Check the actual library before releasing
+one with `torrentngd automation retry RECEIPT`. Stop the daemon before doing
+this to avoid an in-flight submission. Completed watch and feed receipts
+survive restart and torrent removal. Changing a job ID creates new receipts.
