@@ -1,0 +1,15 @@
+[Unit]
+Description=Forward this host's TorrentNG requests to the isolated daemon
+After=torrentng-guard.service
+BindsTo=torrentng-guard.service
+Requires=torrentng-api.socket
+
+[Service]
+NetworkNamespacePath=/run/netns/tng
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=128 --exit-idle-time=60s 127.0.0.1:8080
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX

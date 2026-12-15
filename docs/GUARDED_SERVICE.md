@@ -35,9 +35,13 @@ Example `/etc/torrentng/guard.json` with both features enabled
 ```
 
 Omit either field to use the other feature independently. Supply absolute
-paths. Set the matching API bind in the daemon TOML to 127.0.0.1:8080. Use
-an authenticated client inside the namespace or a separately secured local
-relay. The host's loopback is a different interface.
+paths. With VPN protection the daemon requires `daemon.api_bind` to match
+`127.0.0.1` and the configured API port, here `127.0.0.1:8080`. Configure at
+least one private random token under `auth.api_tokens` or `auth.api_tokens_file`.
+Generate each token with `openssl rand -hex 32`. The daemon rejects tokens
+shorter than 16 bytes. Keep the configuration and secret files readable
+only by root and the service group. Use an authenticated client inside the
+namespace or enable the optional host connection below.
 
 ```sh
 sudo /usr/bin/python3 -I /usr/local/lib/torrentng/tng_guard.py \
@@ -49,6 +53,33 @@ sudo /usr/bin/python3 -I /usr/local/lib/torrentng/tng_guard.py \
 the script at the path shown. The supervisor passes only the daemon paths,
 HOME, PATH and optional `TORRENTNG_AUTOMATION_FILE`, `TORRENTNG_SCOPED_TOKENS_FILE`
 and `TNG_STATIC_DIR` settings. Stop and restart the supervisor to change policy.
+
+## Connect from Desktop on the same host
+
+The service namespace has its own loopback. The optional
+[socket](../packaging/linux/torrentng-api.socket) listens on the host
+at `127.0.0.1:8080`. The [relay](../packaging/linux/torrentng-api.service)
+connects to the same address inside the VPN namespace. Every client still
+needs credentials. Local clients share the same source IP for rate limits.
+
+Use this only with the VPN policy. Confirm that `NetworkNamespacePath` names
+your namespace and the proxy destination matches `api_port`. Check the local
+path to `systemd-socket-proxyd`. If host port 8080 is occupied, change only
+`ListenStream` and the address you use in Desktop. With the supervisor
+installed, configured and running, install the optional units from the checkout.
+
+```sh
+sudo install -m 0644 packaging/linux/torrentng-api.socket packaging/linux/torrentng-api.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now torrentng-api.socket
+```
+
+In Desktop choose the remote server option and enter `http://127.0.0.1:8080`
+and your token. Open the same URL for the WebUI if the daemon has its
+static assets. If the VPN manager replaces the entire network namespace,
+restart `torrentng-api.service` to drop any old connections. To remove this
+access, disable the socket with `systemctl disable --now torrentng-api.socket`
+and stop `torrentng-api.service`.
 
 ## Failure behaviour
 
@@ -80,7 +111,10 @@ the checkout. The test creates private mount and network namespaces, a
 pair of local WireGuard endpoints and temporary files. Use a dedicated
 unprivileged account and a daemon named torrentngd. Optional `--storage`
 points to a test mount where a temporary directory can be created for that
-account. The test also needs nsenter and wireguard-tools.
+account. The test also needs nsenter and wireguard-tools. To exercise
+the relay, supply `--proxy /usr/lib/systemd/systemd-socket-proxyd`. The
+test passes an already-open, loopback-only listening socket to an
+unprivileged proxy and checks both valid and invalid credentials.
 
 ```sh
 sudo python3 scripts/qualify_guard.py --daemon /usr/local/bin/torrentngd --user torrentng

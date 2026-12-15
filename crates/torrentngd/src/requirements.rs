@@ -21,6 +21,7 @@ pub(crate) struct Requirements {
     #[serde(default)]
     volumes: Vec<Volume>,
     isolated_interface: Option<String>,
+    guarded_api_port: Option<u16>,
 }
 
 fn read(path: &Path, limit: u64) -> Result<String> {
@@ -42,6 +43,22 @@ impl Requirements {
         let config: Self = serde_json::from_str(&read(Path::new(&path), 65536)?)?;
         config.check()?;
         Ok(Some(config))
+    }
+
+    /// Check the effective listener and loaded credentials. A host-side
+    /// socket relay makes requests appear to come from the daemon's loopback.
+    pub(crate) fn check_api(&self, addr: std::net::SocketAddr, tokens: &[String]) -> Result<()> {
+        if let Some(port) = self.guarded_api_port {
+            ensure!(
+                port >= 1024 && addr == std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                "guarded daemon.api_bind must be 127.0.0.1:{port}"
+            );
+            ensure!(
+                !tokens.is_empty() && tokens.iter().all(|t| t.trim().len() >= 16),
+                "guarded API requires configured tokens of at least 16 bytes"
+            );
+        }
+        Ok(())
     }
 
     fn check(&self) -> Result<()> {
@@ -127,6 +144,28 @@ fn check_interface(root: &Path, expected: &str) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn require_guarded_api_to_match_loopback_and_use_real_credentials() {
+        let config: Requirements =
+            serde_json::from_str(r#"{"isolated_interface":"wg0","guarded_api_port":8080}"#)
+                .unwrap();
+        let addr = "127.0.0.1:8080".parse().unwrap();
+        let tokens = [uuid::Uuid::new_v4().to_string()];
+        assert!(config.check_api(addr, &[]).is_err());
+        assert!(config.check_api(addr, &["short".into()]).is_err());
+        for endpoint in [
+            "127.0.0.1:8081",
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "10.9.0.1:8080",
+        ] {
+            assert!(config
+                .check_api(endpoint.parse().unwrap(), &tokens)
+                .is_err());
+        }
+        config.check_api(addr, &tokens).unwrap();
+    }
+
+    #[test]
     fn reject_missing_and_wrong_volume() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("marker");
@@ -136,6 +175,7 @@ mod tests {
                 expected: "my-disk".into(),
             }],
             isolated_interface: None,
+            guarded_api_port: None,
         };
         assert!(config.check().is_err());
         std::fs::write(&marker, "wrong").unwrap();

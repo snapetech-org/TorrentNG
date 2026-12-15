@@ -14,6 +14,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.error import HTTPError
 
 import tng_guard as guard
 from practice_download import Session, encode
@@ -53,6 +54,46 @@ def api_network():
             os.close(client)
     finally:
         os.close(original)
+
+
+def check_host_proxy(proxy, account, api):
+    # Match systemd socket activation. Open only the host listener before
+    # entering the VPN namespace, then give its descriptor to socket-proxyd.
+    activate = """
+import os, sys
+os.dup2(int(sys.argv[1]), 3, inheritable=True)
+os.set_inheritable(3, True)
+os.environ.update(LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
+os.execv(sys.argv[2], [sys.argv[2], "--connections-max=128", "--exit-idle-time=60s", sys.argv[3]])
+"""
+    port, token = api.api_port, api.token
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        with api_network():
+            fd = listener.fileno()
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-c", activate, str(fd), str(proxy), f"127.0.0.1:{port}"],
+                pass_fds=(fd,),
+                user=account.pw_uid,
+                group=account.pw_gid,
+                extra_groups=[],
+            )
+        try:
+            api.api_port = listener.getsockname()[1]
+            guard.check(isinstance(api.call("/api/v2/torrents/info"), list), "relay failed")
+            api.token = "invalid"
+            try:
+                api.call("/api/v1/torrents")
+            except HTTPError as err:
+                guard.check(err.code == 401, "unexpected invalid token status")
+                err.close()
+            else:
+                raise RuntimeError("host relay accepted invalid token")
+        finally:
+            api.api_port, api.token = port, token
+            guard.stop(proc)
+    print("PASS loopback relay and token rejection", flush=True)
 
 
 def write_payload(account, path, payload):
@@ -238,6 +279,8 @@ except OSError:print('wait')""").strip()
         wait(healthy, "initial daemon")
         first = daemon()
         print("PASS service started in VPN namespace", flush=True)
+        if args.proxy:
+            check_host_proxy(args.proxy, account, api)
         guard.check(
             f"Uid:\t{account.pw_uid}\t" in Path(f"/proc/{first}/status").read_text(),
             "wrong service UID",
@@ -285,6 +328,10 @@ except OSError:print('wait')""").strip()
         print("PASS WireGuard IPv4, DNS resolution and IPv6 transfer", flush=True)
         inside("""import subprocess,socket,errno
 def ip(*cmd):subprocess.run(['ip',*cmd],check=True)
+import json
+def dropped():
+ rows=json.loads(subprocess.check_output(["nft","-j","list","chain","inet","torrentng_guard","output"]))["nftables"]
+ return sum(x["counter"]["packets"] for item in rows for x in item.get("rule",{}).get("expr",[]) if "counter" in x)
 ip('link','add','fallback','type','dummy')
 ip('link','set','fallback','up')
 ip('addr','add','192.0.2.5/24','dev','fallback')
@@ -296,6 +343,11 @@ for family,addr in ((socket.AF_INET,'192.0.2.2'),(socket.AF_INET6,'2001:db8::2')
     except OSError as e:
         if e.errno!=errno.EPERM:raise
     else:raise RuntimeError('fallback packet escaped')
+    before=dropped()
+    with socket.socket(family,socket.SOCK_STREAM) as conn:
+        conn.setblocking(False)
+        conn.connect_ex((addr,port))
+        if dropped() <= before:raise RuntimeError('TCP fallback connection was not filtered')
 ip('link','set','wg0','down')""")
         wait(lambda: not daemon(), "tunnel loss")
         print("PASS alternate routes blocked for both families and service stopped", flush=True)
@@ -365,6 +417,9 @@ if __name__ == "__main__":
     parser.add_argument("--user", required=True)
     parser.add_argument(
         "--storage", type=Path, help="create a disposable volume fixture on this mounted filesystem"
+    )
+    parser.add_argument(
+        "--proxy", type=Path, help="also test an absolute path to systemd-socket-proxyd"
     )
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     opts = parser.parse_args()

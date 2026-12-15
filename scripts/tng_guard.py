@@ -265,6 +265,7 @@ def supervise(settings, work, seconds):
     requirement = {"volumes": policy.get("volumes", [])}
     if vpn:
         requirement["isolated_interface"] = vpn["interface"]
+        requirement["guarded_api_port"] = vpn["api_port"]
         (work / "resolv.conf").write_text(
             "".join("nameserver " + a + "\n" for a in vpn["dns"]) + "options timeout:2 attempts:2\n"
         )

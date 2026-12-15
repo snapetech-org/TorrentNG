@@ -321,6 +321,9 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         .api_bind
         .parse()
         .context("invalid api_bind address")?;
+    if let Some(requirements) = &resources {
+        requirements.check_api(api_addr, &config.auth.api_tokens)?;
+    }
     let public_bind = !api_addr.ip().is_loopback();
     let local_webui_session_token = if config.auth.api_tokens.is_empty() {
         Some(format!("tng-local-{}", uuid::Uuid::new_v4().simple()))
