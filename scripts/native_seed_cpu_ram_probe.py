@@ -918,7 +918,8 @@ def cleanup_run_payloads(run_dir, client_name):
 
 def start_client(client, run_dir, fixture_dir, torrent, ih, ready_timeout, env_overrides=None,
                  profile_preload=None, profile_path=None, pgo_profile_path=None,
-                 storage_io_queue_depth=None, storage_io_worker_threads=None, client_cpus=None, max_peers=8, upload_limit=0):
+                 storage_io_queue_depth=None, storage_io_worker_threads=None, client_cpus=None, max_peers=8, upload_limit=0,
+                 phase_observer=None):
     name, kind, binary = client
     work = run_dir / name; work.mkdir()
     download = work / "download"; download.mkdir()
@@ -995,16 +996,22 @@ def start_client(client, run_dir, fixture_dir, torrent, ih, ready_timeout, env_o
                 )
                 proc_pid = int(pid_text)
             pre_add_diagnostics = collect_diagnostics(api_port, proc_pid, diagnostics_dir, "before-torrent-add")
+            if phase_observer is not None:
+                phase_observer("startup", proc_pid)
             add_torrent(api_port, torrent, str(download))
             wait_seed_ready(kind, proc, api_port, None, ih, ready_timeout)
             post_seed_diagnostics = collect_diagnostics(api_port, proc_pid, diagnostics_dir, "after-seed-recheck")
         else:
             wait_for(lambda: socket.create_connection(scgi_endpoint, .2), proc, 60, "rTorrent SCGI")
             proc_pid = host_proc_pid(proc.pid, binary)
+            if phase_observer is not None:
+                phase_observer("startup", proc_pid)
             scgi(scgi_endpoint, "load.normal", "", str(fixture_dir / "fixture.torrent"))
             scgi(scgi_endpoint, "d.directory.set", ih.hex(), str(download))
             scgi(scgi_endpoint, "d.start", ih.hex())
             wait_seed_ready(kind, proc, None, scgi_endpoint, ih, ready_timeout)
+        if phase_observer is not None:
+            phase_observer("ready", proc_pid)
         return {"process": proc, "log": logfile, "peer_port": peer_port, "api_port": api_port,
             "config": str(config), "command": command, "binary": binary,
             "scgi_endpoint": scgi_endpoint,

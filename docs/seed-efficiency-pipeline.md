@@ -10,7 +10,7 @@ described below.
 | --- | --- |
 | One owner across an upload batch | A contiguous batch owns its backing, memory charge, aggregate read permit, and rate grant through socket settlement. Frame descriptors borrow ranges; completed frames advance one settlement cursor. |
 | Reusable prepared storage work | Typed jobs reuse bounded completion records instead of allocating a closure, oneshot, and cancellation owner for every read. Generation checks reject stale queued work after cancellation/reuse. Filesystem validation stays on disk workers. |
-| Credit before payload | Acquire a bounded grant before materializing data. Limited or competing traffic takes one block; uncontended unlimited traffic can reserve the bounded batch. Cancellation, timeout, and partial completion refund unused credit, including across live rate epochs. Hybrid accounting uses wire lengths. |
+| Credit before payload | Acquire a bounded grant before materializing data. A limited sender admits the funded prefix using actual wire lengths and both rate buckets. A single unfunded head can wait for credit. Existing competing waiters keep priority. Cancellation, timeout, and partial completion refund unused credit, including across live rate epochs. Hybrid accounting uses wire lengths. |
 | Compact seed state and code layout | Availability has explicit seed/download variants. Complete seeds release candidate/rarity indexes and empty partial-piece tables while preserving swarm counts. Uniform flags need no bit-vector allocation. A failed recheck lazily rebuilds download indexes. Upload preparation/writes are extracted from lifecycle/control code; infrequent handshake/have-state operations are marked cold. |
 | Separate representation and scheduling bounds | Inline storage, intake messages, read groups, and wire frames have independent constants. The existing eight-block/128 KiB read limit and 32 ms collection policy remain. Per-peer future allocations are reused, retaining only the two common idle slots. |
 | Narrow mapped-range experiment | The optional Linux `seed-mmap` build uses a tagged batch backing, identity/generation checks, shared cache admission, 256 KiB windows, and at most 512 KiB per scheduler. Only requested pages are populated and locked on workers. No Rust reference is formed over externally mutable file mappings. |
@@ -290,3 +290,64 @@ This erratum preserves original evidence rather than rewriting recorded results.
 
 Implementation tests, release transfer checks, and the local ten-round comparison
 are recorded in the [validation report](../certification/reports/TorrentNG-owned-seed-pipeline-20261023/README.md).
+
+## Rate, storage and window experiments
+
+The standard upload path reads through workers. It checks available credit
+before preparing a group and retains the original cancellation and settlement
+rules for each block. A partial grant reduces speculative work for the next
+bounded group before rechecking. A complete eight-block upload now uses the
+128 KiB pool class. Two Linux experiments remain **off by default**.
+
+- `TNG_STORAGE_PEER_READ_NOWAIT=auto` tries cache-only reads on supported local
+  filesystems with scheduler headroom. A miss, slow operation or unavailable
+  identity check falls back to a worker. Explicit `1` requests the probe on
+  other eligible local filesystems. Use `0` for the standard path.
+- `TNG_STORAGE_SHARE_PEER_READS=1` lets eligible buffered reads join an
+  identical dispatched read through a bounded table. Each caller keeps its own
+  deadline, cancellation and transfer accounting. Track
+  `torrentng_storage_peer_read_shared_hits_total` alongside backend operations,
+  cache hits, queue times and CPU. Never infer physical reads from worker jobs.
+
+The adaptive download controller can exceed its ordinary per-peer ceiling
+only with sustained delivery samples, a measured delay, a larger peer queue,
+and a healthy device backlog. The upper bound is 512 blocks. Credit,
+availability, outstanding work and memory can reduce it.
+
+Run the following examples with an existing empty scratch directory and a
+release binary. They use disposable data and loopback peers. The daemon's
+listener policy still applies. The trace's session CPU clock includes control
+work, join delays and receiver verification. Keep it separate from the
+payload-only measurement in the native seed benchmark.
+
+```sh
+python3 scripts/native_download_window_probe.py "$daemon" "$scratch" --protocol v2 --delay-ms 50 --reqq 512
+python3 scripts/native_seed_trace.py "$daemon" "$scratch" --mode clock --peers 2 --join-ms 100 --cancel-every 4 --change 16
+python3 scripts/native_seed_trace.py "$daemon" "$scratch" --mode live --pages
+```
+
+- The download probe uses a deterministic single file and a response delay
+  per request. The hybrid case addresses the v1 hash. No WAN loss or uplink
+  bandwidth model is applied.
+- The clock trace schedules bursts of eight blocks, caps ordinary outstanding
+  work at 64, and records departures from the intended schedule. A request
+  followed immediately by its cancel can race a reply. The final file must
+  still match SHA-256. A slow run can miss its deadlines. Live mode refills
+  whenever eight slots become available. A late peer's scheduled join includes
+  that peer's registration and handshake.
+- `--rtorrent` uses the rTorrent executable and its local SCGI endpoint.
+  `--change` sets a temporary global cap and checks readback on both clients.
+  `--torrent-limit` targets the TorrentNG torrent instead.
+- Linux `--pages` samples the main executable's present page-table entries,
+  grouping consecutive file offsets by observed phase membership. It does
+  not read physical page numbers. A page may be resident due to fault-around
+  or prefetch. The three snapshots cannot establish instruction execution,
+  first-touch time, transient peaks or library residency. Process PSS and
+  anonymous memory are recorded separately at the same points.
+
+To retrain, use `certification/benchmarks/seed-rate-corpus.json` with
+`scripts/native_seed_pgo.py train` and `scripts/native_seed_function_order.py train`.
+Use the same exact Rust release for all steps. Set `TNG_PGO_TOOLCHAIN` to
+override the default version for a controlled experiment. Preserve the
+manifest and validate the profile against the source, features and toolchain
+before linking. Keep the validation workloads out of training.

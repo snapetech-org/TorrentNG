@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Compare a fixed request clock with live refill against an isolated seed.
+
+The trace is generated from integer block numbers. An occupied window always
+delays the next burst. Report its lateness instead of silently dropping work.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import hashlib
+import json
+import math
+from pathlib import Path
+import select
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+import urllib.request
+
+import native_seed_cpu_ram_probe as seed
+from seed_phase_pages import PhasePages
+
+MIB = 1 << 20
+BURST = 8
+WINDOW = 64
+CLOCK = time.monotonic
+
+
+def percentile(values, quantile):
+    return sorted(values)[max(0, math.ceil(len(values) * quantile) - 1)]
+
+
+def request(index, cancel=False):
+    piece, offset = divmod(index * seed.BLOCK, seed.PIECE)
+    return struct.pack(">IBIII", 13, 8 if cancel else 6, piece, offset, seed.BLOCK)
+
+
+def burst(index, blocks, cancel_every):
+    """The extra request/cancel always refers to the final (still future) block."""
+    count = min(BURST, blocks - index)
+    race = bool(cancel_every and index + count < blocks and (index // BURST) % cancel_every == 0)
+    messages = request(blocks - 1) + request(blocks - 1, True) if race else b""
+    return messages + b"".join(request(i) for i in range(index, index + count)), count, race
+
+
+def read_message(sock, deadline):
+    length, = struct.unpack(">I", seed.recv_exact(sock, 4, deadline))
+    if length > seed.BLOCK + 9:
+        raise RuntimeError("Oversized response")
+    return seed.recv_exact(sock, length, deadline) if length else b""
+
+
+def connect(item, ih, pieces, peer, deadline):
+    sock = socket.socket()
+    try:
+        sock.settimeout(5)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.bind(("127.0.0.1", 0))
+        if item["api_port"] is not None:
+            seed.add_torrent_peer(item["api_port"], ih.hex(), sock.getsockname())
+        sock.connect(("127.0.0.1", item["peer_port"]))
+        sock.sendall(b"\x13BitTorrent protocol" + bytes(8) + ih + seed.peer_identity(peer))
+        hello = seed.recv_exact(sock, 68, deadline)
+        if hello[:20] != b"\x13BitTorrent protocol" or hello[28:48] != ih:
+            raise RuntimeError("Wrong peer handshake")
+        empty = bytes((pieces + 7) // 8)
+        sock.sendall(struct.pack(">IB", len(empty) + 1, 5) + empty + b"\0\0\0\1\2")
+        seen, unchoked = set(), False
+        while not (unchoked and len(seen) == pieces):
+            body = read_message(sock, deadline)
+            if not body:
+                continue
+            if body[0] in (0, 1):
+                unchoked = body[0] == 1
+            if body[0] in (4, 5):
+                seen = seed.update_available_pieces(body, pieces, seen)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def receive(sock, args, start, expected, last, target):
+    blocks = args.mib * MIB // seed.BLOCK
+    end = start + args.timeout
+    period = BURST * seed.BLOCK / (args.rate * MIB)
+    sent = done = cancels = late_replies = 0
+    latency, late, outstanding = [], [], {}
+    with target.open("w+b") as out:
+        while done < blocks:
+            now = CLOCK()
+            if now >= end:
+                raise TimeoutError(f"Peer completed {done}/{blocks} blocks")
+            due = start + (sent // BURST) * period if args.mode == "clock" else start
+            ready = sent < blocks and len(outstanding) <= WINDOW - BURST
+            if ready and now >= due:
+                data, count, race = burst(sent, blocks, args.cancel_every)
+                cancels += int(race)
+                stamp = CLOCK()
+                sock.sendall(data)
+                if args.mode == "clock":
+                    late.append(stamp - due)
+                outstanding.update((k, stamp) for k in range(sent, sent + count))
+                sent += count
+                continue
+            wait = min(end - now, max(0, due - now)) if ready else end - now
+            if not select.select([sock], [], [], wait)[0]:
+                continue
+            body = read_message(sock, end)
+            if not body:
+                continue
+            if body[0] == 0:
+                raise RuntimeError("Peer choked during trace")
+            if body[0] != 7:
+                continue
+            now = CLOCK()
+            if len(body) != seed.BLOCK + 9:
+                raise RuntimeError("Wrong payload length")
+            piece, offset = struct.unpack(">II", body[1:9])
+            index = (piece * seed.PIECE + offset) // seed.BLOCK
+            if offset >= seed.PIECE or offset % seed.BLOCK:
+                raise RuntimeError("Invalid block offset")
+            if index not in outstanding:
+                if index == blocks - 1 and late_replies < cancels and body[9:] == last:
+                    late_replies += 1
+                    continue
+                raise RuntimeError("Unsolicited block")
+            latency.append(now - outstanding.pop(index))
+            out.seek(index * seed.BLOCK)
+            out.write(body[9:])
+            done += 1
+        elapsed = now - start
+        out.seek(0)
+        if hashlib.file_digest(out, "sha256").hexdigest() != expected:
+            raise RuntimeError("Wrong receiver SHA-256")
+    return dict(seconds=elapsed, mib_s=args.mib / elapsed, blocks=done, cancels=cancels,
+                cancel_replies=late_replies, p99_ms=percentile(latency, .99) * 1000,
+                p99_late_ms=percentile(late, .99) * 1000 if late else None,
+                max_late_ms=max(late) * 1000 if late else None, verified=True)
+
+
+def set_limit(item, value, torrent_hash):
+    if item["api_port"] is None:
+        seed.scgi(item["scgi_endpoint"], "throttle.global_up.max_rate.set_kb", "", value // 1024)
+        actual = int(seed.scgi(item["scgi_endpoint"], "throttle.global_up.max_rate", ""))
+    else:
+        route = f"/api/v1/torrents/{torrent_hash}/limits" if torrent_hash else "/api/v1/transfer/limits"
+        port = item["api_port"]
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{route}", method="PUT",
+            headers={"Authorization": "Bearer " + seed.TOKEN, "Content-Type": "application/json"},
+            data=json.dumps({"upload_limit": value}).encode())
+        # The only target is the private test daemon on its generated loopback port.
+        with urllib.request.urlopen(req, timeout=5) as response:
+            response.read()
+        actual = seed.api_json(port, route)["upload_limit"]
+    if actual != value:
+        raise RuntimeError(f"Cap readback mismatch, expected {value}, got {actual}")
+
+
+def trial(args, root):
+    fixture = root / "fixture"
+    _, torrent, ih, digest = seed.make_fixture(fixture, args.mib * MIB, 20261215)
+    with (fixture / "payload.bin").open("rb") as source:
+        source.seek(-seed.BLOCK, 2)
+        last = source.read()
+    kind = "rtorrent" if args.rtorrent else "torrentngd"
+    phases = PhasePages() if args.pages else None
+    item = seed.start_client(("client", kind, str(args.daemon)), root, fixture, torrent, ih, 30,
+        phase_observer=phases.observe if phases else None,
+        env_overrides={k: "1" for k, enable in (("TNG_STORAGE_SHARE_PEER_READS", args.share),
+                                               ("TNG_STORAGE_ANON_LARGE_FRAMES", args.anon)) if enable},
+        client_cpus=args.client_cpus, max_peers=max(8, args.peers + 4), upload_limit=args.limit * MIB)
+    process = item["process"]
+    try:
+        if args.rtorrent:
+            item["api_port"] = None
+        deadline = CLOCK() + args.timeout
+        first = connect(item, ih, args.mib, 0, deadline)
+        with closing(first), ThreadPoolExecutor(max_workers=args.peers) as pool:
+            origin = CLOCK() + .025
+
+            def run(peer):
+                due = origin + args.join_ms * peer / 1000
+                time.sleep(max(0, due - CLOCK()))
+                with closing(first if not peer else connect(item, ih, args.mib, peer, deadline)) as sock:
+                    ready = CLOCK() - due
+                    row = receive(sock, args, due, digest, last, root / f"copy-{peer}")
+                    return dict(row, join_delay_ms=ready * 1000)
+
+            clock = (~item["proc_pid"] << 3) | 2
+            cpu = time.clock_gettime_ns(clock)
+            work = [pool.submit(run, i) for i in range(args.peers)]
+            changes = []
+            if args.change:
+                for offset, limit in ((.25, args.change), (.875, args.limit)):
+                    time.sleep(max(0, origin + offset - CLOCK()))
+                    if all(job.done() for job in work):
+                        raise RuntimeError("Trace ended before rate change, increase --mib")
+                    set_limit(item, limit * MIB, ih.hex() if args.torrent_limit else None)
+                    changes.append(dict(at_s=offset, confirmed_s=CLOCK() - origin, mib_s=limit))
+            rows = [job.result() for job in work]
+            used = (time.clock_gettime_ns(clock) - cpu) * 1e-9
+        if phases:
+            phases.observe("after_transfer", item["proc_pid"])
+        return dict(pages=phases.summary() if phases else None, anon=args.anon,
+                    binary_sha256=item["binary_sha256"], fixture_sha256=digest, verified=True,
+                    mode=args.mode, mib=args.mib, rate=args.rate, limit=args.limit,
+                    join_ms=args.join_ms, torrent_limit=args.torrent_limit, changes=changes,
+                    share=args.share, cancel_every=args.cancel_every, peers=rows,
+                    session_cpu_s_gib=used * 1024 / (args.mib * args.peers))
+    finally:
+        process.terminate()
+        try:
+            process.wait(8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        finally:
+            item["log"].close()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("daemon", type=Path)
+    p.add_argument("scratch", type=Path)
+    p.add_argument("--rtorrent", action="store_true")
+    p.add_argument("--mode", choices=["clock", "live"], default="clock")
+    p.add_argument("--mib", type=int, default=32)
+    p.add_argument("--rate", type=int, default=16, help="MiB/s per peer in clock mode")
+    p.add_argument("--limit", type=int, default=128, help="Initial global MiB/s (zero unlimited)")
+    p.add_argument("--peers", type=int, default=1)
+    p.add_argument("--join-ms", type=int, default=0)
+    p.add_argument("--cancel-every", type=int, default=0, help="Extra request/cancel every N bursts")
+    p.add_argument("--change", type=int, default=0, help="Temporary MiB/s from 250 to 875 ms")
+    p.add_argument("--torrent-limit", action="store_true")
+    p.add_argument("--client-cpus")
+    p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
+    p.add_argument("--anon", action="store_true", help="Use Linux anonymous verification frames")
+    p.add_argument("--share", action="store_true")
+    p.add_argument("--timeout", type=int, default=60)
+    a = p.parse_args()
+    if not (1 <= a.mib <= 1024 and 1 <= a.peers <= 16 and 1 <= a.rate <= 4096
+            and 0 <= a.limit <= 1024 and 0 <= a.change <= 1024 and 0 <= a.cancel_every <= 65536
+            and 0 <= a.join_ms <= 10000 and 1 <= a.timeout <= 3600):
+        p.error("Invalid workload size, concurrency, timing or rate")
+    if (a.rtorrent and (a.share or a.torrent_limit or a.anon)) or (a.torrent_limit and not a.change):
+        p.error("Only TorrentNG supports --share, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if a.change and not a.limit:
+        p.error("Limit transitions require a nonzero starting limit")
+    a.daemon = a.daemon.resolve(strict=True)
+    with tempfile.TemporaryDirectory(dir=a.scratch) as folder:
+        print(json.dumps(trial(a, Path(folder)), sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
