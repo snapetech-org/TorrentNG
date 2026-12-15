@@ -214,7 +214,23 @@ const MAX_CONCURRENT_DAEMON_REQUESTS: usize = 256;
 struct DaemonAuthGate {
     grants: Arc<rt_api_native::access::Grants>,
     api_tokens: Arc<Vec<String>>,
-    local_webui_session_token: Option<String>,
+    local_webui_session_token: Option<Arc<str>>,
+}
+
+fn apply_daemon_guards(app: Router, auth: DaemonAuthGate, limiter: Arc<Semaphore>) -> Router {
+    // Router::layer walks every endpoint and boxes the result. Build the
+    // stack once in request order. Keep it inside routing for MatchedPath
+    // and include the static fallback and method-not-allowed responses.
+    app.layer(
+        tower::ServiceBuilder::new()
+            .layer(middleware::from_fn_with_state(
+                limiter,
+                request_concurrency_guard,
+            ))
+            .layer(middleware::from_fn_with_state(auth, daemon_auth_guard))
+            .layer(middleware::from_fn(request_log))
+            .layer(middleware::from_fn(request_uri_guard)),
+    )
 }
 
 fn install_panic_payload_redacting_hook() {
@@ -617,21 +633,24 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         transmission_router,
         deluge_router,
     )
-    .fallback_service(ServeDir::new(&static_dir).not_found_service(ServeFile::new(&static_index)))
-    .layer(middleware::from_fn(request_uri_guard))
-    .layer(middleware::from_fn(request_log))
-    .layer(middleware::from_fn_with_state(
+    .fallback_service(ServeDir::new(&static_dir).not_found_service(ServeFile::new(&static_index)));
+    let app = apply_daemon_guards(
+        app,
         DaemonAuthGate {
             grants,
             api_tokens: Arc::new(config.auth.api_tokens.clone()),
-            local_webui_session_token: local_webui_session_token.clone(),
+            local_webui_session_token: local_webui_session_token.map(Arc::from),
         },
-        daemon_auth_guard,
-    ))
-    .layer(middleware::from_fn_with_state(
         Arc::new(Semaphore::new(MAX_CONCURRENT_DAEMON_REQUESTS)),
-        request_concurrency_guard,
-    ));
+    );
+    // One optional reclaim at the end of route construction. Never trim
+    // on a request, a transfer or a timer. Other allocators are untouched.
+    #[cfg(all(target_os = "linux", target_env = "gnu", feature = "system-allocator"))]
+    if std::env::var("TNG_DAEMON_TRIM_STARTUP").as_deref() == Ok("1") {
+        // SAFETY: glibc's thread-safe malloc_trim takes no pointers and
+        // can only release unused pages. Failure is harmless.
+        unsafe { libc::malloc_trim(0) };
+    }
 
     let listener = match tokio::net::TcpListener::bind(api_addr)
         .await
@@ -1458,6 +1477,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn combined_guards_keep_dispatch_order_and_cover_fallbacks() {
+        let limiter = Arc::new(tokio::sync::Semaphore::new(1));
+        let router = Router::new()
+            .route(
+                "/api/v1/items/:id",
+                get(|path: axum::extract::MatchedPath| async move { path.as_str().to_owned() }),
+            )
+            .fallback(|| async { "static" });
+        let app = super::apply_daemon_guards(
+            router,
+            DaemonAuthGate {
+                grants: Arc::default(),
+                api_tokens: Arc::new(vec!["test-token".into()]),
+                local_webui_session_token: None,
+            },
+            Arc::clone(&limiter),
+        );
+        let request = |path: &str, authenticated: bool| {
+            let mut r = Request::builder()
+                .uri(path)
+                .header("x-request-id", "outer-check");
+            if authenticated {
+                r = r.header(header::AUTHORIZATION, "Bearer test-token");
+            }
+            app.clone().oneshot(r.body(Body::empty()).unwrap())
+        };
+        let permit = limiter.acquire().await.unwrap();
+        let denied = request("/api/v1/items/2", false).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::SERVICE_UNAVAILABLE);
+        drop(permit);
+        for path in ["/api/v1/items/2", "/api/v1/missing"] {
+            let denied = request(path, false).await.unwrap();
+            assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+            assert!(!denied.headers().contains_key("x-request-id"));
+        }
+        let ok = request("/api/v1/items/2", true).await.unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(ok.headers()["x-request-id"], "outer-check");
+        assert_eq!(
+            axum::body::to_bytes(ok.into_body(), 128).await.unwrap(),
+            "/api/v1/items/:id"
+        );
+        let long = format!("/api/v1/items/2?q={}", "x".repeat(MAX_REQUEST_URI_BYTES));
+        let over = request(&long, true).await.unwrap();
+        assert_eq!(over.status(), StatusCode::URI_TOO_LONG);
+        assert_eq!(over.headers()["x-request-id"], "outer-check");
+        assert_eq!(limiter.available_permits(), 1);
+    }
+
+    #[tokio::test]
     async fn loopback_default_auth_gates_browser_requests_and_preserves_machine_api_access() {
         let app = Router::new()
             .route("/", get(|| async { "webui" }))
@@ -1467,7 +1536,7 @@ mod tests {
                 DaemonAuthGate {
                     grants: Arc::default(),
                     api_tokens: Arc::new(Vec::new()),
-                    local_webui_session_token: Some("local-session".to_owned()),
+                    local_webui_session_token: Some(Arc::from("local-session")),
                 },
                 daemon_auth_guard,
             ));

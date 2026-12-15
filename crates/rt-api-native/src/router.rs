@@ -235,16 +235,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/storage", get(storage))
         .route("/api/v1/storage/plan", post(storage_preview_plan))
         .route("/api/v1/storage/execute", post(storage_execute_plan))
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            torrentng_idempotency_guard,
-        ))
-        .route_layer(middleware::from_fn_with_state(state.clone(), torrentng_auth_guard))
-        // Keep ordinary JSON/form routes well below the torrent upload limit.
-        // The route-local limit above is the only path that needs the larger
-        // TorrentNG JSON/base64 envelope.
-        .layer(DefaultBodyLimit::max(MAX_NATIVE_DEFAULT_BODY_BYTES))
-        .layer(middleware::from_fn(native_request_uri_guard))
+        // Tower layers run top to bottom. Authenticate before looking
+        // up a request key, preserving the route-only scope of both.
+        .route_layer(
+            tower::ServiceBuilder::new()
+                .layer(middleware::from_fn_with_state(state.clone(), torrentng_auth_guard))
+                .layer(middleware::from_fn_with_state(state.clone(), torrentng_idempotency_guard)),
+        )
+        // Route-local upload limits still override the ordinary body cap.
+        .layer(
+            tower::ServiceBuilder::new()
+                .layer(middleware::from_fn(native_request_uri_guard))
+                .layer(DefaultBodyLimit::max(MAX_NATIVE_DEFAULT_BODY_BYTES)),
+        )
         .with_state(state)
 }
 

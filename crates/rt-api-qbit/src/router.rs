@@ -65,11 +65,13 @@ fn protected_qbit_routes(
         // Keep ordinary qBit form endpoints at 256 KiB. Preference/cookie JSON
         // and `/torrents/add` install their larger route-local limits below.
         .layer(DefaultBodyLimit::max(MAX_QBIT_DEFAULT_BODY_BYTES))
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            qbit_idempotency_guard,
-        ))
-        .route_layer(middleware::from_fn_with_state(state, qbit_auth_guard))
+        // One pass over the route table. The authentication guard
+        // stays outside idempotency so rejected requests cannot replay.
+        .route_layer(
+            tower::ServiceBuilder::new()
+                .layer(middleware::from_fn_with_state(state.clone(), qbit_auth_guard))
+                .layer(middleware::from_fn_with_state(state, qbit_idempotency_guard)),
+        )
 }
 
 async fn qbit_idempotency_guard(
