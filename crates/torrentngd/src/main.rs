@@ -37,6 +37,7 @@ use rt_session::SessionRegistry;
 mod automation;
 mod export;
 mod migrate;
+mod remote;
 mod requirements;
 
 // `tikv-jemalloc-sys` reads this compile-time config before main(). It only
@@ -422,7 +423,12 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         local_webui_session_token.clone(),
     );
     let jobs = jobs.map(|plan| (plan, torrentng_api_state.clone()));
-    let torrentng_api_router = rt_api_native::router::build_router(torrentng_api_state);
+    let torrentng_api_router =
+        rt_api_native::router::build_router(torrentng_api_state).merge(remote::router(
+            &config.daemon.session_dir,
+            &config.auth.api_tokens,
+            grants.clone(),
+        )?);
 
     let shutdown_notify = Arc::new(Notify::new());
     let resource_failure = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -773,6 +779,15 @@ async fn daemon_auth_guard(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
+    // Exchange is independently authenticated by an expiring, high-entropy
+    // bearer. Never pass it on to a compatibility router or a cookie session.
+    if path == remote::CLAIM
+        && req.method() == axum::http::Method::POST
+        && !auth.api_tokens.is_empty()
+        && bearer_token(req.headers()).is_some_and(|s| s.starts_with("tng-invite-"))
+    {
+        return next.run(req).await;
+    }
     if let Some(permitted) =
         bearer_token(req.headers()).and_then(|t| auth.grants.permits(&t, req.method(), path))
     {
@@ -780,6 +795,11 @@ async fn daemon_auth_guard(
             return (StatusCode::FORBIDDEN, "action outside token scope").into_response();
         }
         return next.run(req).await;
+    }
+    if bearer_token(req.headers())
+        .is_some_and(|t| t.starts_with("tng-device-") && !api_token_allowed(&auth.api_tokens, &t))
+    {
+        return daemon_unauthorized();
     }
     if auth.api_tokens.is_empty() {
         if daemon_public_path(path) {

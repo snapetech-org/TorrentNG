@@ -3,6 +3,7 @@
 use axum::http::Method;
 use rt_api_model::api_token_allowed;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -72,7 +73,10 @@ impl Grant {
 }
 
 #[derive(Default)]
-pub struct Grants(RwLock<Vec<Arc<Grant>>>);
+pub struct Grants {
+    configured: RwLock<Vec<Arc<Grant>>>,
+    paired: RwLock<Vec<Arc<Grant>>>,
+}
 
 impl Grants {
     pub fn load(path: &Path, admins: &[String]) -> Result<Self, &'static str> {
@@ -125,18 +129,42 @@ impl Grants {
                 _ => return Err("only inbox roles require an absolute destination"),
             }
         }
-        Ok(Self(RwLock::new(items.into_iter().map(Arc::new).collect())))
+        Ok(Self {
+            configured: RwLock::new(items.into_iter().map(Arc::new).collect()),
+            ..Self::default()
+        })
     }
     /// Publish a complete validated set to both authorization gates. I/O
     /// never holds the lock. A missing or invalid file withdraws all grants.
     pub fn reload(&self, path: &Path, admins: &[String]) -> Result<(), &'static str> {
         let fresh = Self::load(path, admins);
-        let mut grants = self.0.write().map_err(|_| "scoped tokens lock failed")?;
+        let mut grants = self
+            .configured
+            .write()
+            .map_err(|_| "scoped tokens lock failed")?;
         grants.clear();
         *grants = fresh?
-            .0
+            .configured
             .into_inner()
             .map_err(|_| "scoped tokens lock failed")?;
+        Ok(())
+    }
+
+    /// Pairing records contain only SHA-256 digests. Never compare a digest
+    /// supplied as a bearer to a stored digest without first hashing it.
+    pub fn set_devices(&self, data: &[u8]) -> Result<(), &'static str> {
+        let validated = Self::parse(data, &[])?;
+        let items = validated
+            .configured
+            .into_inner()
+            .map_err(|_| "device lock")?;
+        if items
+            .iter()
+            .any(|g| g.token.len() != 64 || !g.token.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("invalid device fingerprint");
+        }
+        *self.paired.write().map_err(|_| "device lock")? = items;
         Ok(())
     }
 
@@ -147,7 +175,26 @@ impl Grants {
     }
 
     pub(crate) fn find(&self, token: &str) -> Option<Arc<Grant>> {
-        self.0
+        if token.starts_with("tng-device-") {
+            let hash = Sha256::digest(token.as_bytes()).iter().fold(
+                String::with_capacity(64),
+                |mut s, b| {
+                    use std::fmt::Write;
+                    let _ = write!(s, "{b:02x}");
+                    s
+                },
+            );
+            if let Some(device) = self
+                .paired
+                .read()
+                .ok()?
+                .iter()
+                .find(|g| api_token_allowed(std::slice::from_ref(&g.token), &hash))
+            {
+                return Some(device.clone());
+            }
+        }
+        self.configured
             .read()
             .ok()?
             .iter()

@@ -182,7 +182,7 @@ impl Plan {
         let raw = rt_storage::read_file_no_follow_limited(path, 256 * 1024)?;
         Self::parse(&raw)
     }
-    fn parse(raw: &[u8]) -> Result<Self> {
+    pub(crate) fn parse(raw: &[u8]) -> Result<Self> {
         // Keep feed credentials and paths out of startup errors.
         let plan: Self = serde_json::from_slice(raw)
             .map_err(|e| anyhow::anyhow!("invalid automation settings at line {}", e.line()))?;
@@ -377,7 +377,7 @@ impl Api {
         Ok(serde_json::from_slice(&raw)?)
     }
 }
-fn ledger(root: &Path) -> Result<Connection> {
+pub(crate) fn ledger(root: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(
         root.join("automation.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -413,7 +413,7 @@ fn prune_inbox(db: &Connection, now: i64) -> Result<()> {
 
 // A rowid cursor keeps a new scan from shifting the next page. The inbox is
 // bounded, so match Unicode titles in Rust instead of SQLite's ASCII lower().
-fn inbox_page(db: &Connection, query: &str, before: i64) -> Result<Vec<Value>> {
+pub(crate) fn inbox_page(db: &Connection, query: &str, before: i64) -> Result<Vec<Value>> {
     ensure!(query.len() <= 4096 && before > 0, "invalid inbox search");
     let needle = query.trim().to_lowercase();
     let mut stmt = db.prepare(

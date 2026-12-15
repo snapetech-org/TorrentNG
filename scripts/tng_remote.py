@@ -1,0 +1,140 @@
+"""Pair one service or manage a live automation plan. Never print credentials."""
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from urllib.error import HTTPError
+
+from tng_ops import API, V1, valid_endpoint
+from tng_targets import profile_token
+
+
+@contextlib.contextmanager
+def private_output(path):
+    # Reserve before spending a one-use invitation.
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            yield stream
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def private_json(path):
+    info = path.lstat()
+    if (
+        path.is_symlink()
+        or not path.is_file()
+        or info.st_size > 2**20
+        or (os.name == "posix" and info.st_mode & 0o077)
+    ):
+        raise ValueError("Use a private regular file")
+    return json.loads(path.read_text(encoding="utf8"))
+
+
+def execute(args):
+    server = args.url.rstrip("/")
+    parts = valid_endpoint(server)
+    if parts.query or parts.fragment or any(c in server for c in "\\?#"):
+        raise ValueError("Use an unambiguous endpoint")
+    devices = V1 + "/devices"
+    jobs = V1 + "/automation/"
+    if args.action == "claim":
+        invitation = private_json(args.input)
+        if invitation["server"] != server:
+            raise ValueError("Server mismatch")
+        with private_output(args.output) as out:
+            response = API(server, invitation["invitation"])(devices + "/claim", "POST")
+            out.write(response.pop("token") + "\n")
+        return response
+    if args.token_file is None:
+        raise ValueError("Missing token")
+    api = API(
+        server,
+        profile_token(Path.cwd(), {"url": server, "token_file": args.token_file}),
+    )
+    if args.action == "invite":
+        with private_output(args.output) as out:
+            result = api(
+                devices,
+                "POST",
+                {
+                    "actor": args.name,
+                    "role": args.role,
+                    "destination": args.destination,
+                },
+            )
+            json.dump(dict(result, server=server), out)
+            result.pop("invitation")
+        return result
+    if args.action == "devices":
+        return api(devices)
+    if args.action in ("revoke", "retry"):
+        if not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", args.name) or args.name in (
+            ".",
+            "..",
+        ):
+            raise ValueError("Invalid identifier")
+        if args.action == "retry":
+            return api(jobs + "retry/" + args.name, "POST")
+        return api(devices + "/" + args.name, "DELETE")
+    if args.action == "pull":
+        with private_output(args.output) as out:
+            data = api(jobs + "plan")
+            json.dump(dict(data, server=server), out, indent=2, ensure_ascii=False)
+        return {"revision": data["revision"]}
+    if args.action == "apply":
+        data = private_json(args.input)
+        if data.pop("server") != server:
+            raise ValueError("Server mismatch")
+        return api(jobs + "plan", "PUT", data)
+    if args.action == "inbox":
+        return api(jobs + "inbox", "POST", {"query": args.query, "before": args.before})
+    return api(jobs + "status")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--url", required=True)
+    p.add_argument(
+        "--token-file", type=Path, help="Administrator API token except for claim"
+    )
+    sub = p.add_subparsers(dest="action", required=True)
+    invite = sub.add_parser("invite")
+    invite.add_argument("name")
+    invite.add_argument("role", choices=["viewer", "operator", "inbox"])
+    invite.add_argument("output", type=Path)
+    invite.add_argument("--destination", help="Required for inbox")
+    claim = sub.add_parser("claim")
+    claim.add_argument("input", type=Path)
+    claim.add_argument("output", type=Path)
+    sub.add_parser("devices")
+    sub.add_parser("revoke").add_argument("name")
+    sub.add_parser("pull").add_argument("output", type=Path)
+    sub.add_parser("apply").add_argument("input", type=Path)
+    sub.add_parser("status")
+    inbox = sub.add_parser("inbox")
+    inbox.add_argument("--query", default="")
+    inbox.add_argument("--before", type=int)
+    sub.add_parser("retry").add_argument("name")
+    print(json.dumps(execute(p.parse_args()), indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except HTTPError as exc:
+        sys.exit(
+            f"Server rejected request (HTTP {exc.code}). Check role, revision, or invitation."
+        )
+    except (OSError, KeyError, ValueError, TypeError):
+        sys.exit(
+            "Check URL, private input and a new output path. No credentials printed."
+        )
