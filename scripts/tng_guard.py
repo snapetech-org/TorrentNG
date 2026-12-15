@@ -65,7 +65,10 @@ def validate(plan):
             "bad volume ID",
         )
     if vpn is not None:
-        check(set(vpn) == {"namespace", "interface", "dns", "api_port"}, "incomplete VPN configuration")
+        check(
+            set(vpn) == {"namespace", "interface", "dns", "api_port"},
+            "incomplete VPN configuration",
+        )
         for name in (vpn["namespace"], vpn["interface"]):
             check(
                 re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,14}", name) and name != "lo",
@@ -118,6 +121,16 @@ table inet torrentng_guard {{
 """
 
 
+def check_tunnel(link):
+    kind = link.get("linkinfo", {}).get("info_kind")
+    flags = set(link.get("flags", []))
+    check(kind in {"wireguard", "tun"} and "UP" in flags, "VPN device unavailable")
+    # A persistent TUN device can remain administratively up after its
+    # userspace process has disconnected. TAP also reports info_kind=tun.
+    if kind == "tun":
+        check({"LOWER_UP", "POINTOPOINT"} <= flags, "TUN carrier unavailable")
+
+
 def enter_network(vpn):
     path = Path("/run/netns") / vpn["namespace"]
     # Hold the same namespace descriptor across the identity check and setns.
@@ -131,13 +144,11 @@ def enter_network(vpn):
         os.close(fd)
     links = json.loads(command("ip", "-j", "-d", "link", "show"))
     check(
-        {x["ifname"] for x in links} == {"lo", vpn["interface"]}, "need a dedicated VPN-only namespace"
+        {x["ifname"] for x in links} == {"lo", vpn["interface"]},
+        "need a dedicated VPN-only namespace",
     )
     link = next(x for x in links if x["ifname"] == vpn["interface"])
-    check(
-        link.get("linkinfo", {}).get("info_kind") in {"wireguard", "tun"} and "UP" in link["flags"],
-        "VPN device unavailable",
-    )
+    check_tunnel(link)
     for dns in vpn["dns"]:
         routes = json.loads(command("ip", "-j", "route", "get", dns))
         check(routes and routes[0].get("dev") == vpn["interface"], "DNS is not routed via VPN")
@@ -195,7 +206,9 @@ def probe_volume(volume, write):
         check(not os.fstatvfs(fd).f_flag & os.ST_RDONLY, "volume is read-only")
         if write:
             name = ".torrentng-probe-" + secrets.token_hex(12)
-            test = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            test = os.open(
+                name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd
+            )
             try:
                 check(os.write(test, b"probe") == 5, "volume write failed")
                 os.fsync(test)
@@ -271,7 +284,8 @@ def supervise(settings, work, seconds):
         )
         lines = Path("/etc/nsswitch.conf").read_text().splitlines()
         (work / "nsswitch.conf").write_text(
-            "\n".join(l for l in lines if not re.match(r"^\s*hosts\s*:", l)) + "\nhosts: files dns\n"
+            "\n".join(l for l in lines if not re.match(r"^\s*hosts\s*:", l))
+            + "\nhosts: files dns\n"
         )
     (work / "requirements").write_text(json.dumps(requirement))
     (work / "ready").touch()

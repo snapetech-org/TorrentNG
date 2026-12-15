@@ -11,6 +11,18 @@ if sys.platform == "linux":
 
 @unittest.skipUnless(sys.platform == "linux", "Linux namespaces")
 class Policy(unittest.TestCase):
+    def test_tun_requires_carrier_and_point_to_point(self):
+        tun = {"linkinfo": {"info_kind": "tun"}}
+        guard.check_tunnel({**tun, "flags": ["UP", "LOWER_UP", "POINTOPOINT"]})
+        for flags in (
+            ["UP", "POINTOPOINT"],
+            ["UP", "BROADCAST", "LOWER_UP"],
+            ["POINTOPOINT", "LOWER_UP"],
+        ):
+            with self.assertRaises(ValueError):
+                guard.check_tunnel({**tun, "flags": flags})
+        guard.check_tunnel({"linkinfo": {"info_kind": "wireguard"}, "flags": ["UP"]})
+
     def test_unsafe_network_policy_rejected(self):
         vpn = {"namespace": "tng", "interface": "wg0", "api_port": 8080, "dns": ["10.9.0.1"]}
         guard.validate({"vpn": vpn})

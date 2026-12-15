@@ -84,7 +84,9 @@ and stop `torrentng-api.service`.
 ## Failure behaviour
 
 * The launcher rejects the host namespace, extra links, inactive devices and
-  off-tunnel DNS routes. Before daemon startup it atomically replaces its own
+  off-tunnel DNS routes. A TUN device must be point-to-point and have
+  carrier. The supervisor stops the daemon when a persistent TUN loses
+  its userspace queue. A TAP adapter does not qualify. Before daemon startup it atomically replaces its own
   `inet torrentng_guard` table in the dedicated namespace. Both IP families
   default to drop. Outgoing traffic needs the validated interface index or a
   loopback TCP connection to the configured API. There is no fallback route
@@ -120,6 +122,14 @@ unprivileged proxy and checks both valid and invalid credentials.
 sudo python3 scripts/qualify_guard.py --daemon /usr/local/bin/torrentngd --user torrentng
 ```
 
+Append `--tun` to exercise two real Linux TUN interfaces and a local
+userspace relay instead of WireGuard. This path needs the tun module,
+`/dev/net/tun` and iproute2 with tuntap support. It checks normal traffic,
+alternate routes, interface loss and recovery, then closes the queues
+while the persistent device is still up. The daemon must stop. This
+disposable relay only exercises packet flow within the isolated guest.
+It provides no encryption or external VPN connection.
+
 Use `--storage /mnt/disposable-share` to repeat the checks on an existing
 test mount. The script creates a temporary subdirectory. The service account
 must be able to write there. It bind-mounts that subdirectory privately, checks
@@ -129,9 +139,22 @@ progress. A one-byte change to the test file must fail verification. The final
 recheck must accept the repaired file.
 
 These checks passed on Linux 6.12 with NFSv4.2 and SMB 3.1.1. The client and
-server ran in the same guest for each test. The mount transitions exercise
-local recovery. A physical NAS reboot, a stalled remote server and an
-interrupted cross-volume move still need separate tests.
+server ran in the same guest for each test. A second NFS run interrupted
+the guest's loopback NFS transport while the hard mount remained present.
+The firewall counted 27 dropped packets. The daemon stopped, stayed down
+for the observation period, then returned with a new process and verified
+the payload after connectivity was restored.
+
+To coordinate a storage interruption in a disposable lab, add
+`--outage-signals /absolute/empty-local-folder` alongside `--storage`.
+The test creates `ready` after validating recovery from remount. The lab
+controller takes its test server offline and creates `offline`. The test
+allows 75 seconds for shutdown and checks four seconds without a new
+daemon. It creates `restore` when the controller should restore service.
+Once connectivity returns, the controller creates `online`. Provide an
+independent recovery timeout on the lab controller so an interrupted
+test cannot leave storage offline. Keep this coordination directory off
+the test volume.
 
 This mode is specific to Linux. The standalone `TORRENTNG_REQUIREMENTS_FILE`
 check only monitors prerequisites. It does not install kernel rules or pin
@@ -143,6 +166,6 @@ a kernel NFSv4.2 export. Checks covered loopback API access, service UID,
 DNS lookup through the daemon's resolver and network namespaces, IPv6
 delivery, rejected UDP fallback on both address families, tunnel teardown
 and recovery, mount detachment, wrong-volume refusal, read-only refusal
-and restart with the correct writable NFS mount. This is a virtual
-single-host test. A physical NAS outage, sustained unreachable storage,
-SMB and a commercial VPN provider were outside that run.
+and restart with the correct writable NFS mount. Follow-up runs exercised
+WireGuard with SMB and TUN with NFS. Physical NAS power loss, prolonged
+outages on separate machines and commercial VPN providers remain untested.

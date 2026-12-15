@@ -2,17 +2,19 @@
 """Run as root on a disposable Linux test VM. Creates private network and mount namespaces."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import pwd
 import secrets
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -128,24 +130,50 @@ def verify_payload(api, uri, remaining):
     )
 
 
-def test(root, args):
-    guard.check(not os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"), "need private network")
-    guard.check(not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt"), "need private mounts")
-    account = pwd.getpwnam(args.user)
-    root.chmod(0o755)
+@contextmanager
+def tun_pair(local, remote):
+    # This test only relays IP packets between two private namespaces. It
+    # exercises a real Linux TUN interface, without an external VPN service.
+    with ExitStack() as stack:
+        fds = []
+        for name in (local, remote):
+            run("ip", "tuntap", "add", "dev", name, "mode", "tun")
+            fd = os.open("/dev/net/tun", os.O_RDWR)
+            stack.callback(os.close, fd)
+            # TUNSETIFF, IFF_TUN | IFF_NO_PI from linux/if_tun.h.
+            fcntl.ioctl(
+                fd,
+                getattr(fcntl, "TUNSETIFF", 0x400454CA),
+                struct.pack("16sH22x", name.encode(), 0x1001),
+            )
+            fds.append(fd)
+        pump = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                """import errno, os, select, sys
+a,b=map(int,sys.argv[1:])
+while True:
+    for fd in select.select([a,b],[],[])[0]:
+        try:
+            packet=os.read(fd,65536)
+            if not packet:sys.exit(1)
+            os.write(b if fd==a else a,packet)
+        except OSError as e:
+            if e.errno not in (errno.ENETDOWN,errno.EIO):raise
+""",
+                *map(str, fds),
+            ],
+            pass_fds=fds,
+        )
+    try:
+        yield pump
+    finally:
+        guard.stop(pump)
 
-    def ip(*params):
-        return run("ip", *params)
 
-    def vpn(*params):
-        return ip("-n", "tng-test", *params)
-
-    # All mounts and network changes are confined to this disposable process tree.
-    run("mount", "-t", "tmpfs", "tmpfs", "/run")
-    Path("/run/netns").mkdir()
-    ip("link", "set", "lo", "up")
-    ip("netns", "add", "tng-test")
-    vpn("link", "set", "lo", "up")
+def wireguard_pair(ip):
     keys = {}
     for name in ("wg0", "wg1"):
         ip("link", "add", name, "type", "wireguard")
@@ -183,13 +211,43 @@ def test(root, args):
         "endpoint",
         "127.0.0.1:45000",
     )
-    ip("link", "set", "wg0", "netns", "tng-test")
-    for fn, name, index in ((ip, "wg1", 2), (vpn, "wg0", 1)):
+
+
+def test(root, args):
+    with ExitStack() as stack:
+        exercise(root, args, stack)
+
+
+def exercise(root, args, stack):
+    guard.check(not os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"), "need private network")
+    guard.check(not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt"), "need private mounts")
+    account = pwd.getpwnam(args.user)
+    root.chmod(0o755)
+
+    def ip(*params):
+        return run("ip", *params)
+
+    def vpn(*params):
+        return ip("-n", "tng-test", *params)
+
+    # All mounts and network changes are confined to this disposable process tree.
+    run("mount", "-t", "tmpfs", "tmpfs", "/run")
+    Path("/run/netns").mkdir()
+    ip("link", "set", "lo", "up")
+    ip("netns", "add", "tng-test")
+    vpn("link", "set", "lo", "up")
+    local, remote = ("tun0", "tun1") if args.tun else ("wg0", "wg1")
+    if args.tun:
+        pair = stack.enter_context(tun_pair(local, remote))
+    else:
+        wireguard_pair(ip)
+    ip("link", "set", local, "netns", "tng-test")
+    for fn, name, index in ((ip, remote, 2), (vpn, local, 1)):
         fn("link", "set", name, "up")
         fn("address", "add", f"10.9.0.{index}/24", "dev", name)
         fn("-6", "address", "add", f"fd09::{index}/64", "dev", name, "nodad")
     for family in ("-4", "-6"):
-        vpn(family, "route", "add", "default", "dev", "wg0", "metric", "100")
+        vpn(family, "route", "add", "default", "dev", local, "metric", "100")
     data, wrong, mount, state = [root / k for k in ("volume", "wrong", "mount", "state")]
     if args.storage:
         data = args.storage / "volume"
@@ -207,7 +265,7 @@ def test(root, args):
                 "volumes": [{"marker": str(mount / ".id"), "expected": "original"}],
                 "vpn": {
                     "namespace": "tng-test",
-                    "interface": "wg0",
+                    "interface": local,
                     "api_port": 18080,
                     "dns": ["10.9.0.2"],
                 },
@@ -325,7 +383,7 @@ except OSError:print('wait')""").strip()
                 guard.check(client.wait(12) == 0, "DNS response failed")
             finally:
                 guard.stop(client)
-        print("PASS WireGuard IPv4, DNS resolution and IPv6 transfer", flush=True)
+        print(f"PASS {local} IPv4, DNS resolution and IPv6 transfer", flush=True)
         inside("""import subprocess,socket,errno
 def ip(*cmd):subprocess.run(['ip',*cmd],check=True)
 import json
@@ -348,13 +406,14 @@ for family,addr in ((socket.AF_INET,'192.0.2.2'),(socket.AF_INET6,'2001:db8::2')
         conn.setblocking(False)
         conn.connect_ex((addr,port))
         if dropped() <= before:raise RuntimeError('TCP fallback connection was not filtered')
-ip('link','set','wg0','down')""")
+""")
+        vpn("link", "set", local, "down")
         wait(lambda: not daemon(), "tunnel loss")
         print("PASS alternate routes blocked for both families and service stopped", flush=True)
         vpn("link", "del", "fallback")
-        vpn("link", "set", "wg0", "up")
+        vpn("link", "set", local, "up")
         for family in ("-4", "-6"):
-            vpn(family, "route", "replace", "default", "dev", "wg0", "metric", "100")
+            vpn(family, "route", "replace", "default", "dev", local, "metric", "100")
         wait(healthy, "tunnel return")
         second = daemon()
         guard.check(second != first, "expected fresh instance")
@@ -377,7 +436,8 @@ ip('link','set','wg0','down')""")
             uri = "/api/v1/torrents/" + api.add(torrent)
             verify_payload(api, uri, 0)
         print("PASS verified torrent on mounted storage", flush=True)
-        run("umount", mount)
+        # Simulate removal even when a probe has the disposable bind mount open.
+        run("umount", "-l", mount)
         # The daemon still sees the detached mount during the detection window.
         old = Path(f"/proc/{second}/root") / mount.relative_to("/")
         if old.exists():
@@ -386,7 +446,7 @@ ip('link','set','wg0','down')""")
         wait(lambda: not daemon(), "storage stop")
         time.sleep(5)
         guard.check(not daemon() and list(wrong.iterdir()) == [wrong / ".id"], "wrong disk used")
-        run("umount", mount)
+        run("umount", "-l", mount)
         guard.check(not list(mount.iterdir()), "underlying directory was written")
         run("mount", "--bind", data, mount)
         run("mount", "-o", "remount,bind,ro", mount)
@@ -401,11 +461,41 @@ ip('link','set','wg0','down')""")
             verify_payload(api, uri, len(payload))
             write_payload(account, path, payload)
             verify_payload(api, uri, 0)
-        print("PASS restored torrent, detected same-size corruption and verified repair", flush=True)
+        print(
+            "PASS restored torrent, detected same-size corruption and verified repair", flush=True
+        )
         print(
             "PASS missing, foreign and read-only storage refused and original storage restored",
             flush=True,
         )
+        if args.outage_signals:
+            # A separate lab fixture owns the server and network. Only
+            # coordinate through local files while the mount is unreachable.
+            signals = args.outage_signals
+            previous = daemon()
+            guard.check(previous is not None, "missing daemon before storage fault")
+            (signals / "ready").touch(exist_ok=False)
+            wait(lambda: (signals / "offline").exists(), "lab storage outage")
+            try:
+                wait(lambda: not daemon(), "guarded stop during storage outage", 75)
+                for _ in range(8):
+                    guard.check(not daemon(), "replacement launched on offline volume")
+                    time.sleep(0.5)
+            finally:
+                (signals / "restore").touch(exist_ok=False)
+            wait(lambda: (signals / "online").exists(), "lab storage return")
+            wait(healthy, "stable storage after outage", 150)
+            guard.check(daemon() != previous, "expected a fresh storage session")
+            with api_network():
+                guard.check(api.call(uri)["amount_left"] == 0, "lost progress after outage")
+                verify_payload(api, uri, 0)
+            guard.check(path.read_bytes() == payload, "payload changed during outage")
+            print("PASS stalled volume stopped service and restored verified session", flush=True)
+        if args.tun:
+            # Drop the queues while the persistent device and routes remain.
+            guard.stop(pair)
+            wait(lambda: not daemon(), "TUN carrier loss")
+            print("PASS TUN carrier loss with persistent link", flush=True)
     finally:
         guard.stop(proc)
         subprocess.run(["umount", "-l", str(mount)], check=False)
@@ -416,10 +506,18 @@ if __name__ == "__main__":
     parser.add_argument("--daemon", type=Path, required=True)
     parser.add_argument("--user", required=True)
     parser.add_argument(
+        "--tun", action="store_true", help="Exercise real Linux TUN queues instead of WireGuard"
+    )
+    parser.add_argument(
         "--storage", type=Path, help="create a disposable volume fixture on this mounted filesystem"
     )
     parser.add_argument(
         "--proxy", type=Path, help="also test an absolute path to systemd-socket-proxyd"
+    )
+    parser.add_argument(
+        "--outage-signals",
+        type=Path,
+        help="coordinate a lab storage outage via an empty local directory",
     )
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     opts = parser.parse_args()
@@ -439,6 +537,16 @@ if __name__ == "__main__":
                 *sys.argv,
                 "--isolated",
             ],
+        )
+    if opts.outage_signals:
+        control = opts.outage_signals
+        guard.check(
+            opts.storage
+            and control.is_absolute()
+            and control.is_dir()
+            and not any(control.iterdir())
+            and not control.resolve().is_relative_to(opts.storage.resolve()),
+            "choose a fresh local signal directory outside the test volume",
         )
     with tempfile.TemporaryDirectory() as folder:
         if opts.storage:
