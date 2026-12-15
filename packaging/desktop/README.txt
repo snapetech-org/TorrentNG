@@ -13,6 +13,11 @@ need Python 3.11 or newer. Set TORRENTNG_PYTHON to an absolute interpreter path
 to use a virtual environment. See the desktop guide below for additional
 dependencies. Recurring jobs stop on Quit. Current rate limits stay in effect.
 
+Portable Linux users can run python3 -I manage.py install from the verified
+bundle. Launch ~/.local/bin/torrentng-desktop. Quit before upgrading. Use
+rollback or uninstall in place of install to switch back or remove managed
+binaries. Session data is separate. See the guide before downgrading.
+
 Settings live in:
   Linux    ~/.config/torrentng-desktop/config.toml
   macOS    ~/Library/Application Support/TorrentNG Desktop/config.toml

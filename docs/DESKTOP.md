@@ -45,6 +45,31 @@ extra setup. Linux needs a working OpenGL/EGL driver (`libgl1`/`libegl1`) and
 `libxkbcommon`; Wayland and X11 are both supported. The macOS build is only
 ad-hoc signed (not notarised): on first launch use right-click → Open.
 
+### Portable Linux upgrades
+
+Verify the download, unpack it and quit Desktop. From the extracted directory
+run `python3 -I manage.py install` to install this version under your home
+directory. Launch `~/.local/bin/torrentng-desktop`. The same command in a newer
+bundle retains the old program and switches the launcher. Run
+`python3 -I manage.py rollback` to switch back to the previous program, or
+`python3 -I manage.py uninstall` to remove the managed builds. The manager also
+lives under `~/.local/share/torrentng-desktop-releases/current/`.
+
+These commands only manage portable binaries. They preserve sessions, settings,
+downloads and unrelated files. They stop on a modified bundle or conflicting
+launcher. Stored builds use additional disk space until uninstalled. Back up your
+session before upgrading. Downgrading the executable does not reverse a database
+migration. Use your distribution package manager for a .deb installation.
+
+### Verify signatures
+
+Check which signatures are actually present for the release. A Linux `.sig`
+sidecar can be checked with an independently trusted PEM public key using
+`openssl dgst -sha256 -verify trusted.pem -signature package.sig package`.
+Substitute the full filenames. The [packaging guide](../packaging/desktop/SIGNING.md)
+describes the build options. Local signing support alone does not mean a published
+release is signed or notarized.
+
 ## First run
 
 Choose where torrents run:

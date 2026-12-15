@@ -11,10 +11,49 @@ set -euo pipefail
 kind="${1:?kind}"; suffix="${2:?suffix}"; tag="${3:?tag}"
 desktop_bin="${4:?desktop binary}"; engine_bin="${5:?engine binary}"; out="${6:?outdir}"
 here="$(cd "$(dirname "$0")" && pwd)"
+# Never fall back to unsigned output if a trusted signature was requested.
+case "${TNG_REQUIRE_SIGNING:-0}" in 0|1) ;; *) echo 'TNG_REQUIRE_SIGNING must be 0 or 1' >&2; exit 2;; esac
+case "$kind" in
+  macos)
+    identity="${TNG_MAC_SIGN_IDENTITY:-}"
+    if [[ -n "$identity" && "$identity" != "Developer ID Application: "* ]]; then
+        echo 'Use the full Developer ID Application identity' >&2; exit 2
+    fi
+    if [[ -n "${TNG_NOTARY_PROFILE:-}" && -z "$identity" ]]; then
+        echo 'Notarization requires TNG_MAC_SIGN_IDENTITY' >&2; exit 2
+    fi
+    ;;
+  windows)
+    identity="${TNG_WINDOWS_CERT_SHA1:-}"
+    if [[ -n "$identity" || -n "${TNG_WINDOWS_TIMESTAMP_URL:-}" ]]; then
+        if [[ ! "$identity" =~ ^[a-fA-F0-9]{40}$ || "${TNG_WINDOWS_TIMESTAMP_URL:-}" != https://?* ]]; then
+            echo 'Set a certificate thumbprint and HTTPS timestamp service' >&2; exit 2
+        fi
+    fi
+    ;;
+  linux)
+    identity="${TNG_LINUX_SIGNING_KEY:-}"
+    if [[ -n "$identity" || -n "${TNG_LINUX_PUBLIC_KEY:-}" ]]; then
+        if [[ ! -f "$identity" || ! -f "${TNG_LINUX_PUBLIC_KEY:-}" ]]; then
+            echo 'Supply a Linux signing key and trusted verification key' >&2; exit 2
+        fi
+    fi
+    ;;
+  *) echo 'Unknown desktop platform' >&2; exit 2 ;;
+esac
+if [[ "${TNG_REQUIRE_SIGNING:-0}" == 1 && -z "$identity" ]]; then
+    echo "Missing signing identity for $kind" >&2; exit 2
+fi
+[[ "$suffix" =~ ^[A-Za-z0-9_.-]+$ && "$tag" =~ ^[A-Za-z0-9_.+-]+$ ]] || { echo 'Invalid package name' >&2; exit 2; }
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
+# Publish only when every requested signing and verification step has passed.
+destination="$out"
+out="$stage/artifacts"
+mkdir -p "$out"
+
 
 # v20261012-3 / v1.2.3 -> 20261012.3 / 1.2.3 (same rule as the PPA).
 version="${tag#main-}"; version="${version#v}"; version="${version//-/.}"
@@ -36,6 +75,7 @@ case "$kind" in
     install -m755 "$engine_bin" "$d/torrentngd"
     install -m644 "$here/torrentng-desktop.desktop" "$here/torrentng-desktop.svg" "$here/README.txt" "$d/"
     install_library_tools "$d/tools"
+    install -m644 "$here/manage.py" "$d/manage.py"
     tar -czf "$out/$name.tar.gz" -C "$stage" "$name"
 
     case "$suffix" in
@@ -60,6 +100,7 @@ Architecture: ${arch}
 Maintainer: TorrentNG <noreply@users.noreply.github.com>
 Depends: libc6, libgl1 | libegl1, libxkbcommon0
 Recommends: xdg-desktop-portal
+Suggests: python3 (>= 3.11)
 Description: TorrentNG Desktop - native torrent client
  Native desktop client for the TorrentNG engine. Includes a private copy of
  torrentngd for local use and can also connect to a remote TorrentNG server.
@@ -74,10 +115,24 @@ CONTROL
     install -m755 "$engine_bin" "$app/Contents/MacOS/torrentngd"
     install_library_tools "$app/Contents/Resources/tools"
     sed "s/@VERSION@/${version}/g" "$here/Info.plist.in" > "$app/Contents/Info.plist"
-    # Ad-hoc signature so the bundle is internally consistent; this is NOT
-    # notarisation (documented in docs/DESKTOP.md).
-    codesign --force --deep --sign - "$app" || echo "codesign unavailable; shipping unsigned" >&2
-    hdiutil create -volname TorrentNG -srcfolder "$app" -ov -format UDZO "$out/$name.dmg" >/dev/null
+    dmg="$out/$name.dmg"
+    if [[ -n "$identity" ]]; then
+        codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/torrentngd"
+        codesign --force --options runtime --timestamp --sign "$identity" "$app"
+    else
+        codesign --force --deep --sign - "$app"
+    fi
+    codesign --verify --deep --strict "$app"
+    hdiutil create -volname TorrentNG -srcfolder "$app" -ov -format UDZO "$dmg" >/dev/null
+    if [[ -n "$identity" ]]; then
+        codesign --force --timestamp --sign "$identity" "$dmg"
+        codesign --verify --strict "$dmg"
+        if [[ -n "${TNG_NOTARY_PROFILE:-}" ]]; then
+            xcrun notarytool submit "$dmg" --keychain-profile "$TNG_NOTARY_PROFILE" --wait
+            xcrun stapler staple "$dmg"
+            xcrun stapler validate "$dmg"
+        fi
+    fi
     ;;
 
   windows)
@@ -88,6 +143,13 @@ CONTROL
     install -m644 "$here/README.txt" "$d/README.txt"
     install -m644 "$here/Register-TorrentNG.ps1" "$d/"
     install_library_tools "$d/tools"
+    if [[ -n "$identity" ]]; then
+        for exe in "$d/TorrentNG.exe" "$d/torrentngd.exe"; do
+            if command -v cygpath >/dev/null; then exe="$(cygpath -w "$exe")"; fi
+            MSYS2_ARG_CONV_EXCL='*' signtool.exe sign /sha1 "$identity" /fd SHA256 /tr "$TNG_WINDOWS_TIMESTAMP_URL" /td SHA256 "$exe"
+            MSYS2_ARG_CONV_EXCL='*' signtool.exe verify /pa /all "$exe"
+        done
+    fi
     python_cmd=python3
     if ! command -v "$python_cmd" >/dev/null 2>&1; then
       python_cmd=python
@@ -107,4 +169,13 @@ PY
 
   *) echo "unknown kind: $kind" >&2; exit 2 ;;
 esac
-ls -l "$out"
+if [[ "$kind" == linux && -n "$identity" ]]; then
+    for package in "$out/"*.deb "$out/"*.tar.gz; do
+        openssl dgst -sha256 -sign "$identity" -out "$package.sig" "$package"
+        openssl dgst -sha256 -verify "$TNG_LINUX_PUBLIC_KEY" -signature "$package.sig" "$package"
+    done
+fi
+for file in "$out"/*; do
+    mv -f "$file" "$destination/"
+done
+ls -l "$destination"
