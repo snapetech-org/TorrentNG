@@ -1481,6 +1481,25 @@ struct PreparedWebseedRange {
 
 const MAX_TRANSFER_COMPLETION_JOBS: usize = 64;
 
+/// Keep the existing leased payload in the bounded peer channel (or the
+/// single webseed task) until a direct-write job can take ownership. The
+/// command, disconnect, timer and completion branches remain independently
+/// pollable even when no input can currently be accepted.
+fn transfer_ingress_open(jobs: usize) -> bool {
+    jobs < MAX_TRANSFER_COMPLETION_JOBS
+}
+
+/// The shared device can be idle while this torrent has no free completion
+/// slots. Use the busier queue when deciding whether to grow a download.
+fn transfer_backlog(device: f64, jobs: usize) -> f64 {
+    if !device.is_finite() {
+        return 1.0;
+    }
+    device
+        .max(jobs as f64 / MAX_TRANSFER_COMPLETION_JOBS as f64)
+        .min(1.0)
+}
+
 #[derive(Debug, Default)]
 struct PendingPieceWork {
     generation: u64,
@@ -3701,6 +3720,7 @@ impl TorrentTask {
         let mut download_demand_generation = download_demand_changes.generation();
 
         loop {
+            let accept_transfer = transfer_ingress_open(self.transfer_jobs.len());
             tokio::select! {
                 command = receive_torrent_command(&mut cmd_rx, &mut pending_command) => {
                     let Some(cmd) = command else {
@@ -4096,7 +4116,7 @@ impl TorrentTask {
                     }
                 }
 
-                Some(event) = self.peer_event_rx.recv() => {
+                Some(event) = self.peer_event_rx.recv(), if accept_transfer => {
                     let had_fresh_requestable = self.picker.has_fresh_requestable();
                     let requestability_changed = matches!(
                         &event,
@@ -4172,7 +4192,7 @@ impl TorrentTask {
                 result = async {
                     let fetch = self.webseed_fetch.as_mut().expect("guarded webseed fetch");
                     (&mut fetch.task).await
-                }, if self.webseed_fetch.is_some() => {
+                }, if self.webseed_fetch.is_some() && accept_transfer => {
                     let fetch = self.webseed_fetch.take().expect("completed webseed fetch");
                     if let Some(fetched) = self.finish_webseed_fetch(fetch, result) {
                         self.handle_webseed_block(fetched.event).await;
@@ -10792,6 +10812,18 @@ mod tests {
     use sha1::{Digest, Sha1};
 
     use super::*;
+
+    #[test]
+    fn transfer_admission_uses_the_busier_queue_and_reopens_after_one_completion() {
+        let cap = MAX_TRANSFER_COMPLETION_JOBS;
+        assert!(transfer_ingress_open(cap - 1));
+        assert!(!transfer_ingress_open(cap));
+        assert!(!transfer_ingress_open(cap + 1));
+        assert_eq!(transfer_backlog(0.25, cap / 2), 0.5);
+        assert_eq!(transfer_backlog(0.75, cap / 2), 0.75);
+        assert_eq!(transfer_backlog(0.0, cap), 1.0);
+        assert_eq!(transfer_backlog(f64::NAN, 0), 1.0);
+    }
 
     #[tokio::test]
     async fn vectored_piece_write_handles_partial_socket_writes() {

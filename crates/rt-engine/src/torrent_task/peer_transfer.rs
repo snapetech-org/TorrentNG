@@ -865,7 +865,7 @@ impl TorrentTask {
             outstanding: handle.outstanding,
             credit_blocks: rate_credit_blocks,
             buffer_blocks,
-            device_backlog,
+            device_backlog: transfer_backlog(device_backlog, self.transfer_jobs.len()),
         };
         let request_target = adaptive_pipeline.min(handle.request_window.window(&window_inputs));
         let additional_request_slots = request_target.saturating_sub(handle.outstanding);
