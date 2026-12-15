@@ -5,6 +5,7 @@ The trace is generated from integer block numbers. An occupied window always
 delays the next burst. Report its lateness instead of silently dropping work.
 """
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, ExitStack
 import hashlib
@@ -174,6 +175,50 @@ def set_limit(item, value, torrent_hash):
         raise RuntimeError(f"Cap readback mismatch, expected {value}, got {actual}")
 
 
+def batch_histogram(lines, verified_bytes):
+    """Aggregate only numeric dimensions and static split reasons, never peer identifiers."""
+    phases = {name: {"payload_bytes": Counter(), "blocks": Counter(), "total_bytes": 0}
+              for name in ("requested", "funded", "prepared", "sent")}
+    boundaries, failures, counts = Counter(), Counter(), Counter()
+    for line in lines:
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row.get("target") != "torrentng::upload_batches":
+            continue
+        event = row["fields"]
+        op = event["operation"]
+        if op == "socket_write":
+            counts["vectored_write_attempts"] += 1
+            continue
+        if op == "aborted":
+            failures[event["reason"]] += event["blocks"]
+            continue
+        if op == "storage_read":
+            boundaries[event["boundary"]] += 1
+            op = "requested"
+        if op not in phases:
+            continue
+        size, blocks = event["wire_bytes"], event["blocks"]
+        if type(size) is not int or type(blocks) is not int or size < 0 or not 0 <= blocks <= 8:
+            raise ValueError("Invalid upload batch")
+        group = phases[op]
+        group["payload_bytes"][size] += 1
+        group["blocks"][blocks] += 1
+        group["total_bytes"] += size
+        if op == "funded":
+            counts["unfunded_blocks"] += event["unfunded"]
+        elif op == "prepared":
+            counts["withheld_blocks"] += event["withheld"]
+        elif op == "sent":
+            counts["write_failures"] += int(event["failed"])
+    totals = [phase["total_bytes"] for phase in phases.values()]
+    if verified_bytes <= 0 or totals != sorted(totals, reverse=True) or totals[-1] < verified_bytes:
+        raise ValueError("Incomplete upload trace. Build with --features seed-diagnostics and use JSON logs.")
+    return dict(phases=phases, boundaries=boundaries, aborted_blocks=failures, counts=counts,
+                verified_payload_bytes=verified_bytes, extra_sent_bytes=totals[-1] - verified_bytes)
+
+
 def trial(args, root):
     fixture = root / "fixture"
     _, torrent, ih, digest = seed.make_fixture(fixture, args.mib * MIB, 20261215)
@@ -182,11 +227,14 @@ def trial(args, root):
         last = source.read()
     kind = "rtorrent" if args.rtorrent else "torrentngd"
     phases = PhasePages() if args.pages else None
+    env = {k: "1" for k, enable in (("TNG_STORAGE_SHARE_PEER_READS", args.share),
+                                    ("TNG_STORAGE_ANON_LARGE_FRAMES", args.anon),
+                                    ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable}
+    if args.batches:
+        env["RUST_LOG"] = "off,torrentng::upload_batches=debug"
     item = seed.start_client(("client", kind, str(args.daemon)), root, fixture, torrent, ih, 30,
         phase_observer=phases.observe if phases else None,
-        env_overrides={k: "1" for k, enable in (("TNG_STORAGE_SHARE_PEER_READS", args.share),
-                                               ("TNG_STORAGE_ANON_LARGE_FRAMES", args.anon),
-                                               ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable},
+        env_overrides=env,
         client_cpus=args.client_cpus, max_peers=max(8, args.peers + 4), upload_limit=args.limit * MIB)
     process = item["process"]
     try:
@@ -225,7 +273,7 @@ def trial(args, root):
             used = (time.clock_gettime_ns(clock) - cpu) * 1e-9
         if phases:
             phases.observe("after_transfer", item["proc_pid"])
-        return dict(pages=phases.summary() if phases else None, anon=args.anon,
+        result = dict(pages=phases.summary() if phases else None, anon=args.anon,
                     binary_sha256=item["binary_sha256"], fixture_sha256=digest, verified=True,
                     mode=args.mode, mib=args.mib, rate=args.rate, limit=args.limit,
                     ready_together=args.ready_together,
@@ -242,6 +290,10 @@ def trial(args, root):
             process.wait()
         finally:
             item["log"].close()
+    if args.batches:
+        with Path(item["log"].name).open(encoding="utf-8") as stream:
+            result["batches"] = batch_histogram(stream, args.mib * args.peers * MIB)
+    return result
 
 
 def main():
@@ -263,6 +315,7 @@ def main():
     p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
     p.add_argument("--anon", action="store_true", help="Use Linux anonymous verification frames")
     p.add_argument("--share", action="store_true")
+    p.add_argument("--batches", action="store_true", help="Diagnostic JSON batch events, requires seed-diagnostics")
     p.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
     p.add_argument("--timeout", type=int, default=60)
     a = p.parse_args()
@@ -270,8 +323,8 @@ def main():
             and 0 <= a.limit <= 1024 and 0 <= a.change <= 1024 and 0 <= a.cancel_every <= 65536
             and 0 <= a.join_ms <= 10000 and 1 <= a.timeout <= 3600):
         p.error("Invalid workload size, concurrency, timing or rate")
-    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.pace)) or (a.torrent_limit and not a.change):
-        p.error("Only TorrentNG supports --pace, --share, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.pace or a.batches)) or (a.torrent_limit and not a.change):
+        p.error("Only TorrentNG supports --batches, --pace, --share, --anon and --torrent-limit. Use --torrent-limit with --change")
     if a.join_ms and a.ready_together:
         p.error("Staggered joins and a synchronized start are mutually exclusive")
     if a.change and not a.limit:

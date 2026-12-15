@@ -43,7 +43,16 @@ def report(rows, candidate, labels, repeats, cases):
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]
-        context = spec, row["fixture_sha256"], row["seed"], row["client_cpus"]
+        counters = row.get("process")
+        if counters is not None:
+            fields = {"ticks_per_second", "user_ticks", "system_ticks", "syscr", "syscw",
+                      "minor_faults", "major_faults"}
+            if (not isinstance(counters, dict) or set(counters) != fields
+                    or any(type(v) is not int or v < 0 for v in counters.values())
+                    or not counters["ticks_per_second"]):
+                raise ValueError("Invalid process counters")
+        context = (spec, row["fixture_sha256"], row["seed"], row["client_cpus"],
+                   counters["ticks_per_second"] if counters is not None else None)
         if not context[1] or context != config.setdefault(case, context):
             raise ValueError("Different fixture or workload in the same case")
         if row["bytes"] != spec["mib"] * 2**20 * spec["peers"]:

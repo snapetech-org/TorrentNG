@@ -6,6 +6,7 @@ appends one independently verifiable row. An incomplete round stays incomplete.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -23,6 +24,23 @@ def memory(pid):
     raw = Path(f"/proc/{pid}/smaps_rollup").read_text()
     return {key: int(value) for key, value in re.findall(
         r"^(Pss|Pss_File|Rss|Anonymous):\s+(\d+)", raw, re.M)}
+
+
+def process_counters(pid):
+    """Linux process totals, including all threads and descriptors."""
+    path = Path(f"/proc/{pid}")
+    # The parenthesized process name can contain whitespace and ')'.
+    fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+    io = dict(line.split(": ", 1) for line in (path / "io").read_text().splitlines())
+    return dict(user_ticks=int(fields[11]), system_ticks=int(fields[12]),
+                syscr=int(io["syscr"]), syscw=int(io["syscw"]),
+                minor_faults=int(fields[7]), major_faults=int(fields[9]))
+
+
+def process_delta(before, after):
+    if before.keys() != after.keys() or any(after[k] < v for k, v in before.items()):
+        raise ValueError("Inconsistent process samples")
+    return {k: after[k] - v for k, v in before.items()}
 
 
 def counters(path):
@@ -46,7 +64,10 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
     samples, stop = [], threading.Event()
 
     def sample():
-        return {"cpu_ns": time.clock_gettime_ns((~pid << 3) | 2), "monotonic": time.monotonic()}
+        reading = {"cpu_ns": time.clock_gettime_ns((~pid << 3) | 2), "monotonic": time.monotonic()}
+        if args.os_counters:
+            reading["counters"] = process_counters(pid)
+        return reading
 
     def monitor():
         while not stop.is_set():
@@ -99,7 +120,10 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                     peak_kib={k: max(snapshot[k] for snapshot in samples) for k in idle},
                     first_ms=[row["first_payload_delay_seconds"] * 1000
                               for row in result.get("peer_transfers", [result])],
-                    samples=len(samples), storage=jobs)
+                    samples=len(samples), storage=jobs,
+                    process=(dict(ticks_per_second=os.sysconf("SC_CLK_TCK"),
+                                  **process_delta(first["counters"], last["counters"]))
+                             if args.os_counters else None))
     finally:
         stop.set()
         if sampler.ident is not None:
@@ -118,6 +142,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--client", action="append", type=seed.parse_client, required=True)
     p.add_argument("--client-cpus")
+    p.add_argument("--os-counters", action="store_true",
+                   help="Sample Linux process syscall, fault and user/system tick deltas at payload boundaries")
     p.add_argument("--pace", action="append", default=[], help="Allow short pre-admission waits for a lone sender")
     p.add_argument("--share", action="append", default=[], help="Enable pending read sharing for a named variant")
     p.add_argument("--repeats", type=int, default=10)

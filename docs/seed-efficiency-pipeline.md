@@ -453,3 +453,32 @@ measurement after each phase, without polling during the measured interval.
 The seeds have no receivers. The health and row-count times start at process
 launch and include polling delay. The sync time includes reading and decoding
 the body. Loading 50,000 rows can take many minutes.
+
+### Following a batch from dispatch to socket
+
+Use a separate build for detailed traces. Logging can change the cost and
+timing of every dispatch. Leave it off in a speed comparison.
+
+```sh
+cargo build --locked -p torrentngd --features seed-diagnostics
+python3 scripts/native_seed_trace.py target/debug/torrentngd "$scratch" \
+  --batches --mode live --mib 12 --limit 4
+```
+
+The trace enables JSON logs for the upload target only. It reports two
+histograms per phase, one by block count and one by payload bytes. Requested
+bytes refer to the group submitted for rate admission. A retry can therefore
+appear twice. Funded bytes are reserved, prepared bytes reached the peer
+loop, and sent bytes include a partially written final frame. These are
+BitTorrent payload bytes. Protocol headers are excluded. Cancellation can
+leave a prepared block unsent. A receiver's hash covers only useful payload.
+
+The boundary field reports the first condition ending group formation.
+A shorter funded group is counted separately. Unfunded blocks, withheld
+prepared blocks, failed writes and interrupted preparations have distinct
+counts. An attempted vectored write can be retried by the runtime. Use
+`--os-counters` on the separate sweep to sample all Linux process read
+and write call counts, minor and major faults, and user and system CPU
+ticks at the payload boundaries. The measurements include all descriptors.
+Neither measurement identifies physical disk requests or network packets.
+Keep the precise process CPU clock as the primary measure.

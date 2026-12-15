@@ -1,6 +1,7 @@
 """Deterministic tests for the diagnostic clock, identity and page collectors."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import json
 from pathlib import Path
 import socket
 import struct
@@ -14,11 +15,40 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import native_download_window_probe as download
 import native_seed_trace as trace
+import native_seed_sweep as sweep
 import seed_phase_pages as pages
 import seed_phase_symbols as symbols
 
 
 class TransferProbes(unittest.TestCase):
+    def test_counters_are_process_deltas_and_reject_disappearing_or_reversed_data(self):
+        self.assertEqual(sweep.process_delta({"syscw": 40}, {"syscw": 42}), {"syscw": 2})
+        for after in ({}, {"syscw": 39}, {"syscw": 41, "syscr": 1}):
+            with self.assertRaises(ValueError):
+                sweep.process_delta({"syscw": 40}, after)
+
+    def test_upload_histograms_count_partial_writes_and_short_grants(self):
+        def event(op, n, size, **extra):
+            return json.dumps(dict(target="torrentng::upload_batches",
+                                   fields=dict(operation=op, blocks=n, wire_bytes=size, **extra)))
+
+        events = [event("storage_read", 4, 65536, boundary="piece"),
+                  event("funded", 3, 49152, unfunded=1),
+                  event("prepared", 3, 49152, withheld=1),
+                  event("socket_write", 2, 32768),
+                  event("sent", 1, 17000, failed=True)]
+        stats = trace.batch_histogram(events, 16384)
+        self.assertEqual(stats["extra_sent_bytes"], 616)
+        self.assertEqual(stats["phases"]["funded"]["blocks"], {3: 1})
+        self.assertEqual(stats["boundaries"], {"piece": 1})
+        self.assertEqual(stats["counts"], {"unfunded_blocks": 1, "withheld_blocks": 1,
+                                           "write_failures": 1, "vectored_write_attempts": 1})
+        for partial in ([], events[:2], events[1:], events[:1] + events[2:],
+                        events + [event("sent", 9, 18000, failed=False)]):
+            with self.assertRaises(ValueError):
+                trace.batch_histogram(partial, 16384)
+
+
     def test_daemon_ports_are_distinct_and_avoid_active_listeners(self):
         with socket.socket() as other, tempfile.TemporaryDirectory() as tmp:
             other.bind(("127.0.0.1", 0))

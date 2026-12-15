@@ -11,6 +11,7 @@ name = "torrentngd"
 path = "src/main.rs"
 
 [features]
+seed-diagnostics = ["rt-engine/seed-diagnostics"]
 default = ["system-allocator"]
 system-allocator = []
 seed-mmap = ["rt-engine/seed-mmap", "rt-storage/seed-mmap"]

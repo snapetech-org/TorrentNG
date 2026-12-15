@@ -9905,6 +9905,13 @@ where
                     continue;
                 };
                 for _ in &upload_completions.requests { upload_reads.finish_request(); }
+                #[cfg(feature = "seed-diagnostics")]
+                if upload_completions.result.is_err() {
+                    debug!(target: "torrentng::upload_batches", operation = "aborted",
+                        reason = if upload_completions.panicked { "panic" } else if upload_completions.interrupted { "interrupted" } else { "failed" },
+                        blocks = upload_completions.requests.len(),
+                        "upload preparation did not complete");
+                }
                 if upload_completions.panicked {
                     upload_obligations.close();
                     anyhow::bail!("upload read future panicked; closing peer");
@@ -9987,6 +9994,15 @@ where
                     }
                 }
 
+                #[cfg(feature = "seed-diagnostics")]
+                if upload_completions.result.is_ok() {
+                    debug!(target: "torrentng::upload_batches", operation = "prepared",
+                        blocks = upload_completions.admitted,
+                        withheld = upload_completions.admitted.saturating_sub(ready_uploads.len()),
+                        wire_bytes = upload_completions.requests.iter().take(upload_completions.admitted)
+                            .map(|r| u64::from(r.wire_length)).sum::<u64>(),
+                        "prepared upload group");
+                }
                 if !ready_uploads.is_empty() {
                     ready_uploads.reverse();
                     let mut send_cursor = UploadWriteCursor {
@@ -10001,6 +10017,10 @@ where
                     let completed_frames = completed_frames.min(ready_uploads.len());
                     // Settle before fallible protocol/accounting callbacks.
                     // The cursor also charged any partially transmitted frame.
+                    #[cfg(feature = "seed-diagnostics")]
+                    debug!(target: "torrentng::upload_batches", operation = "sent",
+                        blocks = completed_frames, wire_bytes = send_cursor.payload_bytes,
+                        failed = send_error.is_some(), "upload payload written");
                     drop(send_cursor);
                     let mut upload_event_due = false;
                     for index in ready_uploads.into_iter().take(completed_frames) {
@@ -10542,28 +10562,45 @@ fn upload_read_span(upload: &UploadReadContext, request: UploadRequest) -> Optio
     })
 }
 
+fn upload_read_boundary(
+    batch: &[UploadReadSpec],
+    next: &UploadReadSpec,
+    batch_bytes: usize,
+) -> Option<&'static str> {
+    let Some(last) = batch.last() else {
+        return Some("empty");
+    };
+    let (Some(last_span), Some(next_span)) = (&last.span, &next.span) else {
+        return Some("no_span");
+    };
+    if batch.len() >= MAX_UPLOAD_READ_BATCH_BLOCKS {
+        return Some("blocks");
+    }
+    if last.request.piece != next.request.piece {
+        return Some("piece");
+    }
+    if last.choke_critical != next.choke_critical {
+        return Some("priority");
+    }
+    if last_span.file_ordinal != next_span.file_ordinal {
+        return Some("file");
+    }
+    if last_span.offset.checked_add(last_span.length as u64) != Some(next_span.offset) {
+        return Some("offset");
+    }
+    match batch_bytes.checked_add(next_span.length) {
+        Some(bytes) if bytes <= MAX_UPLOAD_READ_BATCH_BYTES => None,
+        _ => Some("bytes"),
+    }
+}
+
+#[cfg(test)]
 fn can_append_upload_read(
     batch: &[UploadReadSpec],
     next: &UploadReadSpec,
     batch_bytes: usize,
 ) -> bool {
-    let Some(last) = batch.last() else {
-        return false;
-    };
-    let (Some(last_span), Some(next_span)) = (&last.span, &next.span) else {
-        return false;
-    };
-    if batch.len() >= MAX_UPLOAD_READ_BATCH_BLOCKS
-        || last.request.piece != next.request.piece
-        || last.choke_critical != next.choke_critical
-        || last_span.file_ordinal != next_span.file_ordinal
-        || last_span.offset.checked_add(last_span.length as u64) != Some(next_span.offset)
-    {
-        return false;
-    }
-    batch_bytes
-        .checked_add(next_span.length)
-        .is_some_and(|bytes| bytes <= MAX_UPLOAD_READ_BATCH_BYTES)
+    upload_read_boundary(batch, next, batch_bytes).is_none()
 }
 
 fn start_upload_reads<MakeUploadReadFuture, F>(
@@ -10594,37 +10631,49 @@ where
             .as_ref()
             .map_or(batch[0].request.length as usize, |span| span.length);
         let available_slots = pending_limit.saturating_sub(upload_reads.pending_request_count());
-        while batch.len() < available_slots
-            && batch.len() < group_limit
-            && batch_bytes < MAX_UPLOAD_READ_BATCH_BYTES
-        {
+        let boundary = loop {
+            if batch.len() >= group_limit {
+                break if group_limit == MAX_UPLOAD_READ_BATCH_BLOCKS {
+                    "blocks"
+                } else {
+                    "recent_credit"
+                };
+            }
+            if batch.len() >= available_slots {
+                break "pending_slots";
+            }
+            if batch_bytes >= MAX_UPLOAD_READ_BATCH_BYTES {
+                break "bytes";
+            }
             let Some(next_block) = obligations.peek_request() else {
-                break;
+                break "empty_queue";
             };
             if obligations.is_choked() && !obligations.is_allowed_fast(next_block.piece) {
-                break;
+                break "choked";
             }
             let next_spec = upload_read_spec(upload, read_context, obligations, next_block, true)?;
-            if !can_append_upload_read(&batch, &next_spec, batch_bytes) {
-                break;
+            if let Some(reason) = upload_read_boundary(&batch, &next_spec, batch_bytes) {
+                break reason;
             }
             let Some(dequeued) = obligations.next_request() else {
-                break;
+                break "retired";
             };
             if dequeued != next_block {
                 if !obligations.requeue_front(dequeued) {
                     obligations.close();
                     anyhow::bail!("upload request changed during bounded batch admission");
                 }
-                break;
+                break "changed";
             }
             batch_bytes += next_spec.span.as_ref().expect("batchable span").length;
             batch.push(next_spec);
-        }
+        };
         let request_count = batch.len();
         debug!(
             target: "torrentng::upload_batches",
             operation = "storage_read",
+            boundary,
+            wire_bytes = batch.iter().map(|s| u64::from(s.request.wire_length)).sum::<u64>(),
             blocks = request_count,
             bytes = batch_bytes,
             queued_requests = obligations.queued_len(),

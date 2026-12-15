@@ -469,6 +469,10 @@ pub(super) fn upload_read_batch_future(
                 admitted += 1;
             }
             anyhow::ensure!(remaining == 0 && admitted > 0, "invalid upload grant");
+            #[cfg(feature = "seed-diagnostics")]
+            debug!(target: "torrentng::upload_batches", operation = "funded",
+                blocks = admitted, wire_bytes = credit.bytes(),
+                unfunded = lengths.len() - admitted, "upload credit reserved");
             // The unfunded suffix retains only coordinates. Cancellation or
             // short writes refund the unspent part of this reservation.
             let payload = timeout(
