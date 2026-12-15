@@ -34,6 +34,8 @@ def trial(root, args):
     size = 16 * trace.MIB
     _, torrent, ih, digest = seed.make_fixture(root / "fixture", size, args.seed)
     env = {} if args.no_stats else {"RUST_LOG": "warn,torrentng::upload_drain=debug"}
+    if args.handoff:
+        env["TNG_UPLOAD_HANDOFF"] = args.handoff
     if args.drain:
         env["TNG_UPLOAD_DRAIN"] = "1"
     if args.retained:
@@ -84,7 +86,7 @@ def trial(root, args):
                 output.seek(0)
                 if hashlib.sha256(output.read()).hexdigest() != digest or not fast["verified"]:
                     raise RuntimeError("File digest mismatch")
-            result = dict(drain=args.drain, retained=args.retained, limit=args.limit, seed=args.seed, verified=True,
+            result = dict(drain=args.drain, retained=args.retained, handoff=args.handoff, limit=args.limit, seed=args.seed, verified=True,
                         fixture_sha256=digest, binary_sha256=daemon["binary_sha256"], per_receiver=size,
                         queue_before=before, queue_after=after, healthy_s=fast["payload_elapsed_seconds"],
                         healthy_p99_ms=fast["request_p99_ms"], paused_s=paused,
@@ -115,6 +117,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=734071)
     parser.add_argument("--no-stats", action="store_true",
                         help="Test an older daemon without upload drain diagnostics")
+    parser.add_argument("--handoff", choices=("queue", "wake", "both"))
     parser.add_argument("--drain", action="store_true")
     parser.add_argument("--retained", action="store_true")
     parser.add_argument("--client-cpus", default="1-4")

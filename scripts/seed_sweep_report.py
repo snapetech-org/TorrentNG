@@ -114,7 +114,8 @@ def report(rows, candidate, labels, repeats, cases):
                 or sum(identity[3:6]) > 1 or sum(identity[6:]) > 1
                 or (identity[1] != "torrentngd" and any(identity[2:]))):
             raise ValueError("Invalid experimental treatment")
-        if row.get("diagnostic", False) is not False or row.get("drain_stats") is not None:
+        if (row.get("diagnostic", False) is not False or row.get("drain_stats") is not None
+                or row.get("handoff_stats") is not None):
             raise ValueError("Upload diagnostics must stay separate from timing comparisons")
         drain, retained = row.get("drain", False), row.get("retained", False)
         if (type(drain) is not bool or type(retained) is not bool
@@ -124,7 +125,10 @@ def report(rows, candidate, labels, repeats, cases):
         prefetch = row.get("prefetch", False)
         if type(prefetch) is not bool or (prefetch and identity[1] != "torrentngd"):
             raise ValueError("Invalid prefetch treatment")
-        identity += (drain, retained, prefetch)
+        handoff = row.get("handoff")
+        if handoff is not None and (handoff not in ("queue", "wake", "both") or identity[1] != "torrentngd"):
+            raise ValueError("Invalid peer handoff mode")
+        identity += (drain, retained, prefetch, handoff)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
                                     or identity[1] != "torrentngd"):

@@ -84,7 +84,11 @@ def report(rows, labels, repeats, candidate=None):
             identity += (row.get("unpaced", False), row.get("wide", False),
                          row.get("resident", False), row.get("recent", False), row.get("seed_slots", False),
                          row.get("next_turn", False), row.get("drain", False), row.get("retained", False))
-            if (not identity[1] or identity != identities.setdefault(label, identity)
+            handoff = row.get("handoff")
+            if handoff is not None and (handoff not in ("queue", "wake", "both") or identity[0] != "torrentngd"):
+                raise ValueError("Invalid peer handoff mode")
+            treatment = (*identity, handoff)
+            if (not identity[1] or treatment != identities.setdefault(label, treatment)
                     or any(type(flag) is not bool for flag in identity[2:]) or sum(identity[4:8]) > 1
                     or sum((identity[8], identity[9], row.get("retained", False))) > 1
                     or (row.get("next_turn", False) and any(identity[4:8]))

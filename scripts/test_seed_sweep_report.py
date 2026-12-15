@@ -19,6 +19,40 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_handoff_requires_distinct_native_labels_and_stable_modes(self):
+        clients = [("new", "torrentngd", "x"), ("rt", "rtorrent", "y")]
+        for mode in ("queue", "wake", "both"):
+            self.assertEqual(probe.handoff_modes(["new=" + mode], clients), {"new": mode})
+        for options in (["new"], ["new=on"], ["unknown=both"], ["rt=wake"], ["new=both", "new=queue"]):
+            with self.assertRaises(ValueError):
+                probe.handoff_modes(options, clients)
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row["handoff"] = "queue"
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(handoff="both"), dict(handoff=True), dict(handoff_stats={}), dict(kind="rtorrent")):
+            broken = copy.deepcopy(rows)
+            broken[0].update(change)
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+
+    def test_handoff_summaries_check_counts_without_keeping_logs(self):
+        event = dict(message="upload_handoff_summary", offered=7, possible=3, pairs=2, signals=6, forwarded=5)
+        def line(**changed):
+            return json.dumps(dict(fields=dict(event, **changed), target="torrentng::upload_handoff"))
+        pretty = "torrentng::upload_handoff: upload_handoff_summary " + ", ".join(
+            f"{k}: {v}" for k, v in event.items() if k != "message")
+        totals = probe.handoff_totals([pretty, line()], 2, "both")
+        self.assertEqual(totals, dict(offered=14, possible=6, pairs=4, signals=12, forwarded=10))
+        for bad in ([], [line(), line()], [line(pairs=4)], [line(possible=4)], [line(offered=False)],
+                    [line(signals=8)], [line(forwarded=7)], [line(pairs=-1)], [line().replace("torrentng", "other")]):
+            with self.assertRaises(ValueError):
+                probe.handoff_totals(bad, 1, "both")
+        for mode in ("queue", "wake", None):
+            with self.assertRaises(ValueError):
+                probe.handoff_totals([line()], 1, mode)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux mincore probe")
     def test_residency_observes_partial_final_page_without_changing_data(self):
         with tempfile.TemporaryDirectory() as scratch:

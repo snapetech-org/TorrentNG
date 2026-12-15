@@ -184,26 +184,65 @@ def prepare_pages(path, policy):
             return dict(page_size=mmap.PAGESIZE, total=count, resident=present)
 
 
+def handoff_modes(entries, clients):
+    available = {label for label, kind, _ in clients if kind == "torrentngd"}
+    modes = {}
+    for entry in entries:
+        label, _, mode = entry.partition("=")
+        if label in modes or label not in available or mode not in ("queue", "wake", "both"):
+            raise ValueError("Use --handoff LABEL=queue|wake|both once per TorrentNG client")
+        modes[label] = mode
+    return modes
+
+
+def upload_events(lines, name):
+    target = "torrentng::upload_" + name
+    message = "upload_" + name + "_summary"
+    for line in lines:
+        if message not in line:
+            continue
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        if clean.lstrip().startswith("{"):
+            event = json.loads(clean)
+            if event.get("target") != target:
+                continue
+            values = event["fields"]
+            if values.get("message") != message:
+                continue
+        else:
+            if target not in clean:
+                continue
+            values = {k: int(v) for k, v in re.findall(r"\b(\w+)\s*[=:]\s*(\d+)\b", clean)}
+        yield values
+
+
+def handoff_totals(lines, peers, mode):
+    fields = ("offered", "possible", "pairs", "signals", "forwarded")
+    totals = dict.fromkeys(fields, 0)
+    count = 0
+    for values in upload_events(lines, "handoff"):
+        if (any(type(values.get(k)) is not int or values[k] < 0 for k in fields)
+                or values["pairs"] > values["possible"]
+                or values["possible"] * 2 > values["offered"]
+                or values["forwarded"] > values["signals"]
+                or values["signals"] > values["offered"]
+                or (mode not in ("wake", "both") and values["signals"])
+                or (mode not in ("queue", "both") and values["pairs"])):
+            raise ValueError("Invalid peer handoff counters")
+        count += 1
+        for key in fields:
+            totals[key] += values[key]
+    if count != peers:
+        raise ValueError("Expected one handoff summary per receiver")
+    return totals
+
+
 def drain_totals(lines, peers, size):
     """Discard all free-form logs and identifiers. Require complete per-receiver totals."""
     fields = ("turns", "probes", "pending", "deferred", "paired", "control", "writes", "frames", "payload")
     totals = dict.fromkeys(fields, 0)
     count = 0
-    for line in lines:
-        if "upload_drain_summary" not in line:
-            continue
-        clean = re.sub(r"\x1b\[[0-9;]*m", "", line)
-        if clean.lstrip().startswith("{"):
-            event = json.loads(clean)
-            if event.get("target") != "torrentng::upload_drain":
-                continue
-            values = event["fields"]
-            if values.get("message") != "upload_drain_summary":
-                continue
-        else:
-            if "torrentng::upload_drain" not in clean:
-                continue
-            values = {k: int(v) for k, v in re.findall(r"\b(\w+)\s*[=:]\s*(\d+)\b", clean)}
+    for values in upload_events(lines, "drain"):
         if (any(type(values.get(k)) is not int or values[k] < 0 for k in fields)
                 or values["payload"] != size or values["frames"] * seed.BLOCK != size
                 or values["probes"] != values["pending"] + values["deferred"] + values["paired"]
@@ -224,14 +263,19 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
     peers = case["peers"]
     rate = case["mib_per_second"] * MIB
     env = {"TNG_STORAGE_SHARE_PEER_READS": "1"} if label in args.share else {}
+    handoff = args.handoff.get(label)
+    if handoff:
+        env["TNG_UPLOAD_HANDOFF"] = handoff
     if label in args.prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "1"
     if label in args.drain:
         env["TNG_UPLOAD_DRAIN"] = "1"
     if label in args.retained:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "retained"
-    if args.drain_stats and kind == "torrentngd":
+    if (args.drain_stats or args.handoff_stats) and kind == "torrentngd":
         env["RUST_LOG"] = "warn,torrentng::upload_drain=debug"
+        if args.handoff_stats:
+            env["RUST_LOG"] += ",torrentng::upload_handoff=debug"
     if label in args.vector:
         env["TNG_STORAGE_ANON_LARGE_FRAMES"] = "0"
     if label in args.verify_chunks:
@@ -306,13 +350,18 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         gauges = (storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
                   if kind == "torrentngd" else {})
-        drain_stats = None
-        if args.drain_stats and kind == "torrentngd":
+        drain_stats = handoff_stats = None
+        diagnostic = args.drain_stats or args.handoff_stats
+        if diagnostic and kind == "torrentngd":
             with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
                 drain_stats = drain_totals(log, peers, size)
+                if args.handoff_stats:
+                    log.seek(0)
+                    handoff_stats = handoff_totals(log, peers, handoff)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     prefetch=label in args.prefetch, drain=label in args.drain, retained=label in args.retained,
-                    drain_stats=drain_stats, diagnostic=args.drain_stats, pages_before=pages,
+                    handoff=handoff, handoff_stats=handoff_stats,
+                    drain_stats=drain_stats, diagnostic=diagnostic, pages_before=pages,
                     storage_after=gauges, peer_cache_mib=args.peer_cache_mib.get(label),
                     scatter=args.scatter.get(label), two_arenas=label in args.two_arenas,
                     vector=label in args.vector, verify_chunks=label in args.verify_chunks,
@@ -390,6 +439,8 @@ def main():
                    help="Use scoped 1 MiB verification maps for LABEL")
     p.add_argument("--two-arenas", action="append", default=[],
                    help="Set MALLOC_ARENA_MAX=2 for a named TorrentNG client on glibc")
+    p.add_argument("--handoff", action="append", default=[], help="LABEL=queue|wake|both for a TorrentNG client")
+    p.add_argument("--handoff-stats", action="store_true", help="Diagnostic only, collect handoff and write totals")
     p.add_argument("--prefetch", action="append", default=[], help="Hint only admitted Linux scatter ranges for LABEL")
     p.add_argument("--drain", action="append", default=[], help="Drain already-ready TCP groups for LABEL")
     p.add_argument("--retained", action="append", default=[], help="Probe retained scattered ranges for LABEL")
@@ -422,6 +473,7 @@ def main():
     p.add_argument("--case", type=int, action="append", help="1-based validation workload index")
     args = p.parse_args()
     try:
+        args.handoff = handoff_modes(args.handoff, args.client)
         args.scatter = scatter_limits(args.scatter, args.client)
         args.peer_cache_mib = cache_limits(args.peer_cache_mib, args.client)
     except ValueError as error:
