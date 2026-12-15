@@ -86,8 +86,11 @@ class Session:
         self.data.mkdir(parents=True)
         state = root / 'state'
         state.mkdir()
-        self.api_port = port()
-        self.peer = port()
+        # Hold the first socket while choosing the second port.
+        with socket.socket() as api:
+            api.bind(('127.0.0.1', 0))
+            self.api_port = api.getsockname()[1]
+            self.peer = port()
         self.token = secrets.token_hex(32)
         self.http = request.build_opener(request.ProxyHandler({}))
         self.config = root / 'test.toml'

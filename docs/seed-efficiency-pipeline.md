@@ -386,3 +386,20 @@ requests after sending each distinct block until the receiver verifies the
 file. Use `--require-single-pass` on a reliable, lossless local link to fail on
 any repeated request. The probe also reports receiver CPU from start through
 the completion observation and Linux process lifetime RSS high water.
+
+### Comparing service under a shared cap
+
+```sh
+python3 scripts/native_seed_trace.py "$daemon" "$scratch" --mode live \
+  --ready-together --peers 4 --mib 16 --limit 16
+```
+
+Add `--rtorrent` for the corresponding rTorrent command. The probe waits for
+every peer to be unchoked before starting this measurement. A daemon that
+cannot admit that many peers together can time out at this barrier. Report that
+separately from the ordinary join test. A staggered join and this barrier are
+mutually exclusive. `common_service` covers only whole 250 ms intervals before
+the first receiver finishes. Each contains total received blocks, the number of
+peers with zero service, and Jain's fairness index. An interval with zero total
+service has no defined index. Count those intervals separately. Never average
+them away when comparing latency or smoothness.

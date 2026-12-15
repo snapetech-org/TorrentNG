@@ -6,7 +6,7 @@ delays the next burst. Report its lateness instead of silently dropping work.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, ExitStack
 import hashlib
 import json
 import math
@@ -88,6 +88,7 @@ def receive(sock, args, start, expected, last, target):
     period = BURST * seed.BLOCK / (args.rate * MIB)
     sent = done = cancels = late_replies = 0
     latency, late, outstanding = [], [], {}
+    intervals = {}
     with target.open("w+b") as out:
         while done < blocks:
             now = CLOCK()
@@ -127,6 +128,8 @@ def receive(sock, args, start, expected, last, target):
                     late_replies += 1
                     continue
                 raise RuntimeError("Unsolicited block")
+            bucket = int((now - start) * 4)
+            intervals[bucket] = intervals.get(bucket, 0) + 1
             latency.append(now - outstanding.pop(index))
             out.seek(index * seed.BLOCK)
             out.write(body[9:])
@@ -135,10 +138,22 @@ def receive(sock, args, start, expected, last, target):
         out.seek(0)
         if hashlib.file_digest(out, "sha256").hexdigest() != expected:
             raise RuntimeError("Wrong receiver SHA-256")
-    return dict(seconds=elapsed, mib_s=args.mib / elapsed, blocks=done, cancels=cancels,
+    return dict(seconds=elapsed, quarter_blocks=[intervals.get(i, 0) for i in range(int(elapsed * 4) + 1)],
+                mib_s=args.mib / elapsed, blocks=done, cancels=cancels,
                 cancel_replies=late_replies, p99_ms=percentile(latency, .99) * 1000,
                 p99_late_ms=percentile(late, .99) * 1000 if late else None,
                 max_late_ms=max(late) * 1000 if late else None, verified=True)
+
+
+def common_service(rows):
+    """Jain index for complete 250 ms intervals before the first peer finishes."""
+    result = []
+    for interval in range(int(min(row["seconds"] for row in rows) * 4)):
+        counts = [row["quarter_blocks"][interval] for row in rows]
+        squares = sum(n * n for n in counts)
+        result.append(dict(start_ms=interval * 250, total_blocks=sum(counts), idle_peers=counts.count(0),
+                           jain=sum(counts)**2 / (len(rows) * squares) if squares else None))
+    return result
 
 
 def set_limit(item, value, torrent_hash):
@@ -177,14 +192,19 @@ def trial(args, root):
         if args.rtorrent:
             item["api_port"] = None
         deadline = CLOCK() + args.timeout
-        first = connect(item, ih, args.mib, 0, deadline)
-        with closing(first), ThreadPoolExecutor(max_workers=args.peers) as pool:
+        with ExitStack() as stack, ThreadPoolExecutor(max_workers=args.peers) as pool:
+            # Without this barrier only peer zero is pre-connected. That is
+            # useful for join traces but biases short fairness measurements.
+            count = args.peers if args.ready_together else 1
+            connected = [stack.enter_context(closing(connect(item, ih, args.mib, i, deadline)))
+                         for i in range(count)]
             origin = CLOCK() + .025
 
             def run(peer):
                 due = origin + args.join_ms * peer / 1000
                 time.sleep(max(0, due - CLOCK()))
-                with closing(first if not peer else connect(item, ih, args.mib, peer, deadline)) as sock:
+                candidate = connected[peer] if peer < count else connect(item, ih, args.mib, peer, deadline)
+                with closing(candidate) as sock:
                     ready = CLOCK() - due
                     row = receive(sock, args, due, digest, last, root / f"copy-{peer}")
                     return dict(row, join_delay_ms=ready * 1000)
@@ -207,6 +227,8 @@ def trial(args, root):
         return dict(pages=phases.summary() if phases else None, anon=args.anon,
                     binary_sha256=item["binary_sha256"], fixture_sha256=digest, verified=True,
                     mode=args.mode, mib=args.mib, rate=args.rate, limit=args.limit,
+                    ready_together=args.ready_together,
+                    common_service=common_service(rows) if args.ready_together else None,
                     join_ms=args.join_ms, torrent_limit=args.torrent_limit, changes=changes,
                     share=args.share, cancel_every=args.cancel_every, peers=rows,
                     session_cpu_s_gib=used * 1024 / (args.mib * args.peers))
@@ -231,6 +253,7 @@ def main():
     p.add_argument("--rate", type=int, default=16, help="MiB/s per peer in clock mode")
     p.add_argument("--limit", type=int, default=128, help="Initial global MiB/s (zero unlimited)")
     p.add_argument("--peers", type=int, default=1)
+    p.add_argument("--ready-together", action="store_true", help="Wait for all unchokes before requesting")
     p.add_argument("--join-ms", type=int, default=0)
     p.add_argument("--cancel-every", type=int, default=0, help="Extra request/cancel every N bursts")
     p.add_argument("--change", type=int, default=0, help="Temporary MiB/s from 250 to 875 ms")
@@ -247,6 +270,8 @@ def main():
         p.error("Invalid workload size, concurrency, timing or rate")
     if (a.rtorrent and (a.share or a.torrent_limit or a.anon)) or (a.torrent_limit and not a.change):
         p.error("Only TorrentNG supports --share, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if a.join_ms and a.ready_together:
+        p.error("Staggered joins and a synchronized start are mutually exclusive")
     if a.change and not a.limit:
         p.error("Limit transitions require a nonzero starting limit")
     a.daemon = a.daemon.resolve(strict=True)

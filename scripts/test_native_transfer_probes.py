@@ -19,6 +19,14 @@ import seed_phase_symbols as symbols
 
 
 class TransferProbes(unittest.TestCase):
+    def test_daemon_ports_are_distinct_and_avoid_active_listeners(self):
+        with socket.socket() as other, tempfile.TemporaryDirectory() as tmp:
+            other.bind(("127.0.0.1", 0))
+            listener = other.getsockname()[1]
+            session = download.Session(Path(tmp) / "client")
+            self.assertEqual(len({listener, session.peer, session.api_port}), 3)
+            self.assertEqual(len({listener, *trace.seed.client_ports()}), 3)
+
     def test_protocol_identities_and_piece_layers(self):
         data = b"a" * download.MIB + b"b" * download.MIB
         identities = set()
@@ -122,6 +130,14 @@ class TransferProbes(unittest.TestCase):
         self.assertEqual(pages.file_pages(mapping, entries, 4096), {5, 7})
         with self.assertRaises(RuntimeError):
             pages.file_pages(mapping, entries[:8], 4096)
+
+    def test_fairness_excludes_partial_final_window_and_reports_stalls(self):
+        rows = [dict(seconds=1.1, quarter_blocks=[10, 10, 0, 3, 7]),
+                dict(seconds=1.8, quarter_blocks=[10, 0, 0, 1, 7, 1, 1, 1])]
+        result = trace.common_service(rows)
+        self.assertEqual([r["jain"] for r in result], [1.0, .5, None, .8])
+        self.assertEqual([r["idle_peers"] for r in result], [0, 1, 2, 0])
+        self.assertEqual(trace.common_service([dict(seconds=.249, quarter_blocks=[1])]), [])
 
     def test_elf_load_bias_and_symbol_aliases_do_not_double_count(self):
         headers = " LOAD 0x2000 0x3000 0x3000 0x5000 0x5000 R E 0x1000"

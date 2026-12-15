@@ -615,6 +615,13 @@ def free_port():
     with socket.socket() as sock: sock.bind(("127.0.0.1", 0)); return sock.getsockname()[1]
 
 
+def client_ports():
+    # Keep the peer port allocated while choosing the control endpoint.
+    with socket.socket() as peer:
+        peer.bind(("127.0.0.1", 0))
+        return peer.getsockname()[1], free_port()
+
+
 def host_proc_pid(namespace_pid, executable):
     """Map a child PID from this process namespace to host-visible /proc."""
     self_status = Path("/proc/self/status").read_text()
@@ -938,7 +945,7 @@ def start_client(client, run_dir, fixture_dir, torrent, ih, ready_timeout, env_o
                         remaining -= len(chunk)
     else:
         shutil.copyfile(fixture_dir / "payload.bin", download / "payload.bin")
-    peer_port, api_port = free_port(), free_port()
+    peer_port, api_port = client_ports()
     env, inherited_controls = sanitize_client_environment(os.environ, env_overrides)
     if pgo_profile_path is not None:
         if kind != "torrentngd":
@@ -969,7 +976,7 @@ def start_client(client, run_dir, fixture_dir, torrent, ih, ready_timeout, env_o
             command = [shutil.which("gdb"), "--quiet", "--batch", "--nx",
                        "--command", str(pgo_profile_script), "--args", binary]
     else:
-        scgi_port = free_port()
+        scgi_port = api_port
         scgi_endpoint = ("127.0.0.1", scgi_port)
         (work / "session").mkdir()
         config.write_text(rtorrent_config_text(download, work / "session", peer_port, scgi_port) + f"throttle.global_up.max_rate.set_kb = {upload_limit // 1024}\n")

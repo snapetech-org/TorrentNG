@@ -140,14 +140,16 @@ def metainfo(data, protocol):
 def trial(daemon, root, mib, delay_ms, reqq, timeout, protocol="v1", assembly_mib=None):
     data = random.Random(20261215).randbytes(mib * MIB)
     outer, info_hash = metainfo(data, protocol)
-    client = Session(root / "receiver")
-    if assembly_mib is not None:
-        with client.config.open("a", encoding="utf8") as config:
-            config.write(f"\n[memory]\npiece_assembly_cap_mb={assembly_mib}\n")
     with socket.socket() as server, HTTPServer(("127.0.0.1", 0), Tracker) as tracker:
         server.bind(("127.0.0.1", 0))
         server.listen(1)
         server.settimeout(min(20, timeout))
+        # Bind both listeners before choosing ports for the daemon. A closed
+        # temporary port can be immediately recycled by the local tracker.
+        client = Session(root / "receiver")
+        if assembly_mib is not None:
+            with client.config.open("a", encoding="utf8") as config:
+                config.write(f"\n[memory]\npiece_assembly_cap_mb={assembly_mib}\n")
         tracker.peers = {client.peer: [], server.getsockname()[1]: []}
         thread = threading.Thread(target=tracker.serve_forever, daemon=True)
         outer["announce"] = f"http://127.0.0.1:{tracker.server_port}/announce"
