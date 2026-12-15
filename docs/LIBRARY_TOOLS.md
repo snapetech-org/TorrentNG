@@ -47,3 +47,30 @@ hybrid. Repeat verification on stable data after the previous writer has
 stopped. The report cannot transfer priorities, labels, seed time, ratio or
 tracker policies. Use [migration instructions](MIGRATION.md) for actual import
 and [encrypted snapshots](BACKUP_RESTORE.md) before changing a session.
+
+## Recover a full or partial download
+
+```sh
+python3 scripts/tng_library.py recover /export/one.torrent /archive /old-downloads
+python3 scripts/tng_library.py recover /export/one.torrent /archive /old-downloads --copy-to /new-downloads
+```
+
+Preview scans only the specified roots. It reports verified file and byte
+counts, elapsed verification time, ambiguous matches and files left unresolved.
+A v1 file needs every piece that touches it. If the next file is missing and
+both share a piece, the first file is withheld too. V2 requires each file's
+Merkle root. A hybrid must pass both checks. A same-size match alone is
+insufficient.
+
+With `--copy-to`, choose an existing private destination outside those roots.
+The tool creates a new directory, copies verified files under their intended
+names and checks the copies again. Links to the originals are never created.
+There must be space for independent copies. Exit status 2 can indicate a
+partial recovery. Check the reported `save_path` and unresolved count.
+If no files verify, no folder is created.
+
+Use the returned folder as the save path when adding that torrent paused
+in TorrentNG. Recheck before starting. The tool makes no changes to any
+running client and sends no announces. Actual network savings depend on the
+recheck, shared pieces and changes to the data. Stop any competing writer
+before using recovered data in a live session.

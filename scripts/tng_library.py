@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import stat
+import shutil
+import time
 import sys
 import tempfile
 from urllib.parse import urlsplit
@@ -220,6 +222,126 @@ def examine(metafile, roots, index=None, verify=False):
             'private': ti.priv(), 'status': outcome, 'paths': mapping}
 
 
+def native_paths(ti, raw):
+    # BEP 52-only torrents can have an extra advisory root in libtorrent.
+    fs = ti.files()
+    paths = {i: Path(fs.file_path(i)) for i in range(ti.num_files()) if not fs.file_flags(i) & fs.flag_pad_file}
+    if not ti.info_hashes().has_v1():
+        def leaves(node, parent):
+            if b'' in node:
+                yield parent
+                return
+            for key, child in node.items():
+                yield from leaves(child, parent / key.decode('utf8'))
+        tree = set(leaves(lt.bdecode(raw)[b'info'][b'file tree'], Path()))
+        if tree != set(paths.values()):
+            paths = {i: p.relative_to(ti.name()) for i, p in paths.items()}
+            if tree != set(paths.values()):
+                raise ValueError('Unsupported file tree layout')
+    for i, path in paths.items():
+        if (path.is_absolute() or path.drive or not path.parts or '..' in path.parts
+                or any(':' in s or '\\' in s for s in path.parts) or fs.file_flags(i) & fs.flag_symlink):
+            raise ValueError('Unsupported file path')
+    if len(set(paths.values())) != len(paths):
+        raise ValueError('Duplicate file paths')
+    return paths
+
+
+def verified_subset(ti, candidates):
+    """Require every piece touching a candidate and every applicable v2 root."""
+    fs, hashes = ti.files(), ti.info_hashes()
+    good = set(candidates)
+    if hashes.has_v1():
+        for i in range(ti.num_pieces()):
+            parts = ti.map_block(i, 0, ti.piece_size(i))
+            owners = {s.file_index for s in parts if not fs.file_flags(s.file_index) & fs.flag_pad_file}
+            if not (good & owners):
+                continue
+            if not owners.issubset(candidates):
+                good -= owners
+                continue
+            sha = hashlib.sha1()
+            for part in parts:
+                source = candidates[part.file_index].open('rb') if part.file_index in owners else None
+                try:
+                    if source:
+                        source.seek(part.offset)
+                    left = part.size
+                    while left:
+                        size = min(left, 262144)
+                        chunk = source.read(size) if source else bytes(size)
+                        if len(chunk) != size:
+                            raise ValueError('Candidate changed')
+                        sha.update(chunk)
+                        left -= size
+                finally:
+                    if source:
+                        source.close()
+            if sha.digest() != ti.hash_for_piece(i):
+                good -= owners
+    if hashes.has_v2():
+        good = {i for i in good if not fs.file_size(i) or v2_root(candidates[i]) == str(fs.root(i))}
+    return good
+
+
+def recover(metafile, roots, destination=None):
+    """Verify a partial library. Publish only independent copies in a new private directory."""
+    start = time.monotonic()
+    before = file_stamp(metafile)
+    result = examine(metafile, roots, index_paths(roots))
+    raw = metafile.read_bytes()
+    if before != file_stamp(metafile):
+        raise ValueError('Metadata changed')
+    ti = lt.load_torrent_buffer(raw).ti
+    fs = ti.files()
+    names = native_paths(ti, raw)
+    mapping = {row['wanted']: Path(row['found']) for row in result['paths']}
+    found = {i: mapping[str(Path(fs.file_path(i)))] for i in names if str(Path(fs.file_path(i))) in mapping}
+    stamps = {i: file_stamp(path) for i, path in found.items()}
+    if any(stamps[i][2] != fs.file_size(i) for i in found):
+        raise ValueError('Candidate size changed')
+    good = verified_subset(ti, found)
+    if any(file_stamp(path) != stamps[i] for i, path in found.items()):
+        raise ValueError('Candidates changed while verifying')
+    size = sum(fs.file_size(i) for i in good)
+    report = {'verified_files': len(good), 'verified_bytes': size, 'unresolved_files': len(names) - len(good),
+              'ambiguous_files': result['ambiguous_files'], 'copied_bytes': 0,
+              'verification_seconds': round(time.monotonic() - start, 3)}
+    if destination is None or not good:
+        return report
+    destination = destination.resolve(strict=True)
+    if any(destination.is_relative_to(r) for r in roots):
+        raise ValueError('Select a staging directory outside the source trees')
+    if shutil.disk_usage(destination).free < size:
+        raise ValueError('Insufficient free space')
+    stage = Path(tempfile.mkdtemp(prefix='torrentng-recovered-', dir=destination))
+    try:
+        staged = {}
+        for i in sorted(good):
+            target = stage / names[i]
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with found[i].open('rb') as src, target.open('xb') as out:
+                left = fs.file_size(i)
+                while left:
+                    block = src.read(min(left, 262144))
+                    if not block:
+                        raise ValueError('Source truncated during copy')
+                    out.write(block)
+                    left -= len(block)
+            staged[i] = target
+        # A valid file can share a boundary piece with another candidate
+        # whose other pieces failed. Use that original only for the boundary.
+        if not good.issubset(verified_subset(ti, {**found, **staged})):
+            raise ValueError('Staged files failed verification')
+        if any(file_stamp(path) != stamps[i] for i, path in found.items()):
+            raise ValueError('Candidates changed during copy')
+        report.update(copied_bytes=size, save_path=str(stage))
+    except BaseException:
+        shutil.rmtree(stage)
+        raise
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(dest='cmd', required=True)
@@ -230,6 +352,10 @@ def main():
     c.add_argument('--private', action='store_true')
     c.add_argument('--trackers', type=Path, help='One tier per line with space-separated URLs')
     c.add_argument('--piece-kib', type=int, default=0)
+    r = cmds.add_parser('recover')
+    r.add_argument('source', type=Path, help='A single torrent file')
+    r.add_argument('roots', type=Path, nargs='+')
+    r.add_argument('--copy-to', type=Path, help='Place verified copies in a new folder under this directory')
     e = cmds.add_parser('rehearse')
     e.add_argument('source', type=Path, help='Torrent file or directory containing torrent files')
     e.add_argument('roots', type=Path, nargs='+')
@@ -243,6 +369,12 @@ def main():
         print(json.dumps(create(args.source, args.output, args.format, args.piece_kib, tiers, args.private)))
         return
     roots = [p.resolve(strict=True) for p in args.roots]
+    if args.cmd == 'recover':
+        report = recover(args.source, roots, args.copy_to)
+        print(json.dumps(report))
+        if report['unresolved_files']:
+            raise SystemExit(2)
+        return
     torrents = sorted(args.source.glob('*.torrent')) if args.source.is_dir() else [args.source]
     if not torrents or (args.sample is not None and args.sample < 1):
         parser.error('Choose at least one torrent')
