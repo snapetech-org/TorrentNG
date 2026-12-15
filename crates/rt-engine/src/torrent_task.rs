@@ -105,8 +105,8 @@ use crate::transfer::ledger::{
 };
 use crate::transfer::live::LiveTransferLedger as TransferLedger;
 use crate::transfer::obligations::{
-    InboundDecision, Reject as InboundReject, RejectReason as InboundRejectReason,
-    Served as InboundServed,
+    InboundDecision, InboundObligations, Reject as InboundReject,
+    RejectReason as InboundRejectReason, Served as InboundServed,
 };
 use crate::transfer::rate::RatePeerId;
 use crate::transfer::shared_upload::{SharedUploadPeer, SharedUploadReadHandle};
@@ -2467,8 +2467,8 @@ impl<T> UploadReadTasks<T> {
         self.push_batch(future, 1);
     }
 
-    fn finish_request(&mut self) {
-        self.pending_requests = self.pending_requests.saturating_sub(1);
+    fn finish_batch(&mut self, count: usize) {
+        self.pending_requests = self.pending_requests.saturating_sub(count);
     }
     fn pending_request_count(&self) -> usize {
         self.pending_requests
@@ -8756,6 +8756,36 @@ impl PeerIo {
     fn try_next_ready(&mut self) -> Option<anyhow::Result<Option<Message>>> {
         self.next().now_or_never()
     }
+
+    /// Poll only immediately available requests, up to the ordinary intake
+    /// bound. Return the first other frame (including EOF, a decoder error or
+    /// a leased message) to the normal select loop without looking past it.
+    fn ready_requests(
+        &mut self,
+        first: BlockExtent,
+        limit: usize,
+        deferred: &mut Option<anyhow::Result<Option<Message>>>,
+    ) -> UploadBatch<BlockExtent> {
+        debug_assert!(deferred.is_none());
+        let mut requests = UploadBatch::new();
+        requests.push(first);
+        while requests.len() < limit {
+            match self.try_next_ready() {
+                Some(Ok(Some(Message::Request {
+                    piece,
+                    begin,
+                    length,
+                }))) => {
+                    requests.push(BlockExtent::new(piece, begin, length));
+                }
+                other => {
+                    *deferred = other;
+                    break;
+                }
+            }
+        }
+        requests
+    }
 }
 
 impl UtpPeerIo {
@@ -9709,30 +9739,36 @@ where
                         }
                     }
                     Message::Request { piece, begin, length } => {
-                        let wire_block = BlockExtent::new(piece, begin, length);
-                        let Some(block) = upload.wire_to_canonical_block(wire_block) else {
-                            reject_upload_request(
-                                &mut peer_io,
-                                &upload,
-                                UploadRequest::from_wire(wire_block),
-                            )
-                            .await?;
-                            continue;
+                        let limit = if upload_dispatch_pending {
+                            1 + MAX_READY_UPLOAD_INTAKE_MESSAGES.saturating_sub(upload_intake_messages)
+                        } else {
+                            MAX_READY_UPLOAD_INTAKE_MESSAGES
                         };
-                        let request = UploadRequest::new(block, wire_block);
-                        let have_piece = upload
-                            .have_pieces
-                            .get(block.piece as usize)
-                            .unwrap_or(false);
-                        let decision = upload_obligations.admit(block, have_piece);
-                        if matches!(
-                            decision,
-                            InboundDecision::Reject(InboundRejectReason::QueueFull)
-                                | InboundDecision::Drop(InboundRejectReason::QueueFull)
-                        ) {
-                            upload_request_drops = upload_request_drops.saturating_add(1);
-                            if upload_request_drops == 1 || upload_request_drops.is_multiple_of(256)
-                            {
+                        let requests = peer_io.ready_requests(
+                            BlockExtent::new(piece, begin, length), limit, &mut deferred_peer_message,
+                        );
+                        let intake = admit_ready_requests(&upload_obligations, &upload, &requests);
+                        if upload_dispatch_pending {
+                            upload_intake_messages += requests.len() - 1;
+                        } else if let Some(first) = intake.first_queued {
+                            upload_dispatch_pending = true;
+                            upload_intake_messages = requests.len() - first;
+                            upload_coalescing_expired = false;
+                            upload_coalescing_flush.as_mut().reset(
+                                TokioInstant::now() + UPLOAD_READ_COALESCE_MAX_DELAY,
+                            );
+                        }
+                        if intake.first_queued.is_some() {
+                            upload_pipeline_width = upload_pipeline_width.max(
+                                upload_reads.pending_request_count()
+                                    .saturating_add(intake.queued)
+                                    .min(MAX_READY_UPLOAD_INTAKE_MESSAGES),
+                            );
+                        }
+                        if intake.full != 0 {
+                            let before = upload_request_drops;
+                            upload_request_drops = before.saturating_add(intake.full);
+                            if before == 0 || before / 256 != upload_request_drops / 256 {
                                 debug!(
                                     component = "peer",
                                     operation = "queue_upload_request",
@@ -9744,26 +9780,10 @@ where
                                 );
                             }
                         }
-                        match decision {
-                            InboundDecision::Queue => {
-                                upload_pipeline_width = upload_pipeline_width.max(
-                                    upload_reads.pending_request_count()
-                                        .saturating_add(upload_obligations.queued_len())
-                                        .min(MAX_READY_UPLOAD_INTAKE_MESSAGES),
-                                );
-                                if !upload_dispatch_pending {
-                                    upload_dispatch_pending = true;
-                                    upload_intake_messages = 1;
-                                    upload_coalescing_expired = false;
-                                    upload_coalescing_flush.as_mut().reset(
-                                        TokioInstant::now() + UPLOAD_READ_COALESCE_MAX_DELAY,
-                                    );
-                                }
-                            }
-                            InboundDecision::Reject(_) => {
-                                reject_upload_request(&mut peer_io, &upload, request).await?;
-                            }
-                            InboundDecision::Drop(_) | InboundDecision::Duplicate => {}
+                        for block in intake.rejects {
+                            reject_upload_request(
+                                &mut peer_io, &upload, UploadRequest::from_wire(block),
+                            ).await?;
                         }
                     }
                     Message::Cancel { piece, begin, length } => {
@@ -9936,7 +9956,7 @@ where
                 let Some(mut upload_completions) = upload_result else {
                     continue;
                 };
-                for _ in &upload_completions.requests { upload_reads.finish_request(); }
+                upload_reads.finish_batch(upload_completions.requests.len());
                 #[cfg(feature = "seed-diagnostics")]
                 if upload_completions.result.is_err() {
                     debug!(target: "torrentng::upload_batches", operation = "aborted",
@@ -9952,81 +9972,95 @@ where
                     upload_reads.observe_admission(upload_completions.requests.len(), upload_completions.admitted);
                 }
                 let mut ready_uploads = UploadBatch::new();
-                // Requeue an unmaterialized suffix in reverse order so front
-                // insertion preserves the peer's contiguous request sequence.
-                for index in (0..upload_completions.requests.len()).rev() {
-                    let request = upload_completions.requests[index];
-                    let result = upload_completions.result.as_ref();
-                    let rate_interrupted = upload_completions.interrupted
-                        || index >= upload_completions.admitted;
-                    let block_extent = request.canonical_block();
-                    match result {
-                        _ if rate_interrupted => {
-                            // Rate admission runs within the bounded read future, so
-                            // a slow limit cannot stop this loop from consuming
-                            // peer input or control messages. If the peer remains
-                            // unchoked, retry valid demand after the control wake;
-                            // otherwise terminate it according to Fast semantics.
-                            if upload_choked {
-                                if upload_obligations.may_send(&block_extent) {
-                                    if !upload_obligations.requeue_front(block_extent) {
-                                        anyhow::bail!("v1 allowed-fast upload could not be requeued");
+                // The common all-ready case needs just one snapshot of the
+                // live obligations. Preserve each per-block decision on the
+                // exceptional path (choke, partial credit or failed read).
+                if upload_completions.result.is_ok()
+                    && !upload_completions.interrupted
+                    && upload_completions.admitted == upload_completions.requests.len()
+                    && upload_obligations.with_requests(|state, _| {
+                        upload_completions.requests.iter().all(|r| state.may_send(&r.canonical_block()))
+                    })
+                {
+                    ready_uploads.extend(0..upload_completions.admitted);
+                } else {
+                    // Requeue an unmaterialized suffix in reverse order so front
+                    // insertion preserves the peer's contiguous request sequence.
+                    for index in (0..upload_completions.requests.len()).rev() {
+                        let request = upload_completions.requests[index];
+                        let result = upload_completions.result.as_ref();
+                        let rate_interrupted = upload_completions.interrupted
+                            || index >= upload_completions.admitted;
+                        let block_extent = request.canonical_block();
+                        match result {
+                            _ if rate_interrupted => {
+                                // Rate admission runs within the bounded read future, so
+                                // a slow limit cannot stop this loop from consuming
+                                // peer input or control messages. If the peer remains
+                                // unchoked, retry valid demand after the control wake;
+                                // otherwise terminate it according to Fast semantics.
+                                if upload_choked {
+                                    if upload_obligations.may_send(&block_extent) {
+                                        if !upload_obligations.requeue_front(block_extent) {
+                                            anyhow::bail!("v1 allowed-fast upload could not be requeued");
+                                        }
+                                    } else {
+                                        finish_upload_obligation(
+                                            &mut peer_io,
+                                            &upload,
+                                            &upload_obligations,
+                                            block_extent,
+                                            InboundServed::Discarded,
+                                        )
+                                        .await?;
                                     }
-                                } else {
-                                    finish_upload_obligation(
-                                        &mut peer_io,
-                                        &upload,
-                                        &upload_obligations,
-                                        block_extent,
-                                        InboundServed::Discarded,
-                                    )
-                                    .await?;
+                                } else if !upload_obligations.requeue_front(block_extent) {
+                                    anyhow::bail!("v1 upload obligation could not be requeued");
                                 }
-                            } else if !upload_obligations.requeue_front(block_extent) {
-                                anyhow::bail!("v1 upload obligation could not be requeued");
+                            }
+                            Ok(_) if upload_obligations.may_send(&block_extent) => {
+                                ready_uploads.push(index);
+                            }
+                            Ok(_) => {
+                                // A local choke or shutdown may have arrived while
+                                // the read was in flight. Drop the leased block and
+                                // resolve this request without affecting its siblings.
+                                finish_upload_obligation(
+                                    &mut peer_io,
+                                    &upload,
+                                    &upload_obligations,
+                                    block_extent,
+                                    InboundServed::Discarded,
+                                )
+                                .await?;
+                            }
+                            Err(error) => {
+                                warn!(
+                                    component = "peer",
+                                    operation = "read_upload_block",
+                                    peer = %addr,
+                                    piece = request.piece,
+                                    begin = request.begin,
+                                    length = request.length,
+                                    result = "error",
+                                    error = %error,
+                                    "failed to read upload block"
+                                );
+                                finish_upload_obligation(
+                                    &mut peer_io,
+                                    &upload,
+                                    &upload_obligations,
+                                    block_extent,
+                                    InboundServed::Failed,
+                                )
+                                .await?;
                             }
                         }
-                        Ok(_) if upload_obligations.may_send(&block_extent) => {
-                            ready_uploads.push(index);
-                        }
-                        Ok(_) => {
-                            // A local choke or shutdown may have arrived while
-                            // the read was in flight. Drop the leased block and
-                            // resolve this request without affecting its siblings.
-                            finish_upload_obligation(
-                                &mut peer_io,
-                                &upload,
-                                &upload_obligations,
-                                block_extent,
-                                InboundServed::Discarded,
-                            )
-                            .await?;
-                        }
-                        Err(error) => {
-                            warn!(
-                                component = "peer",
-                                operation = "read_upload_block",
-                                peer = %addr,
-                                piece = request.piece,
-                                begin = request.begin,
-                                length = request.length,
-                                result = "error",
-                                error = %error,
-                                "failed to read upload block"
-                            );
-                            finish_upload_obligation(
-                                &mut peer_io,
-                                &upload,
-                                &upload_obligations,
-                                block_extent,
-                                InboundServed::Failed,
-                            )
-                            .await?;
-                        }
                     }
-                }
 
-                #[cfg(feature = "seed-diagnostics")]
+                    #[cfg(feature = "seed-diagnostics")]
+                    ready_uploads.reverse();
+                }
                 if upload_completions.result.is_ok() {
                     debug!(target: "torrentng::upload_batches", operation = "prepared",
                         blocks = upload_completions.admitted,
@@ -10036,7 +10070,6 @@ where
                         "prepared upload group");
                 }
                 if !ready_uploads.is_empty() {
-                    ready_uploads.reverse();
                     let mut send_cursor = UploadWriteCursor {
                         credit: upload_completions.credit.take(), ..Default::default()
                     };
@@ -10054,39 +10087,30 @@ where
                         blocks = completed_frames, wire_bytes = send_cursor.payload_bytes,
                         failed = send_error.is_some(), "upload payload written");
                     drop(send_cursor);
+                    // Only complete frames retire an obligation and count
+                    // toward the uploader's public totals. Any partial frame
+                    // has already been charged to the rate grant above.
+                    let sent = &ready_uploads[..completed_frames];
+                    let sent_bytes = upload_obligations.with_requests(|state, _| {
+                        sent.iter().map(|&index| {
+                            let request = upload_completions.requests[index];
+                            let reject = state.finish(request.canonical_block(), InboundServed::Sent);
+                            debug_assert!(reject.is_none());
+                            u64::from(request.wire_length)
+                        }).sum::<u64>()
+                    });
                     let mut upload_event_due = false;
-                    for index in ready_uploads.into_iter().take(completed_frames) {
-                        let request = upload_completions.requests[index];
-                        let bytes = u64::from(request.wire_length);
-                        let first_unreported_block = upload_accounting_batch.is_empty();
-                        atomic_saturating_add(
-                            &upload.upload_accounting.pending_uploaded_bytes,
-                            bytes,
+                    if sent_bytes != 0 {
+                        atomic_saturating_add(&upload.upload_accounting.pending_uploaded_bytes, sent_bytes);
+                        let first = upload_accounting_batch.is_empty();
+                        upload_event_due = upload_accounting_batch.add(
+                            sent_bytes, upload.upload_accounting.batch_bytes.load(Ordering::Relaxed),
                         );
-                        let batch_ready = upload_accounting_batch.add(
-                            bytes,
-                            upload
-                                .upload_accounting
-                                .batch_bytes
-                                .load(Ordering::Relaxed),
-                        );
-                        if first_unreported_block {
+                        if first && !upload_event_due {
                             upload_accounting_flush.as_mut().reset(
                                 TokioInstant::now() + UPLOAD_ACCOUNTING_MAX_DELAY,
                             );
                         }
-                        if batch_ready {
-                            upload_event_due = true;
-                            upload_accounting_batch.clear();
-                        }
-                        finish_upload_obligation(
-                            &mut peer_io,
-                            &upload,
-                            &upload_obligations,
-                            request.canonical_block(),
-                            InboundServed::Sent,
-                        )
-                        .await?;
                     }
                     if upload_event_due
                         && !send_peer_event(
@@ -10501,6 +10525,51 @@ async fn read_upload_block_with_span(
 
 /// Answer a request we will not serve. With Fast negotiated BEP 6 requires an
 /// explicit Reject Request; without it the legacy behaviour (silence) stands.
+#[derive(Default)]
+struct UploadIntake {
+    first_queued: Option<usize>,
+    queued: usize,
+    full: u64,
+    rejects: UploadBatch<BlockExtent>,
+}
+
+fn admit_ready_requests(
+    peer: &SharedUploadPeer,
+    upload: &UploadContext,
+    requests: &[BlockExtent],
+) -> UploadIntake {
+    peer.with_requests(|obligations, bookkeeping| {
+        let mut result = UploadIntake::default();
+        for (index, &wire) in requests.iter().enumerate() {
+            let Some(block) = upload.wire_to_canonical_block(wire) else {
+                result.rejects.push(wire);
+                continue;
+            };
+            let have = upload
+                .have_pieces
+                .get(block.piece as usize)
+                .unwrap_or(false);
+            let decision = bookkeeping.admit(obligations, block, have);
+            if matches!(
+                decision,
+                InboundDecision::Reject(InboundRejectReason::QueueFull)
+                    | InboundDecision::Drop(InboundRejectReason::QueueFull)
+            ) {
+                result.full += 1;
+            }
+            match decision {
+                InboundDecision::Queue => {
+                    result.first_queued.get_or_insert(index);
+                }
+                InboundDecision::Reject(_) => result.rejects.push(wire),
+                InboundDecision::Drop(_) | InboundDecision::Duplicate => {}
+            }
+        }
+        result.queued = obligations.queued_len();
+        result
+    })
+}
+
 async fn reject_upload_request(
     peer_io: &mut PeerIo,
     upload: &UploadContext,
@@ -10552,7 +10621,7 @@ async fn finish_upload_obligation(
 fn upload_read_spec(
     upload: &UploadContext,
     read_context: &UploadReadContext,
-    obligations: &SharedUploadPeer,
+    obligations: &mut InboundObligations,
     block: BlockExtent,
     queued: bool,
 ) -> anyhow::Result<UploadReadSpec> {
@@ -10635,6 +10704,72 @@ fn can_append_upload_read(
     upload_read_boundary(batch, next, batch_bytes).is_none()
 }
 
+struct PlannedUpload {
+    batch: UploadBatch<UploadReadSpec>,
+    batch_bytes: usize,
+    boundary: &'static str,
+}
+
+fn plan_upload_group(
+    upload: &UploadContext,
+    read_context: &UploadReadContext,
+    obligations: &mut InboundObligations,
+    group_limit: usize,
+    available_slots: usize,
+) -> anyhow::Result<Option<PlannedUpload>> {
+    let Some(block) = obligations.next_request() else {
+        return Ok(None);
+    };
+    let mut batch: UploadBatch<UploadReadSpec> = smallvec::smallvec![upload_read_spec(
+        upload,
+        read_context,
+        obligations,
+        block,
+        false,
+    )?];
+    let mut batch_bytes = batch[0]
+        .span
+        .as_ref()
+        .map_or(batch[0].request.length as usize, |span| span.length);
+    let boundary = loop {
+        if batch.len() >= group_limit {
+            break if group_limit == MAX_UPLOAD_READ_BATCH_BLOCKS {
+                "blocks"
+            } else {
+                "recent_credit"
+            };
+        }
+        if batch.len() >= available_slots {
+            break "pending_slots";
+        }
+        if batch_bytes >= MAX_UPLOAD_READ_BATCH_BYTES {
+            break "bytes";
+        }
+        let Some(next_block) = obligations.peek_request() else {
+            break "empty_queue";
+        };
+        if obligations.is_choked() && !obligations.is_allowed_fast(next_block.piece) {
+            break "choked";
+        }
+        let next_spec = upload_read_spec(upload, read_context, obligations, next_block, true)?;
+        if let Some(reason) = upload_read_boundary(&batch, &next_spec, batch_bytes) {
+            break reason;
+        }
+        // Nothing can alter the FIFO between peek and dequeue.
+        if obligations.next_request() != Some(next_block) {
+            obligations.close();
+            anyhow::bail!("upload FIFO changed while holding its connection lock");
+        }
+        batch_bytes += next_spec.span.as_ref().expect("batchable span").length;
+        batch.push(next_spec);
+    };
+    Ok(Some(PlannedUpload {
+        batch,
+        batch_bytes,
+        boundary,
+    }))
+}
+
 fn start_upload_reads<MakeUploadReadFuture, F>(
     upload_reads: &mut UploadReadTasks<UploadBatchCompletion>,
     obligations: &SharedUploadPeer,
@@ -10660,57 +10795,16 @@ where
         paced.map_or_else(|| upload_reads.dispatch_geometry(), |group| (group, group));
 
     while upload_reads.pending_request_count() < pending_limit {
-        let Some(block) = obligations.next_request() else {
+        let available = pending_limit.saturating_sub(upload_reads.pending_request_count());
+        let Some(PlannedUpload {
+            batch,
+            batch_bytes,
+            boundary,
+        }) = obligations.with_requests(|state, _| {
+            plan_upload_group(upload, read_context, state, group_limit, available)
+        })?
+        else {
             break;
-        };
-        let mut batch: UploadBatch<UploadReadSpec> = smallvec::smallvec![upload_read_spec(
-            upload,
-            read_context,
-            obligations,
-            block,
-            false,
-        )?];
-        let mut batch_bytes = batch[0]
-            .span
-            .as_ref()
-            .map_or(batch[0].request.length as usize, |span| span.length);
-        let available_slots = pending_limit.saturating_sub(upload_reads.pending_request_count());
-        let boundary = loop {
-            if batch.len() >= group_limit {
-                break if group_limit == MAX_UPLOAD_READ_BATCH_BLOCKS {
-                    "blocks"
-                } else {
-                    "recent_credit"
-                };
-            }
-            if batch.len() >= available_slots {
-                break "pending_slots";
-            }
-            if batch_bytes >= MAX_UPLOAD_READ_BATCH_BYTES {
-                break "bytes";
-            }
-            let Some(next_block) = obligations.peek_request() else {
-                break "empty_queue";
-            };
-            if obligations.is_choked() && !obligations.is_allowed_fast(next_block.piece) {
-                break "choked";
-            }
-            let next_spec = upload_read_spec(upload, read_context, obligations, next_block, true)?;
-            if let Some(reason) = upload_read_boundary(&batch, &next_spec, batch_bytes) {
-                break reason;
-            }
-            let Some(dequeued) = obligations.next_request() else {
-                break "retired";
-            };
-            if dequeued != next_block {
-                if !obligations.requeue_front(dequeued) {
-                    obligations.close();
-                    anyhow::bail!("upload request changed during bounded batch admission");
-                }
-                break "changed";
-            }
-            batch_bytes += next_spec.span.as_ref().expect("batchable span").length;
-            batch.push(next_spec);
         };
         let request_count = batch.len();
         debug!(
@@ -18004,6 +18098,96 @@ mod tests {
             upload_accounting: Arc::new(UploadAccountingState::new(UPLOAD_ACCOUNTING_BATCH_BYTES)),
         };
         (upload, storage)
+    }
+
+    #[tokio::test]
+    async fn ready_request_drain_honors_poll_bound_and_preserves_control_order() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _remote = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+
+        let req = |begin| Message::Request {
+            piece: 0,
+            begin,
+            length: 4,
+        };
+        let cancel = Message::Cancel {
+            piece: 0,
+            begin: 4,
+            length: 4,
+        };
+        let wire = [req(4), req(8), cancel.clone(), req(12), Message::Choke]
+            .into_iter()
+            .flat_map(|m| m.encode())
+            .collect::<Vec<_>>();
+        let mut parts = Framed::new(server, PeerCodec::default()).into_parts();
+        parts.read_buf.extend_from_slice(&wire);
+        let mut io = PeerIo::Tcp(Framed::from_parts(parts));
+        assert_eq!(io.next().await.unwrap(), Some(req(4)));
+        let mut deferred = None;
+        let block = |begin| BlockExtent::new(0, begin, 4);
+        assert_eq!(
+            io.ready_requests(block(0), 1, &mut deferred).as_slice(),
+            &[block(0)]
+        );
+        assert!(deferred.is_none());
+        assert_eq!(
+            io.ready_requests(block(4), 8, &mut deferred).as_slice(),
+            &[block(4), block(8)]
+        );
+        assert_eq!(deferred.take().unwrap().unwrap(), Some(cancel));
+        assert_eq!(io.next().await.unwrap(), Some(req(12)));
+        assert_eq!(
+            io.ready_requests(block(12), 8, &mut deferred).as_slice(),
+            &[block(12)]
+        );
+        assert_eq!(deferred.take().unwrap().unwrap(), Some(Message::Choke));
+    }
+
+    #[tokio::test]
+    async fn grouped_requests_preserve_duplicates_missing_pieces_and_queue_full() {
+        let temp = tempfile::tempdir().unwrap();
+        for fast in [true, false] {
+            let (upload, _) = peer_loop_upload_context(
+                temp.path(),
+                32,
+                fast,
+                false,
+                RateLimitCancellation::default(),
+                RateLimitCancellation::default(),
+            )
+            .await;
+            let service = upload.upload_rate.network_budget.upload_service();
+            let peer = service.register(upload.upload_rate.peer, fast, 2).unwrap();
+            let block = |offset| BlockExtent::new(0, offset, 4);
+            let missing = BlockExtent::new(1, 0, 4);
+            let choked = admit_ready_requests(&peer, &upload, &[block(0)]);
+            assert_eq!(choked.first_queued, None);
+            assert_eq!(choked.rejects.len(), usize::from(fast));
+            peer.on_local_unchoke();
+            let result = admit_ready_requests(
+                &peer,
+                &upload,
+                &[missing, block(0), block(0), block(4), block(8), block(4)],
+            );
+            assert_eq!(result.first_queued, Some(1));
+            assert_eq!(result.queued, 2);
+            assert_eq!(result.full, 1);
+            let rejected = [missing, block(8)];
+            assert_eq!(
+                result.rejects.as_slice(),
+                if fast { &rejected[..] } else { &[] }
+            );
+            assert_eq!(peer.next_request(), Some(block(0)));
+            assert_eq!(peer.on_cancel(block(4)).is_some(), fast);
+            assert_eq!(peer.next_request(), None);
+            assert!(peer.may_send(&block(0)));
+            assert_eq!(peer.finish(block(0), InboundServed::Sent), None);
+            peer.with_requests(|state, _| state.check_invariants().unwrap());
+            assert_eq!(service.in_service_requests(), 0);
+        }
     }
 
     #[tokio::test]

@@ -342,12 +342,24 @@ impl SharedUploadConnection {
     }
 
     pub(crate) fn admit(&self, block: BlockExtent, have_piece: bool) -> InboundDecision {
+        self.with_requests(|obligations, bookkeeping| {
+            bookkeeping.admit(obligations, block, have_piece)
+        })
+    }
+
+    /// Plan or settle a bounded group under one connection lock. The closure
+    /// is synchronous. Never hold the registry lock or poll a socket, a rate
+    /// waiter or a storage future from inside it.
+    pub(crate) fn with_requests<R>(
+        &self,
+        f: impl FnOnce(&mut InboundObligations, &mut InboundBookkeepingBudget) -> R,
+    ) -> R {
         let mut state = lock(&self.state);
         let SharedUploadConnectionState {
             obligations,
             bookkeeping,
         } = &mut *state;
-        bookkeeping.admit(obligations, block, have_piece)
+        f(obligations, bookkeeping)
     }
 
     pub(crate) fn on_cancel(&self, block: BlockExtent) -> Option<Reject> {
@@ -364,10 +376,6 @@ impl SharedUploadConnection {
 
     pub(crate) fn next_request(&self) -> Option<BlockExtent> {
         lock(&self.state).obligations.next_request()
-    }
-
-    pub(crate) fn peek_request(&self) -> Option<BlockExtent> {
-        lock(&self.state).obligations.peek_request()
     }
 
     pub(crate) fn requeue_front(&self, block: BlockExtent) -> bool {

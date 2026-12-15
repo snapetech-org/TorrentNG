@@ -304,10 +304,14 @@ impl InboundObligations {
     /// Resolve an in-service request. A Fast peer gets a Reject for anything
     /// that did not end in a Piece.
     pub fn finish(&mut self, block: BlockExtent, served: Served) -> Option<Reject> {
-        if self.outstanding.get(&block) != Some(&RequestState::InService) {
+        let std::collections::hash_map::Entry::Occupied(entry) = self.outstanding.entry(block)
+        else {
+            return None;
+        };
+        if *entry.get() != RequestState::InService {
             return None;
         }
-        self.outstanding.remove(&block);
+        entry.remove();
         self.in_service_len = self.in_service_len.saturating_sub(1);
         match (served, self.fast) {
             (Served::Sent, _) => None,
