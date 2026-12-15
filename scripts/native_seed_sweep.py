@@ -120,12 +120,26 @@ def storage_delta(item):
     return jobs
 
 
+def scatter_limits(options, clients):
+    """Keep omitted (compiled default) distinct from an explicit disable."""
+    allowed = {name for name, kind, _ in clients if kind == "torrentngd"}
+    result = {}
+    for option in options:
+        name, sep, value = option.partition("=")
+        if not sep or name not in allowed or name in result or value not in ("0", "2", "4", "8"):
+            raise ValueError("Use --scatter LABEL=0|2|4|8 once per named TorrentNG client")
+        result[name] = int(value)
+    return result
+
+
 def measure(args, client, case, folder, fixture, torrent, ih, digest):
     label, kind, binary = client
     size = case["mib"] * MIB
     peers = case["peers"]
     rate = case["mib_per_second"] * MIB
     env = {"TNG_STORAGE_SHARE_PEER_READS": "1"} if label in args.share else {}
+    if label in args.scatter:
+        env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter[label])
     if label in args.pace:
         env["TNG_UPLOAD_PACED_BATCH"] = "1"
     if label in args.recent:
@@ -171,10 +185,11 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         if peers == 1:
             result = seed.leecher(item["peer_port"], ih, size, folder / "receiver", digest,
                 args.timeout, sample, register_peer=register, rate=rate, window=case["window"],
-                request_pattern=case["pattern"], request_seed=args.seed)
+                request_pattern=case["pattern"], request_seed=args.seed, request_timings=args.request_timings)
         else:
             result = seed.concurrent_leechers(peers, item["peer_port"], ih, size, folder,
-                digest, args.timeout, sample, register, rate, case["window"], case["pattern"], args.seed)
+                digest, args.timeout, sample, register, rate, case["window"], case["pattern"], args.seed,
+                request_timings=args.request_timings)
         stop.set()
         sampler.join()
         samples.append(memory(pid))
@@ -188,6 +203,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
             raise RuntimeError("Invalid measurement interval")
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
+                    scatter=args.scatter.get(label),
                     wide=label in args.wide, shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
                     nowait=label in args.nowait, resident=label in args.resident, recent=label in args.recent,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
@@ -196,6 +212,9 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                     peak_kib={k: max(snapshot[k] for snapshot in samples) for k in idle},
                     first_ms=[row["first_payload_delay_seconds"] * 1000
                               for row in result.get("peer_transfers", [result])],
+                    request_timings=([dict(blocks=row["request_count"], p99_ms=row["request_p99_ms"])
+                                      for row in result.get("peer_transfers", [result])]
+                                     if args.request_timings else None),
                     samples=len(samples), storage=jobs,
                     threads=(thread_delta(first["threads"], last["threads"], cpu_ns)
                              if args.thread_costs else None),
@@ -253,10 +272,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--client", action="append", type=seed.parse_client, required=True)
     p.add_argument("--client-cpus")
+    p.add_argument("--request-timings", action="store_true",
+                   help="Collect each peer's request-to-full-response p99, including receiver pacing")
     p.add_argument("--os-counters", action="store_true",
                    help="Sample Linux process syscall, fault and user/system tick deltas at payload boundaries")
     p.add_argument("--thread-costs", action="store_true",
                    help="Attribute Linux task CPU and context switches between payload boundaries")
+    p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
+                   help="Set a named TorrentNG client's scattered read group size to 0, 2, 4 or 8")
     p.add_argument("--wide", action="append", default=[], help="Allow 16-block groups for a named TorrentNG client")
     p.add_argument("--fair", action="append", default=[], help="Enable funded turns for a named TorrentNG client")
     p.add_argument("--pace", action="append", default=[], help="Allow short pre-admission waits for a lone sender")
@@ -275,6 +298,10 @@ def main():
                    help="Rotate two otherwise identical upload-limit cases in every round on one fixture")
     p.add_argument("--case", type=int, action="append", help="1-based validation workload index")
     args = p.parse_args()
+    try:
+        args.scatter = scatter_limits(args.scatter, args.client)
+    except ValueError as error:
+        p.error(str(error))
     labels = {label for label, _, _ in args.client}
     if (not all(re.fullmatch("[a-zA-Z0-9_-]+", label) for label in labels)
             or len(labels) < 2 or len(labels) != len(args.client)):
@@ -288,8 +315,10 @@ def main():
     if not (1 <= args.repeats <= 100 and 0 <= args.seed < 2**64 and 1 <= args.timeout <= 3600):
         p.error("Invalid repeat count, seed or timeout")
     path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"
-    cases = json.loads(path.read_text())["validation"]
-    indices = args.case or list(range(1, len(cases) + 1))
+    corpus = json.loads(path.read_text())
+    cases = corpus["validation"] + corpus.get("scatter_validation", [])
+    # Explicit cases can opt into extra screens without lengthening older runs.
+    indices = args.case or list(range(1, len(corpus["validation"]) + 1))
     if len(set(indices)) != len(indices) or any(not 1 <= i <= len(cases) for i in indices):
         p.error("Choose distinct validation cases")
     if args.interleave_limits:

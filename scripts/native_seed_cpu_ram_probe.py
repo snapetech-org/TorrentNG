@@ -247,7 +247,7 @@ continue
 def leecher(port, ih, size, target, expected, timeout, sample_process,
             diagnostic_callback=None, register_peer=None, peer_state_callback=None,
             cpu_profile_callback=None, *, rate=RATE, window=WINDOW,
-            request_pattern="sequential", request_seed=0, peer_number=None):
+            request_pattern="sequential", request_seed=0, peer_number=None, request_timings=False):
     started, deadline = time.monotonic(), time.monotonic() + timeout
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     with sock:
@@ -289,6 +289,9 @@ def leecher(port, ih, size, target, expected, timeout, sample_process,
                 {"type": "interested", "bytes_hex": interested_frame.hex()},
             ))
             outstanding, done, available = {}, set(), set()
+            # Optional receiver-observed latency includes time spent behind earlier
+            # responses and any receiver pacing. Keep clock calls out of normal probes.
+            durations = [] if request_timings else None
             next_block, unchoked, full_bitfield = 0, False, False
             server_messages = []
             peer_state_snapshots = []
@@ -301,8 +304,9 @@ def leecher(port, ih, size, target, expected, timeout, sample_process,
                         absolute = block_order[next_block] * BLOCK
                         piece, offset = divmod(absolute, PIECE)
                         length = min(BLOCK, size - absolute)
+                        sent = time.monotonic() if request_timings else None
                         send_msg(sock, 6, struct.pack(">III", piece, offset, length))
-                        outstanding[(piece, offset)] = (absolute, length)
+                        outstanding[(piece, offset)] = (absolute, length, sent)
                         next_block += 1
                 try:
                     length = struct.unpack(">I", recv_exact(sock, 4, deadline))[0]
@@ -328,10 +332,12 @@ def leecher(port, ih, size, target, expected, timeout, sample_process,
                     piece, offset = struct.unpack(">II", body[1:9])
                     item = outstanding.pop((piece, offset), None)
                     if item is None: continue
-                    absolute, expected_len = item
+                    absolute, expected_len, sent = item
                     data = body[9:]
                     if len(data) != expected_len: raise RuntimeError("short piece block")
                     now = time.monotonic()
+                    if request_timings:
+                        durations.append((now - sent) * 1000)
                     if first_payload_time is None:
                         first_payload_time = now
                         if cpu_profile_callback is not None:
@@ -357,7 +363,8 @@ def leecher(port, ih, size, target, expected, timeout, sample_process,
             digest.update(chunk)
     actual = digest.hexdigest()
     if actual != expected: raise RuntimeError("download SHA-256 differs from fixture")
-    return {"bytes": size, "sha256": actual, "verified": True,
+    latency = request_latency(durations, blocks) if request_timings else {}
+    return {**latency, "bytes": size, "sha256": actual, "verified": True,
             "elapsed_seconds": time.monotonic() - started,
             "first_payload_delay_seconds": first_payload_time - connection_started,
             "payload_elapsed_seconds": payload_complete_time - first_payload_time,
@@ -372,12 +379,20 @@ def leecher(port, ih, size, target, expected, timeout, sample_process,
             "mid_transfer_diagnostics": mid_transfer_diagnostics}
 
 
-def concurrent_leechers(count, port, ih, size, directory, digest, timeout, sample, register, rate, window, pattern, seed):
+def request_latency(durations, blocks):
+    """Nearest-rank p99 in milliseconds for one peer after the timed interval."""
+    if not blocks or len(durations) != blocks:
+        raise ValueError("Incomplete request timings")
+    return {"request_count": blocks, "request_p99_ms": sorted(durations)[blocks - blocks // 100 - 1]}
+
+
+def concurrent_leechers(count, port, ih, size, directory, digest, timeout, sample, register, rate,
+                        window, pattern, seed, *, request_timings=False):
     with concurrent.futures.ThreadPoolExecutor(max_workers=count) as workers:
         results = list(workers.map(lambda index: leecher(
             port, ih, size, directory / f"downloaded-{index}.bin", digest, timeout, sample,
             register_peer=register, rate=rate, window=window, request_pattern=pattern,
-            request_seed=seed + index, peer_number=index), range(count)))
+            request_seed=seed + index, peer_number=index, request_timings=request_timings), range(count)))
     first = min(results, key=lambda result: result["first_payload_sample"]["monotonic"])
     last = max(results, key=lambda result: result["payload_complete_sample"]["monotonic"])
     combined = dict(first)

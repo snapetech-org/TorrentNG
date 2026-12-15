@@ -111,6 +111,11 @@ def report(rows, candidate, labels, repeats, cases):
                 or sum(identity[3:6]) > 1 or sum(identity[6:]) > 1
                 or (identity[1] != "torrentngd" and any(identity[2:]))):
             raise ValueError("Invalid experimental treatment")
+        scatter = row.get("scatter")
+        if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
+                                    or identity[1] != "torrentngd"):
+            raise ValueError("Invalid scattered read setting")
+        identity += (scatter,)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]
@@ -120,14 +125,23 @@ def report(rows, candidate, labels, repeats, cases):
         threads = row.get("threads")
         if threads is not None:
             validate_threads(threads, row["cpu_ns"])
+        timings = row.get("request_timings")
         context = (threads is not None, spec, row["fixture_sha256"], row["seed"], row["client_cpus"],
-                   counters["ticks_per_second"] if counters is not None else None)
+                   counters["ticks_per_second"] if counters is not None else None, timings is not None)
         if not row["fixture_sha256"] or context != config.setdefault(case, context):
             raise ValueError("Different fixture or workload in the same case")
         if row["bytes"] != spec["mib"] * 2**20 * spec["peers"]:
             raise ValueError("Wrong verified byte count")
         metrics = {"cpu_s_gib": row["cpu_s_gib"], "peak_pss_mib": row["peak_kib"]["Pss"] / 1024,
                    "mib_s": row["mib_s"]}
+        if timings is not None:
+            if (not isinstance(timings, list) or not timings or len(timings) != spec["peers"]
+                    or any(not isinstance(t, dict) or type(t.get("blocks")) is not int
+                           or t["blocks"] != spec["mib"] * 64
+                           or type(t.get("p99_ms")) not in (float, int)
+                           or not math.isfinite(t["p99_ms"]) or t["p99_ms"] <= 0 for t in timings)):
+                raise ValueError("Invalid per-peer request timings")
+            metrics["worst_peer_p99_ms"] = max(t["p99_ms"] for t in timings)
         if any(not math.isfinite(v) or v <= 0 for v in metrics.values()):
             raise ValueError("Invalid rate or resource measurement")
         if not (math.isclose(metrics["cpu_s_gib"] * row["bytes"], row["cpu_ns"] * 1e-9 * 2**30)
@@ -137,7 +151,7 @@ def report(rows, candidate, labels, repeats, cases):
     positions = set(range(1, len(labels) + 1))
     order = list(range(1, repeats + 1))
     result = {}
-    family = 3 * (len(labels) - 1) * len(cases)
+    family = (len(labels) - 1) * (3 * len(cases) + sum(ctx[-1] for ctx in config.values()))
     for case in cases:
         for i in order:
             pair = groups.get((case, i), {})

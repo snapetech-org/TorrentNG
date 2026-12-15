@@ -499,6 +499,30 @@ taskset -c 5-8 python3 scripts/native_seed_sweep.py \
   --output "$scratch/paired.jsonl"
 ```
 
+For scattered reads, specify cases explicitly. Case 3 uses one receiver
+paced at 16 MiB/s. Case 6 removes the daemon cap and offers 1 GiB/s with
+64 requests outstanding. Case 7 uses four independent random orders with a
+shared 16 MiB/s cap. Case 8 cuts the window to two requests on an uncapped
+daemon. Cases 6–8 are opt-in. Case 5 is a sequential control.
+
+```sh
+taskset -c 5-8 python3 scripts/native_seed_sweep.py \
+  --client "prev=torrentngd:$baseline" --client "off=torrentngd:$daemon" \
+  --client "auto=torrentngd:$daemon" --client "rt=rtorrent:$rtorrent" \
+  --scatter off=0 --case 3 --case 6 --client-cpus 1-4 --repeats 8 \
+  --request-timings --os-counters --thread-costs --output "$scratch/random.jsonl"
+python3 scripts/seed_sweep_report.py "$scratch/random.jsonl" \
+  --clients prev off auto rt --candidate auto --cases 3 6 --repeats 8
+```
+
+Use `--scatter LABEL=N` to test a group limit of 2, 4 or 8 on a TorrentNG
+label, or 0 to disable grouping. Omit it for the build default. Compare
+labels using the same executable to separate the runtime switch from changes
+in code generation. `--request-timings` measures each request from send to
+full response at the receiver. This includes any pacing delay while the
+response waits in the socket. The report takes the largest per-peer
+nearest-rank p99 for each run. It rejects partial timing coverage.
+
 To isolate the high cap from the uncapped case, add
 `--case 1 --case 5 --interleave-limits` and set `--repeats 6` with
 three clients. Use a fresh output path. Both cases use the same fixture

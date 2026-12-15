@@ -12,5 +12,10 @@
     {"mib": 32, "mib_per_second": 16, "peers": 1, "window": 32, "pattern": "random", "upload_limit": 134217728},
     {"mib": 24, "mib_per_second": 16, "peers": 1, "window": 32, "pattern": "sequential", "upload_limit": 4194304},
     {"mib": 128, "mib_per_second": 1024, "peers": 1, "window": 64, "pattern": "sequential"}
+  ],
+  "scatter_validation": [
+    {"mib": 96, "mib_per_second": 1024, "peers": 1, "window": 64, "pattern": "random"},
+    {"mib": 16, "mib_per_second": 64, "peers": 4, "window": 32, "pattern": "random", "upload_limit": 16777216},
+    {"mib": 32, "mib_per_second": 1024, "peers": 1, "window": 2, "pattern": "random"}
   ]
 }

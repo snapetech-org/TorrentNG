@@ -15,6 +15,25 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_request_latency_includes_every_block_and_reports_the_slowest_peer(self):
+        self.assertEqual(probe.seed.request_latency(list(range(100, 0, -1)), 100)["request_p99_ms"], 99)
+        self.assertEqual(probe.seed.request_latency([4, 3], 2)["request_p99_ms"], 4)
+        with self.assertRaises(ValueError):
+            probe.seed.request_latency([1], 2)
+        rows = sample()
+        for row in rows:
+            row.update(workload=dict(mib=512, peers=2),
+                       request_timings=[dict(blocks=32768, p99_ms=n) for n in (5, 3)])
+        def report():
+            return sweep.report(rows, "new", ["new", "old"], 10, [1])
+        self.assertEqual(report()["family"], 4)
+        self.assertEqual(report()["cases"][1]["worst_peer_p99_ms"]["medians"]["new"], 5)
+        for bad in (None, [], [None, None], [dict(blocks=1, p99_ms=2)] * 2,
+                    [dict(blocks=32768, p99_ms=float("nan"))] * 2):
+            rows[-1]["request_timings"] = bad
+            with self.assertRaises(ValueError):
+                report()
+
     def test_crossover_balances_positions_and_both_orders(self):
         for size in (4, 6, 8):
             orders = probe.crossover_orders(size, size, 42)
@@ -60,6 +79,28 @@ class SweepReport(unittest.TestCase):
         for specs in [[{}], [{}, {"upload_limit": 0}], [{"upload_limit": -1}, {}]]:
             with self.assertRaises(ValueError):
                 sweep.check_limit_pair(specs)
+
+    def test_scatter_family_separates_default_from_disabled_and_rejects_mixed_runs(self):
+        clients = [("old", "torrentngd", "a"), ("new", "torrentngd", "b"), ("rt", "rtorrent", "c")]
+        self.assertEqual(probe.scatter_limits(["old=0", "new=8"], clients), {"old": 0, "new": 8})
+        for args in (["rt=2"], ["missing=4"], ["old=1"], ["new=8", "new=4"], ["new"]):
+            with self.assertRaises(ValueError):
+                probe.scatter_limits(args, clients)
+        for value in (0, 2, 4, 8):
+            rows = sample()
+            for row in rows:
+                if row["client"] == "new":
+                    row["scatter"] = value
+            sweep.report(rows, "new", ["new", "old"], 10, [1])
+            del rows[0]["scatter"]
+            with self.assertRaises(ValueError):
+                sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for invalid in (True, -1, 1, 3, 9, "4"):
+            rows = sample()
+            for row in rows:
+                row["scatter"] = invalid
+            with self.assertRaises(ValueError):
+                sweep.report(rows, "new", ["new", "old"], 10, [1])
 
     def test_intervals_use_full_family(self):
         self.assertEqual(sweep.interval(range(10), 1), [1, 8])
