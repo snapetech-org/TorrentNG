@@ -6,6 +6,14 @@ No tested configuration has established CPU and RAM parity with rTorrent.
 
 ## December transfer measurements
 
+The [upload window and wakeup experiments](seed-windows-20261215.md)
+test bounded request handling, 256 KiB reads, cache reuse, and selective
+notifications. Two receivers under a shared 32 MiB/s cap used 33.5% less
+paired CPU per GiB than the previous build in the median round. Four
+receivers starting together produced no reliable CPU gain against that
+build. Stock rTorrent still led on resource efficiency. The report
+includes a separate crossover test of the fast single-receiver path.
+
 The [rTorrent code and quota experiment](seed-turns-20261215.md) isolates
 the competitor's timer, tracks code and library PSS, and tests newly
 funded upload groups. With four simultaneous receivers under a shared
