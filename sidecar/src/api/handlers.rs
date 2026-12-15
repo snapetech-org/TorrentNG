@@ -3050,10 +3050,21 @@ pub async fn live_torrent_stats(
 }
 
 pub async fn list_torrents(
+    scoped: Option<axum::Extension<crate::auth::ScopedRead>>,
     State(s): State<AppState>,
     Query(params): Query<ListParams>,
 ) -> impl IntoResponse {
     s.metrics.api_requests_total.fetch_add(1, Ordering::Relaxed);
+    // Avoid using filters/sort as a side channel for hidden paths and tracker URLs.
+    let params = if scoped.is_some() {
+        ListParams {
+            limit: params.limit,
+            offset: params.offset,
+            ..Default::default()
+        }
+    } else {
+        params
+    };
     let mut params = params;
     if let Err(error) = validate_page_offset(params.offset) {
         return (StatusCode::BAD_REQUEST, error.to_string()).into_response();
@@ -3068,6 +3079,13 @@ pub async fn list_torrents(
         .run_blocking("list_torrents", move |db| db.list(&params))
         .await
     {
+        Ok((rows, total)) if scoped.is_some() => {
+            let torrents: Vec<_> = rows.into_iter().map(|r| serde_json::json!({
+                "hash": r.hash, "name": r.name, "size_bytes": r.size_bytes, "bytes_done": r.bytes_done,
+                "down_rate": r.down_rate, "up_rate": r.up_rate, "complete": r.complete, "is_active": r.is_active
+            })).collect();
+            Json(serde_json::json!({ "total": total, "torrents": torrents })).into_response()
+        }
         Ok((rows, total)) => {
             Json(serde_json::json!({ "total": total, "torrents": rows })).into_response()
         }

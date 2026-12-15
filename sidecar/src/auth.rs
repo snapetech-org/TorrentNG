@@ -224,6 +224,35 @@ impl LoginAttemptLimiter {
     }
 }
 
+pub(crate) fn token_digest(token: &str) -> String {
+    use sha2::Digest;
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+#[derive(Clone)]
+pub struct ScopedRead;
+
+fn scope_allows(role: crate::config::BridgeRole, method: &Method, path: &str) -> bool {
+    if method == Method::GET {
+        return matches!(
+            path,
+            "/api/v1/torrents" | "/api/v1/torrents/live" | "/api/v1/transfer/info" | "/health"
+        );
+    }
+    if method != Method::POST || !matches!(role, crate::config::BridgeRole::Operator) {
+        return false;
+    }
+    let Some((hash, action)) = path
+        .strip_prefix("/api/v1/torrents/")
+        .and_then(|p| p.split_once('/'))
+    else {
+        return false;
+    };
+    matches!(hash.len(), 40 | 64)
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && matches!(action, "start" | "stop" | "recheck" | "reannounce")
+}
+
 /// Tower middleware: require a valid Bearer token or signed session cookie.
 /// Health remains public for orchestrator probes; metrics and control-plane
 /// routes require credentials whenever API tokens are configured.
@@ -233,6 +262,47 @@ pub async fn require_auth(
     next: Next,
 ) -> Response {
     let path = req.uri().path().to_owned();
+
+    // Always resolve explicit credentials before a cookie, proxy identity or
+    // login route. A revoked bearer must not inherit ambient admin rights.
+    if !state.cfg.auth.scoped_tokens.is_empty() && req.headers().contains_key(header::AUTHORIZATION)
+    {
+        let Some(token) = bearer_token(&req)
+            .filter(|_| req.headers().get_all(header::AUTHORIZATION).iter().count() == 1)
+        else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        let digest = token_digest(&token);
+        if let Some(grant) = state
+            .cfg
+            .auth
+            .scoped_tokens
+            .iter()
+            .find(|g| tokens_match(&g.sha256, &digest))
+        {
+            if token.len() < 32 || !scope_allows(grant.role, req.method(), &path) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            tracing::info!(component="auth", actor=%grant.actor, operation="scoped_request", method=%req.method());
+            let mut req = req;
+            req.extensions_mut().insert(ScopedRead);
+            let mut response = next.run(req).await;
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            return response;
+        }
+        if !state
+            .cfg
+            .auth
+            .api_tokens
+            .iter()
+            .any(|t| tokens_match(t, &token))
+        {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
 
     // Public endpoints — never require auth. The WebUI app shell and assets
     // must be public so the browser can render the login screen.

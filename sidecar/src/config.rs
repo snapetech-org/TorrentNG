@@ -185,6 +185,21 @@ pub struct RtorrentLogConfig {
     pub read_from_start: bool,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeRole {
+    Viewer,
+    Operator,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopedToken {
+    pub actor: String,
+    pub sha256: String,
+    pub role: BridgeRole,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AuthConfig {
@@ -192,6 +207,7 @@ pub struct AuthConfig {
     pub password: String,
     pub secret_key: Option<String>,
     pub api_tokens: Vec<String>,
+    pub scoped_tokens: Vec<ScopedToken>,
     pub trust_proxy_header: bool,
     pub secure_cookies: bool,
     pub oidc: OidcConfig,
@@ -253,6 +269,7 @@ impl Default for AuthConfig {
             password: String::new(),
             secret_key: None,
             api_tokens: Vec::new(),
+            scoped_tokens: Vec::new(),
             trust_proxy_header: false,
             secure_cookies: true,
             oidc: OidcConfig::default(),
@@ -856,6 +873,35 @@ impl Config {
             && (self.auth.password.trim().len() < 8 || self.auth.password.len() > 1024)
         {
             bail!("auth.password must be empty for a generated password or contain 8-1024 bytes");
+        }
+        if !self.auth.scoped_tokens.is_empty() {
+            if self.auth.api_tokens.is_empty() || self.auth.scoped_tokens.len() > 128 {
+                bail!("scoped Bridge access requires admin tokens and at most 128 grants");
+            }
+            for (i, grant) in self.auth.scoped_tokens.iter().enumerate() {
+                if grant.actor.is_empty()
+                    || grant.actor.len() > 64
+                    || !grant
+                        .actor
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                    || grant.sha256.len() != 64
+                    || !grant
+                        .sha256
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                    || self.auth.scoped_tokens[..i]
+                        .iter()
+                        .any(|g| g.actor == grant.actor || g.sha256 == grant.sha256)
+                    || self
+                        .auth
+                        .api_tokens
+                        .iter()
+                        .any(|t| crate::auth::token_digest(t) == grant.sha256)
+                {
+                    bail!("invalid or overlapping Bridge grant");
+                }
+            }
         }
         if self.auth.api_tokens.len() > MAX_AUTH_TOKENS {
             bail!("auth.api_tokens must contain at most {MAX_AUTH_TOKENS} tokens");

@@ -5871,3 +5871,74 @@ async fn native_user_agent_failures_are_durable_and_sanitized() {
     assert_eq!(events[0].level, "warn");
     assert!(!events[0].payload.contains("TorrentNG-Native-Test/1.0"));
 }
+
+#[tokio::test]
+async fn bridge_grants_hide_tracker_credentials_and_never_inherit_proxy_admin() {
+    use sha2::{Digest, Sha256};
+    use torrentng::config::{BridgeRole, ScopedToken};
+    let mut cfg = Config::test_default();
+    cfg.auth.api_tokens = vec!["bridge-admin-test-only".to_owned()];
+    cfg.auth.trust_proxy_header = true;
+    let viewer = "v".repeat(40);
+    let operator = "o".repeat(40);
+    for (token, role) in [
+        (&viewer, BridgeRole::Viewer),
+        (&operator, BridgeRole::Operator),
+    ] {
+        cfg.auth.scoped_tokens.push(ScopedToken {
+            actor: token[..1].into(),
+            role,
+            sha256: hex::encode(Sha256::digest(token.as_bytes())),
+        });
+    }
+    let (addr, client, db) = spawn_server_with_config(cfg).await;
+    let hash = "1".repeat(40);
+    seed_torrent_with(&db, &hash, "Visible", |r| {
+        r.tracker_url = "https://private.invalid/passkey".into();
+        r.message = "sensitive backend".into();
+        r.directory = "/hidden".into();
+    });
+    let response = client
+        .get(url(addr, "/api/v1/torrents?tracker=missing"))
+        .bearer_auth(&viewer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("Visible"));
+    for term in ["tracker_url", "passkey", "sensitive", "hidden", "base_path"] {
+        assert!(!body.contains(term));
+    }
+    for path in [
+        "/api/v1/auth/login",
+        "/api/v1/bulk/start",
+        "/api/v2/torrents/delete",
+        "/api/v1/engine/restart",
+        "/ws",
+        "/metrics",
+    ] {
+        let response = client
+            .post(url(addr, path))
+            .bearer_auth(&operator)
+            .header("X-Remote-User", "admin")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{path}");
+    }
+    let action = format!("/api/v1/torrents/{}/start", "0".repeat(40));
+    for (bearer, code) in [(&viewer, 403), (&operator, 404), (&"r".repeat(40), 401)] {
+        assert_eq!(
+            client
+                .post(url(addr, &action))
+                .bearer_auth(bearer)
+                .header("X-Remote-User", "admin")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            code
+        );
+    }
+}
