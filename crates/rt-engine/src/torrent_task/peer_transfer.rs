@@ -474,14 +474,18 @@ impl TorrentTask {
                 } else {
                     false
                 };
+                let available = self
+                    .network_budget
+                    .regular_upload_slots(self.transfer_rate_torrent, self.picker.is_complete())
+                    + 1;
                 if became_interested
                     && self
                         .active_peers
                         .values()
                         .filter(|handle| !handle.upload_choked)
-                        .take(DEFAULT_MAX_UNCHOKED + 1)
+                        .take(available)
                         .count()
-                        < DEFAULT_MAX_UNCHOKED + 1
+                        < available
                 {
                     // Fill an available regular or optimistic slot as soon as
                     // a peer asks for data. The periodic round still handles
@@ -731,6 +735,10 @@ impl TorrentTask {
         } else {
             ChokeMode::Downloading
         };
+        self.choker.set_regular_slots(
+            self.network_budget
+                .regular_upload_slots(self.transfer_rate_torrent, mode == ChokeMode::Seeding),
+        );
         let decisions = self.choker.run_with_mode(&snapshots, mode);
         let peers: Vec<SocketAddr> = self.active_peers.keys().copied().collect();
         let mut queue_full = 0u64;

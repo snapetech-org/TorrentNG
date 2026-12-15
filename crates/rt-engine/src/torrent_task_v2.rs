@@ -4931,6 +4931,10 @@ impl V2TorrentTask {
                 })
             })
             .collect::<Vec<_>>();
+        self.choker.set_regular_slots(
+            self.network_budget
+                .regular_upload_slots(self.transfer_rate_torrent, mode == ChokeMode::Seeding),
+        );
         let decisions = self.choker.run_with_mode(&snapshots, mode);
         let selected = self
             .peers

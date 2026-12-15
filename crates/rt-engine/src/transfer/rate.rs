@@ -546,6 +546,27 @@ impl RateTree {
         }
     }
 
+    /// Number of simultaneous seed uploads that can each receive one
+    /// 128 KiB group within a 1/16 second rotation, including the optimistic
+    /// slot. Sharing the global bucket across torrents invalidates this
+    /// estimate. Ordinary byte admission still applies to every transfer.
+    pub(crate) fn funded_seed_slots(&self, key: TorrentKey) -> Option<usize> {
+        let torrent = self.torrents.get(&key)?;
+        if torrent.peers.len() != self.peers.len()
+            || !UploadPacing::auto_candidate(self.global.limit)
+        {
+            return None;
+        }
+        let global = self.global.limit?;
+        let rate = torrent
+            .bucket
+            .limit
+            .map_or(global, |limit| global.min(limit));
+        let full = u64::from(rt_piece_picker::MAX_BLOCK_SIZE)
+            * super::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS as u64;
+        Some((rate / (full * 16)).min(8) as usize)
+    }
+
     /// Keep at most one pending group per connection when a full group
     /// would take at least 2 ms to send. A shared turn costs at most 1/64 s
     /// of the cap and a rotation at most 1/16 s of payload. Count registered

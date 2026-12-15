@@ -258,6 +258,8 @@ def trial(args, root):
     env = {k: "1" for k, enable in (("TNG_STORAGE_SHARE_PEER_READS", args.share),
                                     ("TNG_STORAGE_ANON_LARGE_FRAMES", args.anon),
                                     ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable}
+    if args.seed_slots:
+        env["TNG_UPLOAD_SEED_SLOTS"] = "auto"
     if args.resident:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "resident"
     if args.unpaced:
@@ -329,7 +331,7 @@ def trial(args, root):
                     join_ms=args.join_ms, torrent_limit=args.torrent_limit, changes=changes,
                     observed_rates=(observed_rates(rows, changes, args.limit)
                                     if args.ready_together and changes else None),
-                    share=args.share, paced=args.pace, fair=args.fair, unpaced=args.unpaced, resident=args.resident,
+                    seed_slots=args.seed_slots, share=args.share, paced=args.pace, fair=args.fair, unpaced=args.unpaced, resident=args.resident,
                     cancel_every=args.cancel_every, peers=rows,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
@@ -370,6 +372,8 @@ def main():
     p.add_argument("--thread-costs", action="store_true",
                    help="Sample Linux task CPU and context switches around the session clock")
     p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
+    p.add_argument("--seed-slots", action="store_true",
+                   help="Allow up to eight seed slots when the shared limit funds them")
     p.add_argument("--resident", action="store_true", help="Reuse validated retained peer bytes inline on Linux")
     p.add_argument("--anon", action="store_true", help="Use Linux anonymous verification frames")
     p.add_argument("--share", action="store_true")
@@ -386,6 +390,8 @@ def main():
             and 0 <= a.limit <= 1024 and 0 <= a.change <= 1024 and 0 <= a.cancel_every <= 65536
             and 0 <= a.join_ms <= 10000 and 1 <= a.timeout <= 3600):
         p.error("Invalid workload size, concurrency, timing or rate")
+    if a.seed_slots and (a.rtorrent or a.pace or a.fair or a.unpaced):
+        p.error("--seed-slots requires TorrentNG with automatic upload pacing")
     if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.resident or a.pace or a.fair or a.unpaced or a.batches)) or (a.torrent_limit and not a.change):
         p.error("Only TorrentNG supports --batches, --pace, --fair, --unpaced, --share, --resident, --anon and --torrent-limit. Use --torrent-limit with --change")
     if a.request_lag_ms and (not 0 < a.request_lag_ms < a.timeout * 1000 or a.peers < 2

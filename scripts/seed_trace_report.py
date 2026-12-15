@@ -75,9 +75,10 @@ def report(rows, labels, repeats, candidate=None):
         for row in group:
             label = row["client"]
             identity = tuple(row[k] for k in ("kind", "binary_sha256", "anon", "share", "paced", "fair"))
-            identity += (row.get("unpaced", False), row.get("resident", False))
+            identity += (row.get("unpaced", False), row.get("resident", False), row.get("seed_slots", False))
             if (not identity[1] or identity != identities.setdefault(label, identity)
                     or any(type(flag) is not bool for flag in identity[2:]) or sum(identity[4:7]) > 1
+                    or (row.get("seed_slots", False) and any(identity[4:7]))
                     or row["kind"] not in ("rtorrent", "torrentngd")
                     or (row["kind"] == "rtorrent" and any(identity[2:]))):
                 raise ValueError("Invalid or changing client treatment")

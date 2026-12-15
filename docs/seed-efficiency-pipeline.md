@@ -331,6 +331,17 @@ cross-torrent transfers use ordinary admission. The hint is rechecked under
 the rate-tree lock. Set `TNG_UPLOAD_PACED_BATCH=0` or use `--unpaced` in a
 trace to force ordinary admission. The following alternatives are opt-in.
 
+- `TNG_UPLOAD_SEED_SLOTS=auto` lets a completed torrent use up to seven
+  regular upload slots plus the optimistic slot. Only automatic pacing in
+  a single active swarm with an eligible global limit can expand capacity.
+  For each full 2 MiB/s of the lower effective limit, the policy can fund
+  one 128 KiB turn per 62.5 ms. The normal four regular slots plus one
+  optimistic slot remain the floor. Each selection round recalculates
+  capacity and preserves rotation history. Rate and storage admission are
+  still mandatory. Compare `--seed-slots` in a live trace without
+  `--ready-together` when the ordinary control has fewer slots than peers.
+  Omit the environment variable to retain the regular slot count.
+
 - `TNG_UPLOAD_PACED_BATCH=fair` lets the least-served waiting connection on a
   torrent accumulate enough credit for a turn. The scheduler checks both
   buckets and the previous debt before reading. Another peer's progress, a

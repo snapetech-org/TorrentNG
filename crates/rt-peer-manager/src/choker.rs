@@ -79,6 +79,12 @@ impl Choker {
         }
     }
 
+    /// Change regular capacity for the next round without restarting the
+    /// optimistic rotation or forgetting peers that already held that slot.
+    pub fn set_regular_slots(&mut self, slots: usize) {
+        self.max_unchoked = slots;
+    }
+
     fn random_index(&mut self, upper_bound: usize) -> usize {
         debug_assert!(upper_bound > 0);
         // SplitMix64 keeps the policy dependency-free and makes seeded traces
@@ -218,6 +224,29 @@ mod tests {
             download_rate: 0.0,
             current_choke: ChokeState::Choked,
         }
+    }
+
+    #[test]
+    fn capacity_changes_keep_the_optimistic_slot_and_rotation_history() {
+        let mut choker = Choker::with_seed(4, 2);
+        let peers: Vec<_> = (0..9)
+            .map(|i| snap(PeerId::new(), i != 8, (10 - i) as f64))
+            .collect();
+        let now = Instant::now();
+        for (slots, expected) in [(4, 5), (7, 8), (5, 6), (4, 5)] {
+            choker.set_regular_slots(slots);
+            let round = choker.run_with_mode_at(&peers, ChokeMode::Seeding, now);
+            assert_eq!(
+                round
+                    .values()
+                    .filter(|&&d| d == ChokeDecision::Unchoke)
+                    .count(),
+                expected
+            );
+            assert_ne!(round.get(&peers[8].id), Some(&ChokeDecision::Unchoke));
+            assert!(choker.optimistic_id.is_some());
+        }
+        assert!(!choker.optimistic_history.is_empty());
     }
 
     fn trace_peer(

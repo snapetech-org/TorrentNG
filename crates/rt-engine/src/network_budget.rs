@@ -49,6 +49,7 @@ pub(crate) struct GlobalNetworkBudget {
     upload_service: SharedUploadService,
     download_tree: Arc<HierarchicalRateService>,
     pace_upload_batches: UploadPacing,
+    adaptive_seed_slots: bool,
     upload_tree: Arc<HierarchicalRateService>,
     compatibility_download: Arc<HierarchicalRateLimiter>,
     compatibility_upload: Arc<HierarchicalRateLimiter>,
@@ -128,6 +129,10 @@ impl GlobalNetworkBudget {
                 resources,
             ),
             download_tree: Arc::clone(&download_tree),
+            adaptive_seed_slots: matches!(
+                std::env::var("TNG_UPLOAD_SEED_SLOTS").as_deref(),
+                Ok("auto")
+            ),
             pace_upload_batches: match std::env::var("TNG_UPLOAD_PACED_BATCH").as_deref() {
                 Ok("1") => UploadPacing::Lone,
                 Ok("fair") => UploadPacing::Fair,
@@ -217,6 +222,23 @@ impl GlobalNetworkBudget {
 
     pub(crate) fn utp_runtime(&self) -> UtpRuntime {
         self.utp_runtime.clone()
+    }
+
+    /// The default four regular slots plus one optimistic slot remain the
+    /// floor. Only a seed with a single funded swarm can opt into more.
+    pub(crate) fn regular_upload_slots(&self, key: TorrentKey, seeding: bool) -> usize {
+        let base = rt_peer_manager::DEFAULT_MAX_UNCHOKED;
+        if !seeding
+            || !self.adaptive_seed_slots
+            || self.pace_upload_batches != UploadPacing::Auto
+            || !self.upload_tree.auto_turns.load(Ordering::Relaxed)
+        {
+            return base;
+        }
+        self.upload_tree
+            .lock_tree()
+            .funded_seed_slots(key)
+            .map_or(base, |slots| slots.saturating_sub(1).max(base))
     }
 
     pub(crate) fn upload_service(&self) -> SharedUploadService {
@@ -1409,6 +1431,38 @@ impl RateLimitCancellation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn adaptive_seed_slots_respond_to_capacity_and_sharing() {
+        let mut budget = GlobalNetworkBudget::new(32, None, Some(16 << 20));
+        budget.pace_upload_batches = UploadPacing::Auto;
+        budget.adaptive_seed_slots = false;
+        let a = budget.new_transfer_torrent_key();
+        let b = budget.new_transfer_torrent_key();
+        budget.register_upload_torrent(a, None);
+        budget.register_upload_torrent(b, None);
+        budget.register_transfer_peer(rate_peer(a, 0));
+        assert_eq!(budget.regular_upload_slots(a, true), 4);
+        budget.adaptive_seed_slots = true;
+        assert_eq!(budget.regular_upload_slots(a, false), 4);
+        assert_eq!(budget.regular_upload_slots(a, true), 7);
+        budget.set_upload_torrent_limit(a, Some(12 << 20));
+        assert_eq!(budget.regular_upload_slots(a, true), 5);
+        budget.set_upload_limit(Some(8 << 20));
+        assert_eq!(budget.regular_upload_slots(a, true), 4);
+        budget.set_upload_limit(None);
+        assert_eq!(budget.regular_upload_slots(a, true), 4);
+        budget.set_upload_limit(Some(32 << 20));
+        budget.set_upload_torrent_limit(a, None);
+        assert_eq!(budget.regular_upload_slots(a, true), 7);
+        budget.register_transfer_peer(rate_peer(b, 1));
+        assert_eq!(budget.regular_upload_slots(a, true), 4);
+        assert_eq!(budget.regular_upload_slots(b, true), 4);
+        budget.remove_transfer_torrent(b);
+        assert_eq!(budget.regular_upload_slots(a, true), 7);
+        budget.pace_upload_batches = UploadPacing::Off;
+        assert_eq!(budget.regular_upload_slots(a, true), 4);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn automatic_turns_require_a_full_shared_group_and_recheck_live_policy() {
