@@ -4,7 +4,16 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
-## Current best evidence
+## December transfer measurements
+
+The [15 December architecture comparison](seed-rate-architecture-20261215.md)
+includes ten paired rounds against rTorrent under a high upload cap,
+a separate binding-cap test, measured download windows, a direct-write
+queue correction, profile-guided code placement and library restoration.
+The revised sender cut median paired CPU per GiB by 55% in the high-cap
+comparison. rTorrent remained more efficient on CPU and PSS.
+
+## Earlier benchmark evidence
 
 | Evidence and configuration | TorrentNG result | Comparator result | Finding and links |
 |---|---|---|---|

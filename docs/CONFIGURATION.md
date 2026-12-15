@@ -176,12 +176,17 @@ crash instead of trusted, and the final save when a torrent exits always syncs. 
 | `total_cap_mb` | `512` | Process-owned memory cap for governor-managed buffers |
 | `storage_frame_cap_mb` | `128` | Storage frame memory class cap |
 | `queued_disk_cap_mb` | `64` | Queued disk/hash/elevator memory class cap |
-| `piece_assembly_cap_mb` | `0` | Incomplete piece assembly memory class cap; `0` disables in-memory assembly and writes verified blocks directly to storage |
+| `piece_assembly_cap_mb` | `0` | Incomplete piece assembly budget. With `0` the v1 receiver writes blocks directly and verifies the complete piece before advertising it |
 | `piece_index_cap_mb` | `128` | Persistent piece-picker, availability-index, and v1 piece-hash memory class cap |
 | `peer_buffer_cap_mb` | `128` | Cap on peer-buffer bytes held by resource-governor leases. Outstanding-request payload capacity and command-queue capacity are reported as separate estimates and may overlap leased bytes. |
 | `metadata_cap_mb` | `32` | Metadata, tracker peer cache, DHT table, and API snapshot class baseline cap |
 | `pressure_constrained_pct` | `75` | Percent of total cap that reports constrained pressure |
 | `pressure_critical_pct` | `90` | Percent of total cap that reports critical pressure |
+
+On a machine with spare memory, try `piece_assembly_cap_mb = 4` or `16` in
+`[memory]` for v1 downloads. A [delayed-peer experiment](research/seed-rate-architecture-20261215.md#separate-assembly-experiment)
+found lower CPU with these budgets. Check peak memory and completion time
+on your own storage before choosing a value. Zero remains the default.
 
 On Linux, `torrentngd` disables transparent huge pages for its own process at
 startup. This protects memory use when the host enables huge pages globally,

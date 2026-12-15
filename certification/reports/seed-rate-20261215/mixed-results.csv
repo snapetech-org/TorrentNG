@@ -1,0 +1,11 @@
+build,trial,mode,verified,mib,medium,filesystem,cache,mib_s,sender_cpu_s_gib,receiver_cpu_s_gib,api_samples,api_p99_ms,read_samples,read_p99_ms,reads_over_10ms,move_ms
+upload,1,transfer,True,64,virtual,ext4,per_file_dontneed_requested,10.0938,23.36,39.2,27,174.0610699998797,0,,0,
+upload,1,mixed,True,64,virtual,ext4,per_file_dontneed_requested,7.4634,34.239999999999995,65.28,25,646.2872680003784,570,22.844564000479295,29,255.61751200075378
+baseline,1,transfer,True,64,virtual,ext4,per_file_dontneed_requested,11.5574,11.84,24.48,28,19.155531999786035,0,,0,
+baseline,1,mixed,True,64,virtual,ext4,per_file_dontneed_requested,11.7654,10.08,24.16,24,16.229501999987406,521,1.5531700009887572,0,214.05798599880654
+baseline,2,mixed,True,64,virtual,ext4,per_file_dontneed_requested,11.3653,11.84,23.52,26,22.614956000325037,546,1.622025998585741,0,211.8904359995213
+baseline,2,transfer,True,64,virtual,ext4,per_file_dontneed_requested,11.5951,8.959999999999999,16.96,28,15.50232500085258,0,,0,
+drain,1,transfer,True,64,virtual,ext4,per_file_dontneed_requested,11.148,6.239999999999999,16.32,29,19.551047000277322,0,,0,
+drain,1,mixed,True,64,virtual,ext4,per_file_dontneed_requested,12.1211,5.440000000000001,20.16,23,22.86832199933997,502,3.92765900141967,1,209.79581999927177
+drain,2,mixed,True,64,virtual,ext4,per_file_dontneed_requested,12.086,4.959999999999999,21.28,23,26.193698999122716,507,2.051134999419446,0,214.3090570007189
+drain,2,transfer,True,64,virtual,ext4,per_file_dontneed_requested,10.2549,7.5200000000000005,26.88,31,46.41371899924707,0,,0,
