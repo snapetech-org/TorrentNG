@@ -135,6 +135,14 @@ async fn local_engine_lifecycle_and_delta_stream() {
     let live = client.live(&[HASH.to_owned()]).await.unwrap();
     assert_eq!(live.len(), 1);
     client.transfer_info().await.unwrap();
+    let original = client.rates().await.unwrap();
+    let mut updated = original;
+    updated.speed_limits_mode = true;
+    updated.upload_limit = 8192;
+    client.set_rates(updated).await.unwrap();
+    assert_eq!(client.rates().await.unwrap(), updated);
+    client.set_rates(original).await.unwrap();
+    client.order(&[HASH.to_owned()], "top").await.unwrap();
     client.facets().await.unwrap();
 
     client.action(HASH, "stop").await.unwrap();
@@ -149,6 +157,31 @@ async fn local_engine_lifecycle_and_delta_stream() {
 
     client.remove(HASH, false).await.unwrap();
     eventually(&client, &spec, 0).await;
+    let raw = b"d4:infod5:filesld6:lengthi16384e4:pathl5:a.bineed6:lengthi16384e4:pathl5:b.bineee4:name6:Review12:piece lengthi16384e6:pieces40:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa7:privatei1eee";
+    let staged = client
+        .stage(
+            AddSource::File {
+                name: "review.torrent".into(),
+                bytes: raw.to_vec(),
+            },
+            "",
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+    let mut review = client.detail(&staged).await.unwrap();
+    assert_eq!(review.summary.state, "paused");
+    assert_eq!(review.files.len(), 2);
+    review.files[1].priority = 0;
+    client
+        .apply_selection(&staged, &review.files, false)
+        .await
+        .unwrap();
+    let paused = client.detail(&staged).await.unwrap();
+    assert_eq!(paused.files[1].priority, 0);
+    assert_eq!(paused.summary.state, "paused");
+    client.remove(&staged, false).await.unwrap();
 
     reader.abort();
     // Graceful stop must return promptly (SIGTERM path), not hit the 15s kill.

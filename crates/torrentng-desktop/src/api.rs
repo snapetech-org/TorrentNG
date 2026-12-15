@@ -76,7 +76,96 @@ pub fn normalize_base(url: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct Rates {
+    pub speed_limits_mode: bool,
+    pub download_limit: i64,
+    pub upload_limit: i64,
+}
+
 impl Client {
+    pub async fn rates(&self) -> Result<Rates, ApiError> {
+        Self::json(self.req(Method::GET, "/api/v1/transfer/limits")).await
+    }
+
+    pub async fn set_rates(&self, rates: Rates) -> Result<(), ApiError> {
+        Self::check(
+            self.req(Method::PUT, "/api/v1/transfer/limits")
+                .json(&rates)
+                .send()
+                .await?,
+        )
+        .await?;
+        if self.rates().await? != rates {
+            return Err(ApiError::Decode(
+                "server did not confirm these limits".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn order(&self, hashes: &[String], direction: &str) -> Result<(), ApiError> {
+        Self::check(
+            self.req(Method::POST, "/api/v1/torrents/queue")
+                .json(&serde_json::json!({"hashes":hashes, "move":direction}))
+                .send()
+                .await?,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn apply_selection(
+        &self,
+        hash: &str,
+        files: &[crate::model::FileInfo],
+        start: bool,
+    ) -> Result<(), ApiError> {
+        let current = self.detail(hash).await?;
+        if current.summary.state != "paused"
+            || !files.iter().any(|f| f.priority > 0)
+            || files.len() != current.files.len()
+            || files
+                .iter()
+                .zip(&current.files)
+                .any(|(a, b)| a.path != b.path || a.file_index != b.file_index)
+        {
+            return Err(ApiError::Decode("the paused file list changed".into()));
+        }
+        for priority in [1u8, 0] {
+            let updates = files
+                .iter()
+                .zip(&current.files)
+                .filter(|(a, b)| a.priority == priority && a.priority != b.priority)
+                .map(|(f, _)| serde_json::json!({"index": f.file_index, "priority":priority}))
+                .collect::<Vec<_>>();
+            for chunk in updates.chunks(1024) {
+                Self::check(
+                    self.req(Method::PATCH, &format!("/api/v1/torrents/{hash}/files"))
+                        .json(&serde_json::json!({"files":chunk}))
+                        .send()
+                        .await?,
+                )
+                .await?;
+            }
+        }
+        let after = self.detail(hash).await?;
+        if after.summary.state != "paused"
+            || after.files.len() != files.len()
+            || after
+                .files
+                .iter()
+                .zip(files)
+                .any(|(a, b)| a.file_index != b.file_index || a.priority != b.priority)
+        {
+            return Err(ApiError::Decode("selection could not be confirmed".into()));
+        }
+        if start {
+            self.action(hash, "start").await?;
+        }
+        Ok(())
+    }
+
     pub fn new(base: &str, token: &str) -> Result<Self, ApiError> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
@@ -257,8 +346,23 @@ impl Client {
         save_path: &str,
         start: bool,
     ) -> Result<(), ApiError> {
+        self.stage(source, save_path, start, false)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn stage(
+        &self,
+        source: AddSource,
+        save_path: &str,
+        start: bool,
+        review: bool,
+    ) -> Result<String, ApiError> {
         use reqwest::multipart::{Form, Part};
-        let mut form = Form::new().text("start", start.to_string());
+        let mut form = Form::new().text("start", (start && !review).to_string());
+        if review && matches!(&source, AddSource::Magnet(_)) {
+            form = form.text("metadata_only", "true");
+        }
         if !save_path.trim().is_empty() {
             form = form.text("save_path", save_path.trim().to_owned());
         }
@@ -272,14 +376,18 @@ impl Client {
                     .map_err(|e| ApiError::Decode(e.to_string()))?,
             ),
         };
-        Self::check(
-            self.req(Method::POST, "/api/v1/torrents")
-                .multipart(form)
-                .send()
-                .await?,
-        )
-        .await
-        .map(|_| ())
+        #[derive(serde::Deserialize)]
+        struct Receipt {
+            info_hash: String,
+        }
+        let receipt: Receipt =
+            Self::json(self.req(Method::POST, "/api/v1/torrents").multipart(form)).await?;
+        if !matches!(receipt.info_hash.len(), 40 | 64)
+            || !receipt.info_hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(ApiError::Decode("invalid torrent hash".into()));
+        }
+        Ok(receipt.info_hash)
     }
 
     /// Open the SSE delta stream, resuming from `revision` so only changes

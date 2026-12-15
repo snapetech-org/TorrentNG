@@ -52,6 +52,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             Conn::Setup => {}
         });
     add_dialog(app, ctx, &p);
+    review_dialog(app, ctx);
+    rates_dialog(app, ctx);
     remove_dialog(app, ctx);
     settings_dialog(app, ctx);
     toasts(app, ctx, &p);
@@ -92,6 +94,12 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                     });
                 }
                 ui.separator();
+                if ui
+                    .add_enabled(online, egui::Button::new("Speed…"))
+                    .clicked()
+                {
+                    app.send(Command::ReadRates);
+                }
                 let has = online && !app.selected.is_empty();
                 ui.add_enabled_ui(has, |ui| {
                     if ui.button("▶ Start").clicked() {
@@ -100,6 +108,19 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                     if ui.button("⏹ Stop").clicked() {
                         app.act("stop");
                     }
+                    ui.menu_button("Queue", |ui| {
+                        for (name, direction) in [
+                            ("Move to top", "top"),
+                            ("Move up", "up"),
+                            ("Move down", "down"),
+                            ("Move to bottom", "bottom"),
+                        ] {
+                            if ui.button(name).clicked() {
+                                app.send(Command::Order(app.selected_hashes(), direction));
+                                ui.close();
+                            }
+                        }
+                    });
                     if ui.button("Recheck").clicked() {
                         app.act("recheck");
                     }
@@ -252,12 +273,22 @@ fn header_cell(
 fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
     if app.view.loaded && app.view.total == 0 {
         let filtered = !app.view.spec.status.is_empty() || !app.view.spec.filter.trim().is_empty();
-        let msg = if filtered {
-            "No torrents match the current filters."
+        if filtered {
+            notice(ui, p, "No torrents match the current filters.", None, false);
         } else {
-            "No torrents yet — use Add, or drop a .torrent file here."
-        };
-        notice(ui, p, msg, None, false);
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() / 3.0).max(12.0));
+                ui.heading("Start your first download");
+                ui.label("Drop a torrent file here, or paste a link in Add.");
+                if ui.button("Open a torrent or paste a magnet…").clicked() {
+                    app.add = Some(AddDialog {
+                        start: true,
+                        ..Default::default()
+                    });
+                }
+                ui.label("Finished downloads can keep sharing until you stop them.");
+            });
+        }
         return;
     }
 
@@ -887,6 +918,17 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 {
                     flow = Flow::Submit;
                 }
+                let count =
+                    dlg.files.len() + dlg.text.lines().filter(|s| !s.trim().is_empty()).count();
+                if can && count == 1 && app.review.is_none() && ui.button("Choose files…").clicked()
+                {
+                    let source = match dlg.files.pop() {
+                        Some((name, bytes)) => crate::api::AddSource::File { name, bytes },
+                        None => crate::api::AddSource::Magnet(dlg.text.trim().to_owned()),
+                    };
+                    app.send(Command::Stage(source, dlg.save_path.clone(), dlg.start));
+                    flow = Flow::Cancel;
+                }
                 if ui.button("Cancel").clicked() {
                     flow = Flow::Cancel;
                 }
@@ -1191,4 +1233,151 @@ fn toasts(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 ui.add_space(4.0);
             }
         });
+}
+
+fn rates_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some(mut rates) = app.rates.take() else {
+        return;
+    };
+    let mut close = false;
+    egui::Window::new("Speed limits")
+        .collapsible(false)
+        .show(ctx, |ui| {
+            ui.checkbox(
+                &mut rates.speed_limits_mode,
+                "Use custom limits for all transfers",
+            );
+            for (label, rate) in [
+                ("Download", &mut rates.download_limit),
+                ("Upload", &mut rates.upload_limit),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    let mut kib = *rate as f64 / 1024.0;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut kib)
+                                .speed(8)
+                                .range(0.0..=1e10)
+                                .suffix(" KiB/s"),
+                        )
+                        .changed()
+                    {
+                        *rate = (kib * 1024.0).round() as i64;
+                        rates.speed_limits_mode = true;
+                    }
+                });
+            }
+            ui.label("Zero follows server defaults. Individual limits still apply.");
+            ui.horizontal(|ui| {
+                if ui.button("Save limits").clicked() {
+                    app.send(Command::SetRates(rates));
+                    close = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+    if !close {
+        app.rates = Some(rates);
+    }
+}
+
+fn review_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some(mut review) = app.review.take() else {
+        return;
+    };
+    let mut close = false;
+    let mut save = false;
+    egui::Window::new("Choose files")
+        .collapsible(false)
+        .default_width(510.0)
+        .show(ctx, |ui| {
+            ui.label("Added paused. Closing this dialog leaves the torrent in your library.");
+            if review.files.is_empty() {
+                ui.label("Waiting for file names. No payload will start automatically.");
+                if std::time::Instant::now() >= review.next_poll && app.conn == Conn::Online {
+                    app.send(Command::Review(review.hash.clone()));
+                    review.next_poll =
+                        std::time::Instant::now() + std::time::Duration::from_secs(2);
+                }
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            } else {
+                ui.add(egui::TextEdit::singleline(&mut review.filter).hint_text("Filter files"));
+                let filter = review.filter.to_lowercase();
+                let visible = review
+                    .files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, file)| {
+                        filter.is_empty() || file.path.to_lowercase().contains(&filter)
+                    })
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>();
+                ui.horizontal(|ui| {
+                    for (label, priority) in [("Select matches", 1), ("Skip matches", 0)] {
+                        if ui.button(label).clicked() {
+                            for &idx in &visible {
+                                review.files[idx].priority = priority;
+                            }
+                        }
+                    }
+                });
+                egui::ScrollArea::vertical().max_height(250.0).show_rows(
+                    ui,
+                    24.0,
+                    visible.len(),
+                    |ui, range| {
+                        for &idx in &visible[range] {
+                            let file = &mut review.files[idx];
+                            ui.push_id(file.file_index, |ui| {
+                                ui.horizontal(|ui| {
+                                    let mut wanted = file.priority > 0;
+                                    if ui.checkbox(&mut wanted, fmt::size(file.length)).changed() {
+                                        file.priority = u8::from(wanted);
+                                    }
+                                    ui.add(egui::Label::new(&file.path).truncate())
+                                        .on_hover_text(&file.path);
+                                });
+                            });
+                        }
+                    },
+                );
+                let (count, size) = review
+                    .files
+                    .iter()
+                    .filter(|f| f.priority > 0)
+                    .fold((0usize, 0i64), |(n, s), f| {
+                        (n + 1, s.saturating_add(f.length))
+                    });
+                ui.strong(format!("{count} selected · {}", fmt::size(size)));
+                ui.label("Shared pieces can include some skipped bytes.");
+                if ui
+                    .add_enabled(
+                        count > 0 && app.conn == Conn::Online,
+                        egui::Button::new(if review.start {
+                            "Start selected"
+                        } else {
+                            "Save selection"
+                        }),
+                    )
+                    .clicked()
+                {
+                    save = true;
+                }
+            }
+            if ui.button("Leave paused").clicked() {
+                close = true;
+            }
+        });
+    if save {
+        app.send(Command::ApplySelection(
+            review.hash,
+            review.files,
+            review.start,
+        ));
+    } else if !close {
+        app.review = Some(review);
+    }
 }

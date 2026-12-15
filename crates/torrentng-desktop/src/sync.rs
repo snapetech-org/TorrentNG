@@ -52,6 +52,12 @@ pub enum Command {
         hashes: Vec<String>,
         action: &'static str,
     },
+    ReadRates,
+    SetRates(crate::api::Rates),
+    Order(Vec<String>, &'static str),
+    Stage(AddSource, String, bool),
+    Review(String),
+    ApplySelection(String, Vec<crate::model::FileInfo>, bool),
     FilePriority {
         hash: String,
         index: u32,
@@ -90,6 +96,9 @@ pub enum Event {
     Transfer(TransferInfo),
     Facets(Facets),
     Detail(Box<TorrentDetail>),
+    Rates(crate::api::Rates),
+    ReviewStarted(String, bool),
+    ReviewFiles(String, Vec<crate::model::FileInfo>),
     Notice(String),
     // Not produced by the controller: results of UI-spawned async work that
     // share its channel so the UI has a single place to drain.
@@ -412,6 +421,53 @@ impl Controller {
                         hashes.len()
                     )));
                 }
+                self.after_mutation().await;
+            }
+            Command::ReadRates => match self.client.rates().await {
+                Ok(rates) => self.out.send(Event::Rates(rates)),
+                Err(e) => self
+                    .out
+                    .send(Event::Notice(format!("Cannot read speed limits: {e}"))),
+            },
+            Command::SetRates(rates) => {
+                let result = self.client.set_rates(rates).await;
+                self.out.send(Event::Notice(match result {
+                    Ok(()) => "Speed limits confirmed by the engine".into(),
+                    Err(e) => format!("Speed limits not confirmed: {e}"),
+                }));
+                self.fetch_side().await;
+            }
+            Command::Order(hashes, direction) => {
+                self.out.send(Event::Notice(
+                    match self.client.order(&hashes, direction).await {
+                        Ok(()) => "Queue order saved. Active transfers keep running.".into(),
+                        Err(e) => format!("Queue order failed: {e}"),
+                    },
+                ));
+            }
+            Command::Stage(source, path, start) => {
+                match self.client.stage(source, &path, false, true).await {
+                    Ok(hash) => {
+                        self.out.send(Event::ReviewStarted(hash, start));
+                        self.fetch_page().await;
+                    }
+                    Err(e) => self
+                        .out
+                        .send(Event::Notice(format!("Could not stage this torrent: {e}"))),
+                }
+            }
+            Command::Review(hash) => match self.client.detail(&hash).await {
+                Ok(d) => self.out.send(Event::ReviewFiles(hash, d.files)),
+                Err(e) => self
+                    .out
+                    .send(Event::Notice(format!("File list unavailable: {e}"))),
+            },
+            Command::ApplySelection(hash, files, start) => {
+                let message = match self.client.apply_selection(&hash, &files, start).await {
+                    Ok(()) => "File selection confirmed".into(),
+                    Err(e) => format!("Selection not confirmed. Review the Files tab. {e}"),
+                };
+                self.out.send(Event::Notice(message));
                 self.after_mutation().await;
             }
             Command::FilePriority {

@@ -48,6 +48,14 @@ pub struct AddDialog {
     pub start: bool,
 }
 
+pub struct Review {
+    pub hash: String,
+    pub start: bool,
+    pub files: Vec<crate::model::FileInfo>,
+    pub next_poll: Instant,
+    pub filter: String,
+}
+
 pub struct SettingsDraft {
     pub cfg: Config,
 }
@@ -85,6 +93,8 @@ pub struct App {
     pub focus_search: bool,
 
     pub add: Option<AddDialog>,
+    pub review: Option<Review>,
+    pub rates: Option<crate::api::Rates>,
     pub settings: Option<SettingsDraft>,
     pub remove: Option<RemoveDialog>,
 
@@ -136,6 +146,8 @@ impl App {
             search_changed: None,
             focus_search: false,
             add: None,
+            rates: None,
+            review: None,
             settings: None,
             remove: None,
             pending_offset: None,
@@ -196,6 +208,8 @@ impl App {
     /// (Re)establish the backend from the current config.
     pub fn connect(&mut self, ctx: &egui::Context) {
         self.stop_controller();
+        self.review = None;
+        self.rates = None;
         self.view.loaded = false;
         self.view.rows.clear();
         self.view.total = 0;
@@ -419,6 +433,25 @@ impl App {
                 Event::Detail(d) => {
                     if self.selected.len() == 1 && self.selected.contains(&d.summary.info_hash) {
                         self.detail = Some(*d);
+                    }
+                }
+                Event::Rates(rates) => self.rates = Some(rates),
+                Event::ReviewStarted(hash, start) => {
+                    self.review = Some(Review {
+                        hash,
+                        start,
+                        files: vec![],
+                        next_poll: Instant::now(),
+                        filter: String::new(),
+                    });
+                }
+                Event::ReviewFiles(hash, files) => {
+                    if let Some(d) = self
+                        .review
+                        .as_mut()
+                        .filter(|d| d.hash == hash && d.files.is_empty())
+                    {
+                        d.files = files;
                     }
                 }
                 Event::Notice(m) => self.toast(m),
