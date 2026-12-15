@@ -100,10 +100,9 @@ const QUEUED_DISK_JOB_OVERHEAD_BYTES: u64 = 1024;
 const MAX_HASH_QUEUE_RETRIES: usize = 10_000;
 
 #[cfg(target_os = "linux")]
-fn preadv2_nowait(file: &File, frame: &mut Frame, offset: u64) -> io::Result<usize> {
+fn preadv2_nowait(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
     let offset = libc::off_t::try_from(offset)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "file offset exceeds off_t"))?;
-    let bytes = frame.as_mut_slice();
     let vector = libc::iovec {
         iov_base: bytes.as_mut_ptr().cast(),
         iov_len: bytes.len(),
@@ -4967,7 +4966,7 @@ impl MountScheduler {
         let Some(mut frame) = global_frame_pool().try_acquire_for_overwrite(len) else {
             return Ok(fallback());
         };
-        let read = match preadv2_nowait(file.as_file(), &mut frame, offset) {
+        let read = match preadv2_nowait(file.as_file(), frame.as_mut_slice(), offset) {
             Ok(read) if read == len => read,
             Ok(_) | Err(_) => return Ok(fallback()),
         };
@@ -13859,5 +13858,53 @@ mod tests {
             swept_at,
             "warm hits within the sweep interval must not rescan the cache"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn scatter_nowait_keeps_admission_and_revalidates_every_group() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pieces");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        let mut scheduler = scatter_scheduler();
+        scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(
+            Some("scatter"),
+            Some("ext4"),
+            false,
+        ));
+        let read =
+            || scheduler.read_peer_scatter(&path, &[12, 0, 4], 4, IoRequestPriority::normal());
+        let first = read().await.unwrap();
+        assert_eq!(first.as_slice(), b"mnopabcdefgh");
+        assert_eq!(scheduler.stats().peer_read_nowait_fallbacks, 3);
+        let second = read().await.unwrap();
+        assert_eq!(second.as_slice(), first.as_slice());
+        let stats = scheduler.stats();
+        // Kernels without RWF_NOWAIT or cached path resolution must satisfy
+        // the same request, using a second independent prepared job.
+        let jobs = stats.prepared_slot_allocations + stats.prepared_slot_reuses;
+        assert_eq!(
+            stats.peer_read_nowait_hits + stats.peer_read_nowait_fallbacks,
+            6
+        );
+        assert_eq!(jobs * 3, stats.peer_read_nowait_fallbacks);
+        let index = class_index(IoClass::PeerRead);
+        assert_eq!(stats.read_ops_by_class[index], 6);
+        assert_eq!(stats.bytes_read_by_class[index], 24);
+        assert_eq!(stats.queued_disk_bytes, 0);
+
+        let fresh = root.path().join("fresh");
+        std::fs::write(&fresh, b"ABCDEFGHIJKLMNOP").unwrap();
+        std::fs::rename(&fresh, &path).unwrap();
+        assert_eq!(read().await.unwrap().as_slice(), b"MNOPABCDEFGH");
+        assert_eq!(first.as_slice(), b"mnopabcdefgh");
+        assert_eq!(
+            scheduler.stats().peer_read_nowait_hits,
+            stats.peer_read_nowait_hits
+        );
+        std::fs::write(&path, b"short").unwrap();
+        assert!(read().await.is_err());
+        assert_eq!(scheduler.stats().read_ops_by_class[index], 9);
+        assert_eq!(scheduler.stats().queued_disk_bytes, 0);
     }
 }

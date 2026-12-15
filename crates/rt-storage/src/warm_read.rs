@@ -13,6 +13,7 @@ use crate::open::FileIdentity;
 #[derive(Debug)]
 pub(crate) struct Policy {
     enabled: bool,
+    scatter: bool,
     resident_only: bool,
     recent: bool,
     retained: bool,
@@ -32,6 +33,9 @@ impl Policy {
             };
         Self {
             enabled,
+            scatter: !network
+                && setting.as_deref() == Some("scatter")
+                && matches!(fs, Some("ext4" | "xfs" | "btrfs")),
             resident_only: matches!(setting.as_deref(), Some("resident" | "recent" | "retained")),
             recent: enabled && matches!(setting.as_deref(), Some("recent" | "retained")),
             retained: enabled && setting.as_deref() == Some("retained"),
@@ -60,9 +64,14 @@ impl Policy {
     }
 
     pub(crate) fn probe(&self) -> bool {
-        if !self.enabled {
-            return false;
-        }
+        self.enabled && self.budget_allows_probe()
+    }
+
+    pub(crate) fn probe_scatter(&self) -> bool {
+        self.scatter && self.budget_allows_probe()
+    }
+
+    fn budget_allows_probe(&self) -> bool {
         let mut left = self.skip.load(Ordering::Relaxed);
         while left > 0 {
             match self.skip.compare_exchange_weak(
@@ -292,5 +301,28 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(saved, &path).unwrap();
         assert!(!cached_extent(&path, id, 1).unwrap_or(false));
+    }
+
+    #[test]
+    fn scatter_probes_are_separate_local_and_back_off_on_misses() {
+        for fs in [None, Some("tmpfs"), Some("nfs"), Some("unknown")] {
+            assert!(!Policy::new(Some("scatter"), fs, false).probe_scatter());
+        }
+        for mode in [None, Some("auto"), Some("resident"), Some("retained")] {
+            assert!(!Policy::new(mode, Some("ext4"), false).probe_scatter());
+        }
+        for fs in ["ext4", "xfs", "btrfs"] {
+            assert!(!Policy::new(Some("scatter"), Some(fs), true).probe_scatter());
+            let p = Policy::new(Some("scatter"), Some(fs), false);
+            assert!(!p.probe() && !p.recent() && !p.retained());
+            for _ in 0..3 {
+                assert!(p.probe_scatter());
+                p.record(false, Duration::ZERO);
+            }
+            assert!((0..16).all(|_| !p.probe_scatter()));
+            assert!(p.probe_scatter());
+            p.record(true, Duration::from_millis(2));
+            assert!(!p.probe_scatter());
+        }
     }
 }

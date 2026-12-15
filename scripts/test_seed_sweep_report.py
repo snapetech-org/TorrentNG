@@ -37,6 +37,19 @@ class SweepReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sweep.report(broken, "new", ["old", "new"], 10, [1])
 
+    def test_scatter_nowait_is_independent_of_the_older_sequential_probe(self):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row["scatter_nowait"] = True
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(scatter_nowait=False), dict(scatter_nowait=1), dict(nowait=True),
+                       dict(retained=True), dict(recent=True), dict(resident=True), dict(kind="rtorrent")):
+            broken = copy.deepcopy(rows)
+            broken[0].update(change)
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+
     def test_handoff_summaries_check_counts_without_keeping_logs(self):
         event = dict(message="upload_handoff_summary", offered=7, possible=3, pairs=2, signals=6, forwarded=5)
         def line(**changed):

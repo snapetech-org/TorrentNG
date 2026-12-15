@@ -109,7 +109,8 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Unverified or duplicate observation")
         identity = (row["binary_sha256"], row["kind"], row["shared"], row.get("paced", False),
                     row.get("fair", False), row.get("wide", False),
-                    row.get("nowait", False), row.get("resident", False), row.get("recent", False))
+                    row.get("nowait", False), row.get("resident", False), row.get("recent", False),
+                    row.get("scatter_nowait", False))
         if (any(type(flag) is not bool for flag in identity[2:])
                 or sum(identity[3:6]) > 1 or sum(identity[6:]) > 1
                 or (identity[1] != "torrentngd" and any(identity[2:]))):

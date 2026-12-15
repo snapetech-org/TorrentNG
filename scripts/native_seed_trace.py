@@ -270,6 +270,8 @@ def trial(args, root):
     env = {k: "1" for k, enable in (("TNG_STORAGE_SHARE_PEER_READS", args.share),
                                     ("TNG_STORAGE_ANON_LARGE_FRAMES", args.anon),
                                     ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable}
+    if args.scatter_nowait:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "scatter"
     if args.retained:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "retained"
     if args.handoff:
@@ -366,7 +368,7 @@ def trial(args, root):
                     seed_slots=args.seed_slots, share=args.share, paced=args.pace, fair=args.fair, unpaced=args.unpaced, resident=args.resident,
                     cancel_every=args.cancel_every, peers=rows,
                     recent=args.recent, spread_pieces=args.spread_pieces,
-                    next_turn=args.next_turn, drain=args.drain, retained=args.retained, handoff=args.handoff,
+                    next_turn=args.next_turn, drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads, process=counters, wide=args.wide,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
     finally:
@@ -417,6 +419,7 @@ def main():
     reuse = p.add_mutually_exclusive_group()
     p.add_argument("--handoff", choices=("queue", "wake", "both"))
     p.add_argument("--drain", action="store_true", help="Join ready TCP upload groups")
+    reuse.add_argument("--scatter-nowait", action="store_true", help="Try cached scatter reads inline on Linux")
     reuse.add_argument("--retained", action="store_true", help="Enable validated packed range reuse")
     reuse.add_argument("--recent", action="store_true", help="Try serving recent ranges across Linux peer uploads")
     reuse.add_argument("--resident", action="store_true", help="Reuse validated retained peer bytes inline on Linux")
@@ -442,8 +445,8 @@ def main():
         p.error("--next-turn requires automatic TorrentNG pacing")
     if a.seed_slots and (a.rtorrent or a.pace or a.fair or a.unpaced):
         p.error("--seed-slots requires TorrentNG with automatic upload pacing")
-    if (a.rtorrent and (a.handoff or a.drain or a.retained or a.share or a.torrent_limit or a.anon or a.resident or a.recent or a.pace or a.fair or a.unpaced or a.wide or a.batches)) or (a.torrent_limit and not a.change):
-        p.error("Only TorrentNG supports --handoff, --drain, --retained, --batches, --pace, --fair, --wide, --unpaced, --share, --recent, --resident, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if (a.rtorrent and (a.scatter_nowait or a.handoff or a.drain or a.retained or a.share or a.torrent_limit or a.anon or a.resident or a.recent or a.pace or a.fair or a.unpaced or a.wide or a.batches)) or (a.torrent_limit and not a.change):
+        p.error("Only TorrentNG supports --scatter-nowait, --handoff, --drain, --retained, --batches, --pace, --fair, --wide, --unpaced, --share, --recent, --resident, --anon and --torrent-limit. Use --torrent-limit with --change")
     if a.request_lag_ms and (not 0 < a.request_lag_ms < a.timeout * 1000 or a.peers < 2
                              or not a.ready_together or a.mode != "live" or a.change):
         p.error("Use --request-lag-ms with at least two preconnected live peers and a fixed cap")

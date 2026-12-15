@@ -65,7 +65,96 @@ pub(super) struct Read {
     submission: DiskSubmission,
 }
 
+#[cfg(target_os = "linux")]
+fn probe_ranges(
+    bytes: &mut [u8],
+    offsets: &[u64],
+    block_len: usize,
+    mut read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
+) -> usize {
+    debug_assert_eq!(bytes.len(), offsets.len() * block_len);
+    let mut done = 0;
+    for (block, &offset) in bytes.chunks_exact_mut(block_len).zip(offsets) {
+        if !matches!(read(block, offset), Ok(n) if n == block_len) {
+            break;
+        }
+        done += 1;
+    }
+    done
+}
+
 impl Read {
+    // Probe only already admitted, bounded, ordinary scatter jobs. The entire
+    // result stays private until every offset and the final identity check
+    // succeed. Never combine a partial probe with a later worker read.
+    #[cfg(target_os = "linux")]
+    fn try_nowait(&mut self, epoch: &AtomicU64) -> Option<StorageRead> {
+        let generation = epoch.load(Ordering::Acquire);
+        let offsets = &self.offsets[..self.count];
+        let end = offsets.iter().max()?.checked_add(self.block_len as u64)?;
+        let file = self
+            .pool
+            .catalog
+            .try_get_cached_normalized_lease(&self.path, end)?;
+        let mut frame =
+            global_frame_pool().try_acquire_for_overwrite(self.block_len * self.count)?;
+        let done = probe_ranges(
+            frame.as_mut_slice(),
+            offsets,
+            self.block_len,
+            |block, offset| preadv2_nowait(file.as_file(), block, offset),
+        );
+        self.record_backend(done);
+        if done != self.count
+            || !crate::warm_read::cached_extent(&self.path, file.identity(), end).ok()?
+            || epoch.load(Ordering::Acquire) != generation
+        {
+            return None;
+        }
+
+        // Only bind the successful operation. On a miss a worker may need
+        // to open a different descriptor. It inherits the existing permits.
+        self.submission.retain_file(Arc::new(file));
+        self.submission.record_frame_pool_charge(&frame);
+        for &offset in offsets {
+            self.submission.trace_dispatch_range(
+                "scattered_peer_read_nowait",
+                IoClass::PeerRead,
+                1,
+                Some(StorageByteRange {
+                    offset,
+                    length: self.block_len as u64,
+                }),
+            );
+        }
+        self.complete(&mut frame);
+        Some(StorageRead::Frame(frame))
+    }
+
+    // A late error still counts each completed positioned read, including
+    // a successful prefix discarded when a NOWAIT probe misses.
+    fn record_backend(&self, blocks: usize) {
+        let counters = &self.submission._queued_bytes.counters;
+        let index = class_index(IoClass::PeerRead);
+        counters.backend_read_ops_by_class[index].fetch_add(blocks as u64, Ordering::Relaxed);
+        counters.backend_bytes_read_by_class[index]
+            .fetch_add((blocks * self.block_len) as u64, Ordering::Relaxed);
+    }
+
+    fn complete(&self, frame: &mut Frame) {
+        let counters = &self.submission._queued_bytes.counters;
+        let index = class_index(IoClass::PeerRead);
+        let total = self.count * self.block_len;
+        frame.mark_initialized();
+        counters.read_ops_by_class[index].fetch_add(self.count as u64, Ordering::Relaxed);
+        counters.bytes_read_by_class[index].fetch_add(total as u64, Ordering::Relaxed);
+        // All positioned reads become available together.
+        let latency = latency_ns_since(self.started);
+        counters.read_latency_ns_by_class[index]
+            .fetch_add(latency.saturating_mul(self.count as u64), Ordering::Relaxed);
+        record_latency_observations(&counters.read_latency_buckets, latency, self.count as u64);
+    }
+
     pub(super) fn execute(mut self) -> Result<StorageRead, StorageError> {
         let file = self
             .pool
@@ -92,8 +181,8 @@ impl Read {
                 mount: "scheduler-read-frame".to_string(),
             })?;
         self.submission.record_frame_pool_charge(&frame);
+        #[cfg(target_os = "linux")]
         let counters = &self.submission._queued_bytes.counters;
-        let index = class_index(IoClass::PeerRead);
         // Submit the whole funded group to the kernel before blocking on
         // the first cold range. Hints never substitute for exact reads.
         // Mount, device, queue and frame permits are already held.
@@ -117,13 +206,6 @@ impl Read {
                     .fetch_add(self.count as u64 - issued, Ordering::Relaxed);
             }
         }
-        // Publish the completed prefix once per group. A late EOF or other
-        // read failure must still count all earlier successful ranges.
-        let record_backend = |blocks: usize| {
-            counters.backend_read_ops_by_class[index].fetch_add(blocks as u64, Ordering::Relaxed);
-            counters.backend_bytes_read_by_class[index]
-                .fetch_add((blocks * self.block_len) as u64, Ordering::Relaxed);
-        };
         for (i, (block, &offset)) in frame
             .as_mut_slice()
             .chunks_exact_mut(self.block_len)
@@ -141,7 +223,7 @@ impl Read {
                 }),
             );
             crate::backend::read_exact_at(file.as_file(), block, offset).map_err(|error| {
-                record_backend(i);
+                self.record_backend(i);
                 if error.kind() == io::ErrorKind::UnexpectedEof {
                     StorageError::ShortIo {
                         path: self.path.display().to_string(),
@@ -153,19 +235,9 @@ impl Read {
                 }
             })?;
         }
-        record_backend(self.count);
+        self.record_backend(self.count);
         current_file_identity(&self.path, file.as_ref(), "scattered_peer_read")?;
-        // A failed range must never publish a partial or recycled frame.
-        frame.mark_initialized();
-        counters.read_ops_by_class[index].fetch_add(self.count as u64, Ordering::Relaxed);
-        counters.bytes_read_by_class[index].fetch_add(total as u64, Ordering::Relaxed);
-        // All positioned reads become available together. Count the shared
-        // completion time once per offset, matching the read counter and
-        // histogram denominator. Prepared job time is still recorded once.
-        let latency = latency_ns_since(self.started);
-        counters.read_latency_ns_by_class[index]
-            .fetch_add(latency.saturating_mul(self.count as u64), Ordering::Relaxed);
-        record_latency_observations(&counters.read_latency_buckets, latency, self.count as u64);
+        self.complete(&mut frame);
         #[cfg(target_os = "linux")]
         if let (Some(owner), Some(stamp)) = (self.retain, stamp) {
             if stamp.current(owner.epoch.load(Ordering::Acquire)) {
@@ -241,7 +313,7 @@ impl MountScheduler {
         );
         let mut positions = [0; MAX_PEER_SCATTER_BLOCKS];
         positions[..offsets.len()].copy_from_slice(offsets);
-        let job = PreparedReadJob::Scatter(Read {
+        let read = Read {
             path: normalized_key(path),
             pool: Arc::clone(&self.file_pool),
             offsets: positions,
@@ -254,7 +326,28 @@ impl MountScheduler {
             _class: class,
             submission,
             started,
-        });
+        };
+        #[cfg(target_os = "linux")]
+        let read = if self.warm_read.probe_scatter() {
+            let mut read = read;
+            let probe_start = Instant::now();
+            let result = read.try_nowait(&self.peer_read_cache_epoch);
+            self.warm_read
+                .record(result.is_some(), probe_start.elapsed());
+            if let Some(result) = result {
+                self.counters
+                    .peer_read_nowait_hits
+                    .fetch_add(offsets.len() as u64, Ordering::Relaxed);
+                return Ok(result);
+            }
+            self.counters
+                .peer_read_nowait_fallbacks
+                .fetch_add(offsets.len() as u64, Ordering::Relaxed);
+            read
+        } else {
+            read
+        };
+        let job = PreparedReadJob::Scatter(read);
         match self
             .disk_backend
             .run_reusable(&self.prepared_completions, job)
@@ -419,5 +512,41 @@ impl MountScheduler {
             count: offsets.len(),
             block_len,
         }))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probes_keep_wire_order_and_stop_on_short_or_unavailable_ranges() {
+        for miss in [
+            Ok(2),
+            Ok(0),
+            Err(io::ErrorKind::WouldBlock),
+            Err(io::ErrorKind::Unsupported),
+        ] {
+            let mut frame = [0u8; 12];
+            let mut calls = vec![];
+            let done = probe_ranges(&mut frame, &[12, 0, 4], 4, |block, offset| {
+                calls.push(offset);
+                if offset == 0 {
+                    return miss.map_err(io::Error::from);
+                }
+                block.fill(offset as u8);
+                Ok(block.len())
+            });
+            assert_eq!(done, 1);
+            assert_eq!(calls, [12, 0]);
+            assert_eq!(frame, [12, 12, 12, 12, 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        let mut frame = [0u8; 12];
+        let done = probe_ranges(&mut frame, &[12, 0, 4], 4, |block, offset| {
+            block.fill(offset as u8);
+            Ok(block.len())
+        });
+        assert_eq!(done, 3);
+        assert_eq!(frame, [12, 12, 12, 12, 0, 0, 0, 0, 4, 4, 4, 4]);
     }
 }

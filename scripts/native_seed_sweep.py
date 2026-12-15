@@ -290,6 +290,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "recent"
     if label in args.resident:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "resident"
+    if label in args.scatter_nowait:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "scatter"
     if label in args.nowait:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "auto"
     if label in args.wide:
@@ -360,7 +362,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                     handoff_stats = handoff_totals(log, peers, handoff)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     prefetch=label in args.prefetch, drain=label in args.drain, retained=label in args.retained,
-                    handoff=handoff, handoff_stats=handoff_stats,
+                    handoff=handoff, handoff_stats=handoff_stats, scatter_nowait=label in args.scatter_nowait,
                     drain_stats=drain_stats, diagnostic=diagnostic, pages_before=pages,
                     storage_after=gauges, peer_cache_mib=args.peer_cache_mib.get(label),
                     scatter=args.scatter.get(label), two_arenas=label in args.two_arenas,
@@ -461,6 +463,8 @@ def main():
                    help="Try sharing recently read ranges on eligible local Linux filesystems")
     p.add_argument("--resident", action="append", default=[],
                    help="Allow inline reuse of verified read-ahead slices only on supported Linux mounts")
+    p.add_argument("--scatter-nowait", action="append", default=[],
+                   help="Try cache-only Linux reads of an admitted scatter group for LABEL")
     p.add_argument("--nowait", action="append", default=[],
                    help="Allow cache-only Linux read probes on eligible mounts for a named client")
     p.add_argument("--share", action="append", default=[], help="Enable pending read sharing for a named variant")
@@ -482,14 +486,14 @@ def main():
     if (not all(re.fullmatch("[a-zA-Z0-9_-]+", label) for label in labels)
             or len(labels) < 2 or len(labels) != len(args.client)):
         p.error("Specify at least two distinct safe client labels")
-    read_modes = [set(mode) for mode in (args.resident, args.recent, args.nowait, args.retained)]
+    read_modes = [set(mode) for mode in (args.resident, args.recent, args.nowait, args.retained, args.scatter_nowait)]
     if sum(map(len, read_modes)) != len(set.union(*read_modes)):
-        p.error("Choose only one of --retained, --recent, --resident, --nowait per client")
+        p.error("Choose only one of --scatter-nowait, --retained, --recent, --resident, --nowait per client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
     if set(args.vector) & set(args.verify_chunks):
         p.error("Choose --vector or --verify-chunks for each client")
-    controlled = (args.prefetch + args.drain + args.retained + args.share + args.pace + args.wide + args.fair + args.nowait
+    controlled = (args.scatter_nowait + args.prefetch + args.drain + args.retained + args.share + args.pace + args.wide + args.fair + args.nowait
                   + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)
     if not set(controlled) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
         p.error("Experimental storage, pacing and allocator settings require a named TorrentNG client")

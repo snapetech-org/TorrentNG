@@ -550,7 +550,7 @@ Use `--drain LABEL`, `--retained LABEL` and `--prefetch LABEL` in
 `native_seed_sweep.py`. Use `--drain-stats` in a separate run with
 instrumented TorrentNG builds. This records connection totals, without
 per-request log traffic. The report rejects those diagnostic rows.
-Cases 9–13 extend the validation corpus without changing the default set.
+Cases 9–15 extend the validation corpus without changing the default set.
 
 | Case | Receiver workload | Starting state |
 | --- | --- | --- |
@@ -559,6 +559,8 @@ Cases 9–13 extend the validation corpus without changing the default set.
 | 11 | One shuffled 96 MiB transfer | Sync and advise eviction only on the private client copy. Inspect `pages_before` before calling it cold. |
 | 12 | One shuffled 512 MiB transfer | Read the private copy and require full page residency before starting. |
 | 13 | One shuffled 96 MiB transfer | Same residency check as case 12, matching the size of cases 6 and 11. |
+| 14 | Four shuffled 16 MiB copies sharing 16 MiB/s | Same residency check, matching case 7. |
+| 15 | One sequential 128 MiB transfer | Same residency check, matching case 5. |
 
 Use a disk-backed output directory and `--os-counters` for the storage
 cases. `mincore` checks the starting state in cases 11–13. Page
@@ -580,6 +582,49 @@ Repeat with `--limit 0` and add `--drain` or `--retained` to test the
 experimental policies. Compare the entire pause and first-payload wait
 alongside the interval between first and last payload. A healthy receiver
 that only starts after another connection times out fails this check.
+
+### Disk submissions and cache-only scatter reads
+
+The handoff experiment affects scattered peer reads for plaintext v1
+TCP connections. The default submits each job independently. Use
+`TNG_UPLOAD_HANDOFF=queue` to stage at most one job for the duration of
+the current synchronous poll. If a second job reaches the same queue,
+publish two independent FIFO entries under one lock and notify one
+worker. A single job is submitted before the poll returns. No wait or
+timer is added. Each job must already hold its own funding, device,
+mount, byte and read admission. A queue with one free entry accepts
+the first job and rejects the second. Cancellation and deferred errors
+are checked against the slot generation.
+
+`TNG_UPLOAD_HANDOFF=wake` tests the other direction. Only scattered
+read completions with the same parent waker can share a wakeup. The
+peer re-arms that signal before polling its slots. Other controls
+and timeouts retain independent wakers. `both` combines the two tests.
+Use `--handoff LABEL=queue`, `--handoff LABEL=wake` or
+`--handoff LABEL=both` in the sweep. The trace and stall tools take
+`--handoff MODE` for their single client.
+
+Use `--handoff-stats` separately. Per-peer summaries report the number
+of scatter submissions (`offered`), the sum of available pairs within
+each poll (`possible`), actual double enqueues (`pairs`), completion
+signals reaching the coalescer (`signals`) and calls through to the
+parent (`forwarded`). Queue notifications, calls to a waker and actual
+context switches are different quantities. Keep the latter in timed
+runs with `--thread-costs`. Never pool the instrumented rows with them.
+
+On eligible local Linux ext4, XFS and Btrfs mounts, set
+`TNG_STORAGE_PEER_READ_NOWAIT=scatter` to try each already admitted
+range with `preadv2(RWF_NOWAIT)` in wire order. This mode does not
+change sequential read policy. The descriptor must already be cached.
+Both path checks use cache-only resolution. A short read, cold page,
+unsupported operation, contended descriptor, changed path or invalidated
+generation discards the whole probe and runs the usual worker with the
+same permits. Repeated misses and slow probes trigger backoff. The
+NOWAIT counters count requested blocks, and backend totals include
+successful ranges discarded on a later miss. Use `--scatter-nowait LABEL`
+in the sweep or `--scatter-nowait` for the trace and stall tools.
+This mode is mutually exclusive with the earlier NOWAIT and retained
+read settings. It is off by default.
 
 ### Comparing held-out workloads
 
