@@ -16,7 +16,7 @@ LAUNCHER = Path.home() / '.local/bin/torrentng-desktop'
 FILES = ('torrentng-desktop', 'torrentngd', 'README.txt', 'manage.py',
          'torrentng-desktop.desktop', 'torrentng-desktop.svg',
          *(f'tools/{name}.py' for name in ('practice_download', 'tng_state', 'tng_ops', 'tng_targets',
-                                          'tng_library', 'tng_publish', 'tng_finish')))
+                                          'tng_library', 'tng_publish', 'tng_finish', 'tng_remote')))
 LINK = ROOT / 'current/torrentng-desktop'
 
 

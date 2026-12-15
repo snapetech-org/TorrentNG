@@ -1,0 +1,132 @@
+name: Native desktop qualification
+# A named test commit touching this definition can exercise the exact revision.
+# Normal pushes, forks and tags do not run this expensive matrix.
+on:
+  workflow_dispatch:
+    inputs:
+      runner_pool:
+        description: Native hosted machines
+        required: true
+        type: choice
+        options: [github]
+  push:
+    branches: [main]
+    paths: [.github/workflows/native-qualification.yml]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'snapetech-org/TorrentNG' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.runner_pool == 'github') ||
+       (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify-native]')))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: windows
+            suffix: windows-x86_64
+            ext: .exe
+          - runner: macos-15
+            platform: macos
+            suffix: macos-aarch64
+            ext: ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    env:
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: core.longpaths
+      GIT_CONFIG_VALUE_0: 'true'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      TNG_REQUIRE_SIGNING: '0'
+      TNG_WINDOWS_INSTALLER: '1'
+      PLATFORM: ${{ matrix.platform }}
+      SUFFIX: ${{ matrix.suffix }}
+      EXT: ${{ matrix.ext }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Set up Visual Studio and NSIS
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          .\scripts\enable-msvc-environment.ps1
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
+          if (-not (Test-Path "$nsis\makensis.exe")) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS installation failed' }
+          }
+          $nsis | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Build native client and daemon
+        run: |
+          cargo build --locked -p torrentngd
+          cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
+      - name: Exercise rejected startup and native remote controls
+        run: |
+          export TORRENTNGD_BIN="$PWD/target/debug/torrentngd$EXT"
+          if [[ "$PLATFORM" == windows ]]; then TORRENTNGD_BIN="$(cygpath -w "$TORRENTNGD_BIN")"; fi
+          cd scripts
+          python3 -m unittest -v test_guarded_start test_tng_remote test_tng_rotation
+      - name: Exercise the WFP transaction and verify cleanup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = (Resolve-Path 'target/debug/torrentngd.exe').Path
+          $adapter = Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -First 1
+          if (-not $adapter) { throw 'No test adapter' }
+          # Use only the disposable test binary. No existing app or firewall policy is removed.
+          try {
+            & $bin vpn install $adapter.Name
+            if ($LASTEXITCODE) { throw 'Could not install test filters' }
+            & $bin vpn verify $adapter.Name
+            if ($LASTEXITCODE) { throw 'Could not read test filters' }
+          } finally {
+            & $bin vpn remove
+            if ($LASTEXITCODE) { throw 'Could not remove test filters' }
+          }
+          & $bin vpn verify $adapter.Name
+          if (-not $LASTEXITCODE) { throw 'Removed filters still verified' }
+          exit 0
+      - name: Check the Apple PF parser without loading rules
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          cd scripts
+          sudo -n "$(command -v python3)" -m unittest -v test_macos_vpn
+      - name: Package two development versions
+        id: package
+        if: "!cancelled()"
+        run: |
+          for pair in 'prior v0.0.1' 'dist v0.0.2'; do
+            read -r dest tag <<< "$pair"
+            bash packaging/desktop/package.sh "$PLATFORM" "$SUFFIX" "$tag" \
+              "crates/torrentng-desktop/target/debug/torrentng-desktop$EXT" \
+              "target/debug/torrentngd$EXT" "$dest"
+          done
+      - name: Install, upgrade, roll back and uninstall on Windows
+        if: "!cancelled() && runner.os == 'Windows' && steps.package.outcome == 'success'"
+        shell: pwsh
+        env:
+          TNG_PRIOR_DIST: prior
+        run: ./packaging/desktop/check-windows.ps1
+      - name: Exercise DMG and native installer lifecycle on macOS
+        if: "!cancelled() && runner.os == 'macOS' && steps.package.outcome == 'success'"
+        run: |
+          bash packaging/desktop/check-unix.sh macos dist
+          for pair in 'prior 0.0.1' 'dist 0.0.2'; do
+            read -r dest version <<< "$pair"
+            disk=("$dest"/*.dmg)
+            mount="$(mktemp -d)"
+            hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${disk[0]}"
+            pkgbuild --component "$mount/TorrentNG.app" --install-location /Applications \
+              --identifier tech.snape.torrentng.desktop --version "$version" "$dest/test.pkg"
+            hdiutil detach "$mount"
+          done
+          bash packaging/desktop/check-macos-install.sh dist/test.pkg 0.0.2 prior/test.pkg 0.0.1

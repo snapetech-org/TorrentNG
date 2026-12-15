@@ -26,8 +26,22 @@ The Mac job mounts the completed DMG read-only, copies out the application,
 detaches the image and runs the bundled daemon with `--version`. It checks
 the property list and code signature and compares both executables to the
 signed originals. It repeats those checks on the expanded installer payload.
-These checks leave the system Applications folder untouched. A clean install,
-upgrade and rollback on a real Mac remain separate qualification steps.
+On a trusted hosted release worker the installer then installs into a clean
+Applications folder, checks the exact receipt version, signer identities and
+Gatekeeper, starts a local transfer, repairs the installation and removes
+the test copy and receipt. The check refuses an existing installation or
+data directory. Both Developer ID certificates must identify the same team.
+
+The [native qualification workflow](../../.github/workflows/native-qualification.yml)
+is a separate, secret-free check. Run it from main or include
+`[qualify-native]` in a main commit that changes that workflow. It builds
+two development package versions from the same source and checks Windows
+and macOS install, upgrade, rollback and removal. It also checks WFP rule
+registration on a disposable Windows adapter, the Apple PF parser and guarded
+startup. These checks cannot establish production publisher trust, provider
+behavior or data migration between different product revisions. No development
+package is published. Keep production key material in the protected release
+environments.
 
 Set the **repository** variable `TNG_TRUSTED_DESKTOP` to `1` to require
 production signatures on all desktop platforms. Only an exact match

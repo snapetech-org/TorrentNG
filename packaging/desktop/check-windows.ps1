@@ -12,7 +12,7 @@ function Invoke-TorrentNGInstaller([string] $Executable, [string[]] $Options) {
 function Test-TorrentNGSignature([string] $File) {
     if ($env:TNG_REQUIRE_SIGNING -eq '1') {
         $signature = Get-AuthenticodeSignature -LiteralPath $File
-        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $env:TNG_WINDOWS_CERT_SHA1) {
+        if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate -or $signature.SignerCertificate.Thumbprint -ne $env:TNG_WINDOWS_CERT_SHA1) {
             throw 'Unexpected package publisher'
         }
     }
@@ -30,8 +30,16 @@ $portable = Join-Path $env:RUNNER_TEMP ([System.Guid]::NewGuid().ToString())
 Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $portable
 Test-TorrentNGPractice $portable
 Test-TorrentNGSignature $files[0].FullName
-Invoke-TorrentNGInstaller $files[0].FullName @('/S')
+$initial = $files[0]
+if ($env:TNG_PRIOR_DIST) {
+    $previous = @(Get-ChildItem -Path $env:TNG_PRIOR_DIST -Filter '*-install.exe')
+    if ($previous.Count -ne 1) { throw 'Expected exactly one previous installer' }
+    $initial = $previous[0]
+    Test-TorrentNGSignature $initial.FullName
+}
+Invoke-TorrentNGInstaller $initial.FullName @('/S')
 Test-TorrentNGPractice $root
+$originalVersion = (Get-ItemProperty -LiteralPath $key).DisplayVersion
 $sentinel = Join-Path $root 'preserve.user'
 Set-Content -LiteralPath $sentinel -Value 'user data'
 Invoke-TorrentNGInstaller $files[0].FullName @('/S')
@@ -44,6 +52,17 @@ Test-TorrentNGPractice $root
 if (-not (Test-Path $key)) { throw 'Missing uninstall registration' }
 & (Join-Path $root 'torrentngd.exe') --version
 if ($LASTEXITCODE) { throw 'Installed daemon failed' }
+if ($env:TNG_PRIOR_DIST) {
+    if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -eq $originalVersion) { throw 'Upgrade version unchanged' }
+    if ((Get-Content -LiteralPath $sentinel) -ne 'user data') { throw 'Upgrade removed user data' }
+    Invoke-TorrentNGInstaller $initial.FullName @('/S')
+    if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -ne $originalVersion) { throw 'Rollback failed' }
+    Test-TorrentNGPractice $root
+}
 Invoke-TorrentNGInstaller (Join-Path $root 'Uninstall.exe') @('/S')
+# NSIS can relaunch the uninstaller from its temporary directory.
+for ($attempt = 0; $attempt -lt 100 -and ((Test-Path $key) -or (Test-Path (Join-Path $root 'TorrentNG.exe'))); $attempt++) {
+    Start-Sleep -Milliseconds 200
+}
 if ((Test-Path $key) -or (Test-Path (Join-Path $root 'TorrentNG.exe')) -or
     (Get-Content -LiteralPath $sentinel) -ne 'user data') { throw 'Uninstall validation failed' }

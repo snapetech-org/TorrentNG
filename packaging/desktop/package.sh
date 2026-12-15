@@ -27,6 +27,12 @@ case "$kind" in
     if [[ -n "${TNG_MAC_INSTALL_IDENTITY:-}" && ( -z "$identity" || "$TNG_MAC_INSTALL_IDENTITY" != "Developer ID Installer: "* ) ]]; then
         echo 'Installer signing requires Application and Installer identities' >&2; exit 2
     fi
+    if [[ "${TNG_REQUIRE_SIGNING:-0}" == 1 ]]; then
+        pattern='[(]([A-Z0-9]{10})[)]$'
+        [[ "$identity" =~ $pattern ]] || { echo 'Missing application team ID' >&2; exit 2; }
+        team="${BASH_REMATCH[1]}"
+        [[ "$TNG_MAC_INSTALL_IDENTITY" == *"($team)" ]] || { echo 'Installer and application teams differ' >&2; exit 2; }
+    fi
     if [[ -n "$identity" && "$identity" != "Developer ID Application: "* ]]; then
         echo 'Use the full Developer ID Application identity' >&2; exit 2
     fi
@@ -73,7 +79,7 @@ name="torrentng-desktop-${tag}-${suffix}"
 install_library_tools() {
     local target="$1" tool
     mkdir -p "$target"
-    for tool in practice_download tng_state tng_ops tng_targets tng_library tng_publish tng_finish; do
+    for tool in practice_download tng_state tng_ops tng_targets tng_library tng_publish tng_finish tng_remote; do
         install -m644 "$here/../../scripts/$tool.py" "$target/$tool.py"
     done
 }
