@@ -392,7 +392,9 @@ pub struct StorageIoStats {
     pub peer_read_cache_evictions: u64,
     /// Peer reads completed inline by Linux preadv2(RWF_NOWAIT).
     pub peer_read_nowait_hits: u64,
-    /// Opt-in inline attempts that fell back to the normal storage path.
+    /// Exact read completions reused by a concurrent peer.
+    pub peer_read_shared_hits: u64,
+    /// Inline attempts that fell back to the normal storage path.
     pub peer_read_nowait_fallbacks: u64,
     pub peer_read_elevator_enabled: bool,
     pub peer_read_elevator_queue_depth: usize,
@@ -496,6 +498,7 @@ impl Default for StorageIoStats {
             peer_read_cache_hits: 0,
             peer_read_cache_misses: 0,
             peer_read_cache_evictions: 0,
+            peer_read_shared_hits: 0,
             peer_read_nowait_hits: 0,
             peer_read_nowait_fallbacks: 0,
             peer_read_elevator_enabled: false,
@@ -1215,6 +1218,8 @@ impl FileSyncFenceRegistry {
 #[derive(Debug, Clone)]
 pub struct MountScheduler {
     #[cfg(target_os = "linux")]
+    shared_reads: Option<Arc<crate::shared_read::SharedReads>>,
+    #[cfg(target_os = "linux")]
     warm_read: Arc<crate::warm_read::Policy>,
     #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
     mapped_upload_cache: Arc<Mutex<crate::mapped_upload::MappedUploadCache>>,
@@ -1289,6 +1294,7 @@ struct StorageCounters {
     peer_read_cache_hits: AtomicU64,
     peer_read_cache_misses: AtomicU64,
     peer_read_cache_evictions: AtomicU64,
+    peer_read_shared_hits: AtomicU64,
     peer_read_nowait_hits: AtomicU64,
     peer_read_nowait_fallbacks: AtomicU64,
     peer_read_elevator_queue_full: AtomicU64,
@@ -1334,6 +1340,7 @@ impl Default for StorageCounters {
             peer_read_cache_hits: AtomicU64::new(0),
             peer_read_cache_misses: AtomicU64::new(0),
             peer_read_cache_evictions: AtomicU64::new(0),
+            peer_read_shared_hits: AtomicU64::new(0),
             peer_read_nowait_hits: AtomicU64::new(0),
             peer_read_nowait_fallbacks: AtomicU64::new(0),
             peer_read_elevator_queue_full: AtomicU64::new(0),
@@ -2184,6 +2191,8 @@ enum ReadPreparation {
 }
 
 struct PreparedPread {
+    #[cfg(target_os = "linux")]
+    shared_owner: Option<Box<crate::shared_read::Owner>>,
     device_queue: Arc<DeviceQueue>,
     file_pool: Arc<FilePool>,
     peer_read_cache: Arc<Mutex<PeerReadCache>>,
@@ -2377,7 +2386,13 @@ impl PreparedPread {
                 submission.bind_file_identity(source.identity());
                 submission.operation.bind_byte_range(offset, len as u64);
                 drop(submission);
-                return Ok(PreadPreparation::Complete(StorageRead::Bytes(bytes)));
+                let result = StorageRead::Bytes(bytes);
+                #[cfg(target_os = "linux")]
+                let result = match self.shared_owner.take() {
+                    Some(owner) => owner.finish(&source, result),
+                    None => result,
+                };
+                return Ok(PreadPreparation::Complete(result));
             }
             self.counters
                 .peer_read_cache_misses
@@ -2528,7 +2543,7 @@ impl PreparedPread {
             .fetch_add(latency_ns, Ordering::Relaxed);
         record_latency_bucket(&self.counters.read_latency_buckets, latency_ns);
 
-        if class == IoClass::PeerRead && read_len > len {
+        let result = if class == IoClass::PeerRead && read_len > len {
             let backing_bytes = frame.charged_bytes();
             let bytes = frame.into_bytes();
             let Some(cache_generation) = self.cache_generation else {
@@ -2557,10 +2572,15 @@ impl PreparedPread {
                     result_len: len,
                 },
             );
-            Ok(StorageRead::Bytes(cached_exact.unwrap_or(exact)))
+            StorageRead::Bytes(cached_exact.unwrap_or(exact))
         } else {
-            Ok(StorageRead::Frame(frame))
+            StorageRead::Frame(frame)
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(owner) = self.shared_owner.take() {
+            return Ok(owner.finish(&file, result));
         }
+        Ok(result)
     }
 }
 
@@ -4082,6 +4102,16 @@ impl MountScheduler {
 
         MountScheduler {
             #[cfg(target_os = "linux")]
+            shared_reads: (std::env::var("TNG_STORAGE_SHARE_PEER_READS").as_deref() == Ok("1")
+                && !matches!(profile, StorageProfile::Network)
+                && topology.as_ref().is_some_and(|t| {
+                    matches!(
+                        t.fs_type.as_deref(),
+                        Some("ext4" | "xfs" | "btrfs" | "tmpfs")
+                    )
+                }))
+            .then(|| Arc::new(crate::shared_read::SharedReads::default())),
+            #[cfg(target_os = "linux")]
             warm_read: Arc::new(crate::warm_read::Policy::new(
                 std::env::var("TNG_STORAGE_PEER_READ_NOWAIT")
                     .ok()
@@ -4228,6 +4258,7 @@ impl MountScheduler {
                 .counters
                 .peer_read_cache_evictions
                 .load(Ordering::Relaxed),
+            peer_read_shared_hits: self.counters.peer_read_shared_hits.load(Ordering::Relaxed),
             peer_read_nowait_hits: self.counters.peer_read_nowait_hits.load(Ordering::Relaxed),
             peer_read_nowait_fallbacks: self
                 .counters
@@ -4762,6 +4793,8 @@ impl MountScheduler {
                 .await?,
         );
         let prepared = PreparedPread {
+            #[cfg(target_os = "linux")]
+            shared_owner: None,
             device_queue: self.device_queue.clone(),
             file_pool: self.file_pool.clone(),
             peer_read_cache: self.peer_read_cache.clone(),
@@ -4887,6 +4920,41 @@ impl MountScheduler {
         }
 
         if disk_backend.uses_pread_workers() {
+            #[cfg(target_os = "linux")]
+            let shared_owner = if let Some(reads) = self.shared_reads.as_ref().filter(|_| {
+                class == IoClass::PeerRead
+                    && !priority.is_urgent()
+                    && priority.deadline.is_none_or(|d| {
+                        d.saturating_duration_since(Instant::now()) > Duration::from_millis(250)
+                    })
+            }) {
+                use crate::shared_read::Admission;
+                match tokio::time::timeout(
+                    Duration::from_millis(100),
+                    reads.admit(&path, offset, len, &peer_read_cache_epoch),
+                )
+                .await
+                .unwrap_or(Admission::Submit(None))
+                {
+                    Admission::Submit(owner) => owner.map(Box::new),
+                    Admission::Shared(bytes) => {
+                        counters
+                            .peer_read_shared_hits
+                            .fetch_add(1, Ordering::Relaxed);
+                        counters.read_ops_by_class[class_index(class)]
+                            .fetch_add(1, Ordering::Relaxed);
+                        counters.bytes_read_by_class[class_index(class)]
+                            .fetch_add(len as u64, Ordering::Relaxed);
+                        let latency = latency_ns_since(started);
+                        counters.read_latency_ns_by_class[class_index(class)]
+                            .fetch_add(latency, Ordering::Relaxed);
+                        record_latency_bucket(&counters.read_latency_buckets, latency);
+                        return Ok(StorageRead::Bytes(bytes));
+                    }
+                }
+            } else {
+                None
+            };
             let mut submission = self.reserve_mount_submission(len as u64)?;
             if class != IoClass::PeerRead || readahead_bytes <= len {
                 // Non-cacheable operations keep direct admission, avoiding
@@ -4897,6 +4965,8 @@ impl MountScheduler {
                 );
             }
             let prepared = PreparedPread {
+                #[cfg(target_os = "linux")]
+                shared_owner,
                 device_queue: self.device_queue.clone(),
                 file_pool: pool,
                 peer_read_cache,
@@ -10212,6 +10282,58 @@ mod tests {
             stats.backend_bytes_read_by_class[class_index(IoClass::PeerRead)],
             16
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn concurrent_read_joins_the_original_descriptor_or_retries_after_a_write() {
+        use crate::shared_read::{Admission, SharedReads};
+        use futures::poll;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.bin");
+        std::fs::write(&path, b"abcd").unwrap();
+        let mut scheduler = MountScheduler::new(StorageRootId::new(), &SchedulerConfig::default());
+        scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(Some("0"), None, false));
+        let table = Arc::new(SharedReads::default());
+        scheduler.shared_reads = Some(table.clone());
+        let source = scheduler
+            .file_pool
+            .get_or_open_normalized(&path, OpenMode::Read, false)
+            .unwrap();
+        for change in [false, true] {
+            let Admission::Submit(Some(owner)) = table
+                .admit(&path, 0, 4, &scheduler.peer_read_cache_epoch)
+                .await
+            else {
+                panic!()
+            };
+            let mut read = Box::pin(scheduler.read_owned_at_with_priority(
+                IoClass::PeerRead,
+                &path,
+                0,
+                4,
+                IoRequestPriority::deadline(Instant::now() + Duration::from_secs(5)),
+            ));
+            assert!(poll!(&mut read).is_pending());
+            if change {
+                std::fs::write(&path, b"efgh").unwrap();
+                scheduler
+                    .peer_read_cache_epoch
+                    .fetch_add(1, Ordering::Release);
+            }
+            owner.finish(
+                &source,
+                StorageRead::Bytes(bytes::Bytes::from_static(b"abcd")),
+            );
+            let result = read.await.unwrap();
+            assert_eq!(result.as_slice(), if change { b"efgh" } else { b"abcd" });
+            if !change
+                && crate::warm_read::cached_extent(&path, source.identity(), 4).unwrap_or(false)
+            {
+                assert_eq!(scheduler.stats().peer_read_shared_hits, 1);
+            }
+        }
+        assert!(scheduler.stats().peer_read_shared_hits <= 1);
     }
 
     #[cfg(target_os = "linux")]

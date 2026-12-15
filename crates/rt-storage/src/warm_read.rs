@@ -26,7 +26,7 @@ impl Policy {
                 .map(str::to_ascii_lowercase)
                 .as_deref()
             {
-                None | Some("auto") => eligible,
+                Some("auto") => eligible,
                 Some("1" | "true" | "yes" | "on") => true,
                 _ => false,
             };
@@ -112,11 +112,12 @@ mod tests {
             Some("fuse"),
             Some("overlay"),
         ] {
-            assert!(!Policy::new(None, fs, false).probe());
+            assert!(!Policy::new(Some("auto"), fs, false).probe());
         }
         assert!(!Policy::new(Some("1"), Some("ext4"), true).probe());
         assert!(!Policy::new(Some("0"), Some("ext4"), false).probe());
-        let p = Policy::new(None, Some("ext4"), false);
+        assert!(!Policy::new(None, Some("ext4"), false).probe());
+        let p = Policy::new(Some("auto"), Some("ext4"), false);
         for _ in 0..3 {
             assert!(p.probe());
             p.record(false, Duration::ZERO);

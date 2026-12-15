@@ -17,6 +17,8 @@ mod open;
 pub mod plan;
 pub mod runtime;
 pub mod scheduler;
+#[cfg(target_os = "linux")]
+mod shared_read;
 pub mod verify;
 #[cfg(target_os = "linux")]
 mod warm_read;

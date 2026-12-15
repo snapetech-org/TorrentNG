@@ -8619,6 +8619,13 @@ fn render_metrics_with_health(
     );
     metric(
         &mut out,
+        "torrentng_storage_peer_read_shared_hits_total",
+        "counter",
+        "Peer requests served from an identical in-flight worker read",
+        stats.storage_peer_read_shared_hits,
+    );
+    metric(
+        &mut out,
         "torrentng_storage_peer_read_nowait_hits_total",
         "counter",
         "Peer reads completed inline with Linux preadv2 RWF_NOWAIT",
@@ -8628,7 +8635,7 @@ fn render_metrics_with_health(
         &mut out,
         "torrentng_storage_peer_read_nowait_fallbacks_total",
         "counter",
-        "Opt-in inline peer-read attempts that fell back to the storage worker",
+        "Inline peer-read attempts that fell back to the storage worker",
         stats.storage_peer_read_nowait_fallbacks,
     );
     metric(

@@ -25,13 +25,15 @@ pub const DEFAULT_FRAME_CAP_MB: u64 = 256;
 /// fits; larger requests get non-pooled backing, still counted against the
 /// cap. Vector backing is exact-size; experimental anonymous backing is
 /// page-rounded.
-const SIZE_CLASSES: [usize; 4] = [16 * 1024, 64 * 1024, 256 * 1024, 512 * 1024];
+// Eight contiguous BitTorrent requests occupy exactly 128 KiB. Do not
+// charge a 256 KiB buffer to every fully coalesced upload or NOWAIT read.
+const SIZE_CLASSES: [usize; 5] = [16 * 1024, 64 * 1024, 128 * 1024, 256 * 1024, 512 * 1024];
 
 /// Per-class cap on retained (idle) buffers, to bound resident memory when
 /// load drops. Excess freed buffers are dropped rather than retained.
 const MAX_RETAINED_PER_CLASS: usize = 256;
 /// Total idle frame retention budget per pool. The per-class limits alone
-/// permit 84 MiB of free buffers; keep the high-water reuse cache bounded
+/// permit tens of MiB of free buffers; keep the high-water reuse cache bounded
 /// independently of the active-I/O budget.
 const MAX_RETAINED_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -796,6 +798,23 @@ mod tests {
     }
 
     #[test]
+    fn upload_batch_charges_exact_class_through_the_last_slice() {
+        let pool = FramePool::new(256 * 1024);
+        let a = pool.try_acquire(128 * 1024).unwrap().into_bytes();
+        let tail = a.slice(7 * 16384..);
+        drop(a);
+        assert_eq!(pool.in_use_bytes(), 128 * 1024);
+        let b = pool.try_acquire(7 * 16384).unwrap();
+        assert_eq!(pool.in_use_bytes(), 256 * 1024);
+        assert!(pool.try_acquire(1).is_none());
+        drop(tail);
+        drop(b);
+        assert_eq!(pool.retained_bytes(), 256 * 1024);
+        assert_eq!(pool.in_use_bytes(), 0);
+        assert_eq!(FramePool::charge_for(128 * 1024 + 1), 256 * 1024);
+    }
+
+    #[test]
     fn total_retention_budget_caps_large_idle_buffers() {
         let pool = FramePool::new(32 * 1024 * 1024);
         let frames = (0..65)
@@ -804,7 +823,10 @@ mod tests {
         drop(frames);
 
         assert_eq!(pool.retained_bytes(), MAX_RETAINED_BYTES);
-        assert_eq!(pool.lock_inner().free[2].len(), 64);
+        assert_eq!(
+            pool.lock_inner().free[FramePool::class_for(256 * 1024).unwrap()].len(),
+            64
+        );
         assert_eq!(pool.in_use_bytes(), 0);
     }
 
@@ -901,7 +923,10 @@ mod tests {
 
         assert_eq!(pool.in_use_bytes(), 0);
         assert_eq!(pool.retained_bytes(), 2 * big as u64);
-        assert_eq!(pool.lock_inner().free[3].len(), 2);
+        assert_eq!(
+            pool.lock_inner().free[FramePool::class_for(big).unwrap()].len(),
+            2
+        );
     }
 
     #[test]
