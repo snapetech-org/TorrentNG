@@ -126,6 +126,80 @@ def doctor(api):
     return report
 
 
+def project_rules(events, rules):
+    """Apply proposals once per event in declaration order, with no server calls."""
+    fields = {'set_category': ('category', 'target_category'), 'set_location': ('save_path', 'target_path')}
+    plans = {r['name']: {'changes': 0, 'already_set': 0, 'unknown': 0, 'cycles_blocked': 0}
+             for r in rules}
+    paths = {}
+    for rule in rules:
+        if rule['action'] == 'set_location':
+            paths.setdefault(rule['target_path'], {'destination': len(paths) + 1, 'rules': [],
+                                                   'moves': 0, 'known_bytes': 0, 'unknown_sizes': 0})
+            paths[rule['target_path']]['rules'].append(rule['name'])
+    proposed, visited, last = {}, {}, {}
+    chains = Counter()
+    # IDs order events even if the wall clock went backwards.
+    key = (lambda e: e['id']) if all(type(e.get('id')) is int for e in events) else lambda e: e.get('timestamp', 0)
+    for event in sorted(events, key=key):
+        torrent = event.get('torrent')
+        data = event.get('payload')
+        payload = data if isinstance(data, dict) else {}
+        if not torrent:
+            continue
+        state = proposed.setdefault(torrent, {})
+        for field in ('category', 'save_path'):
+            if field in payload:
+                # Fresh historical evidence takes precedence over projections.
+                if payload[field] != state.get(field):
+                    last.pop((torrent, field), None)
+                    visited.pop((torrent, field), None)
+                state.pop(field, None)
+        for rule in rules:
+            if rule.get('kind', event.get('kind')) != event.get('kind'):
+                continue
+            evidence = {**payload, **state}
+            filters = [k for k in ('category', 'tracker', 'save_path') if k in rule]
+            if any(k in evidence and rule[k] != evidence[k] for k in filters):
+                continue
+            row = plans[rule['name']]
+            if any(k not in evidence for k in filters):
+                row['unknown'] += 1
+                continue
+            field, dest = fields[rule['action']]
+            target = rule[dest]
+            identity = torrent, field
+            previous = evidence.get(field)
+            if previous == target:
+                row['already_set'] += 1
+                continue
+            history = visited.setdefault(identity, set())
+            if isinstance(previous, str):
+                history.add(previous)
+            upstream = {last[(torrent, k)] for k in (*filters, field) if (torrent, k) in last}
+            blocked = target in history
+            for source in sorted(upstream):
+                chains[(source, rule['name'], blocked)] += 1
+            if blocked:
+                row['cycles_blocked'] += 1
+                continue
+            history.add(target)
+            state[field] = target
+            last[identity] = rule['name']
+            row['changes'] += 1
+            if field == 'save_path':
+                summary = paths[target]
+                summary['moves'] += 1
+                size = payload.get('total_length')
+                if type(size) is int and size >= 0:
+                    summary['known_bytes'] += size
+                else:
+                    summary['unknown_sizes'] += 1
+    return {'rules': plans, 'destinations': list(paths.values()),
+            'chains': [{'from_rule': a, 'to_rule': b, 'blocked': blocked, 'count': n}
+                       for (a, b, blocked), n in chains.most_common(64)]}
+
+
 def simulate(events, rules):
     """Evaluate only retained evidence. Never combine current state with a past event."""
     if not isinstance(rules, list) or not 1 <= len(rules) <= 64:
@@ -133,10 +207,11 @@ def simulate(events, rules):
     targets = {'set_location': 'target_path', 'set_category': 'target_category'}
     names = set()
     for rule in rules:
+        if not isinstance(rule, dict) or any(not isinstance(v, str) or not v.strip() for v in rule.values()):
+            raise ValueError('Use non-empty strings for rule fields')
         target = targets.get(rule.get('action'))
-        if (not target or set(rule) - {'name', 'action', 'category', 'tracker', target}
-                or not rule.get('name') or not rule.get(target) or rule['name'] in names
-                or any(not isinstance(v, str) or not v.strip() for v in rule.values())):
+        if (not target or set(rule) - {'name', 'action', 'category', 'tracker', 'kind', 'save_path', target}
+                or not rule.get('name') or not rule.get(target) or rule['name'] in names):
             raise ValueError('Check the name, filter and target for each proposed rule')
         names.add(rule['name'])
     totals = {name: {'matched': 0, 'unknown': 0, 'skipped': 0} for name in sorted(names)}
@@ -149,7 +224,10 @@ def simulate(events, rules):
         effects = {}
         for rule in rules:
             name, action = rule['name'], rule['action']
-            filters = [k for k in ('category', 'tracker') if k in rule]
+            if rule.get('kind', event.get('kind')) != event.get('kind'):
+                totals[name]['skipped'] += 1
+                continue
+            filters = [k for k in ('category', 'tracker', 'save_path') if k in rule]
             if any(k in payload and payload[k] != rule[k] for k in filters):
                 totals[name]['skipped'] += 1
                 continue
@@ -173,7 +251,7 @@ def simulate(events, rules):
                         move_bytes += size
                     else:
                         missing_size += 1
-    return {'rules': totals, 'repeated_intents': repeated, 'conflicting_actions': conflicts,
+    return {'rules': totals, 'ordered': project_rules(events, rules), 'repeated_intents': repeated, 'conflicting_actions': conflicts,
             'conflicts': [{'rules': group, 'events': n} for group, n in pairs.most_common(32)],
             'known_move_bytes': move_bytes, 'moves_without_size': missing_size}
 
@@ -181,9 +259,13 @@ def simulate(events, rules):
 def replay(api, kind, days, rules=None):
     if days <= 0:
         raise ValueError('Choose a positive history window')
-    events = api(V1 + '/session-events?limit=1000&' + parse.urlencode({'kind': kind}))
+    kinds = set(kind.split(','))
+    if len(kinds) > 32 or not all(re.fullmatch(r'[a-zA-Z0-9_.-]{1,96}', k) for k in kinds):
+        raise ValueError('Provide comma-separated event kinds')
+    query = '&' + parse.urlencode({'kind': kind}) if len(kinds) == 1 else ''
+    events = api(V1 + '/session-events?limit=1000' + query)
     cutoff = int(time.time()) - 86400 * days
-    matches = [e for e in events if e['timestamp'] >= cutoff and e['kind'] == kind]
+    matches = [e for e in events if e['timestamp'] >= cutoff and e['kind'] in kinds]
     result = {'matching_events': len(matches), 'distinct_torrents': len({e['torrent'] for e in matches if e.get('torrent')}),
             'oldest_returned': min((e['timestamp'] for e in events), default=None),
             'at_query_cap': len(events) == 1000, 'history_coverage': 'retained events only', 'writes': 0}
@@ -549,7 +631,7 @@ def main():
     c.add_argument('hash')
     c.add_argument('action', choices=['stop', 'remove', 'compare'])
     r = commands.add_parser('replay')
-    r.add_argument('kind')
+    r.add_argument('kind', help='One or more comma-separated event kinds')
     r.add_argument('--days', type=int, default=7)
     r.add_argument('--rules', type=Path, help='TOML proposals for this event kind')
     s = commands.add_parser('seeds')

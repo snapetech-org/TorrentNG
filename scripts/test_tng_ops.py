@@ -121,6 +121,28 @@ class Operations(unittest.TestCase):
         self.assertEqual(report['writes'], 0)
         self.assertRaises(ValueError, ops.simulate, rows, [dict(rule, action='script')])
 
+    def test_ordered_replay_links_kinds_and_stops_cycles_without_disclosing_paths(self):
+        now = int(ops.time.time())
+        rows = [{'id': 2, 'kind': 'checked', 'timestamp': now, 'torrent': 'private', 'payload': {'total_length': 50}},
+                {'id': 1, 'kind': 'added', 'timestamp': now, 'torrent': 'private', 'payload': {'category': 'start'}},
+                {'id': 3, 'kind': 'checked', 'timestamp': now, 'torrent': 'elsewhere', 'payload': {}},
+                {'id': 4, 'kind': 'unrelated', 'timestamp': now, 'torrent': 'private', 'payload': {}}]
+        rules = [{'name': 'label', 'kind': 'added', 'category': 'start', 'action': 'set_category', 'target_category': 'stage'},
+                 {'name': 'copy', 'kind': 'checked', 'category': 'stage', 'action': 'set_location', 'target_path': '/private'},
+                 {'name': 'cycle', 'save_path': '/private', 'action': 'set_category', 'target_category': 'start'}]
+        result = ops.replay(lambda path: rows, 'added,checked', 1, rules)
+        ordered = result['simulation']['ordered']
+        self.assertEqual(result['matching_events'], 3)
+        self.assertEqual(ordered['rules']['copy']['changes'], 1)
+        self.assertEqual(ordered['rules']['copy']['unknown'], 1)
+        self.assertEqual(ordered['rules']['cycle']['cycles_blocked'], 1)
+        self.assertEqual(ordered['destinations'][0]['known_bytes'], 50)
+        self.assertTrue(any(e['from_rule'] == 'copy' and e['blocked'] for e in ordered['chains']))
+        self.assertEqual(result['writes'], 0)
+        self.assertNotIn('private', str(result))
+        rows[0]['payload']['category'] = 'changed'
+        self.assertEqual(ops.simulate(rows, rules)['ordered']['rules']['copy']['changes'], 0)
+
     def test_endpoint(self):
         ops.valid_endpoint('http://127.0.0.1:8080')
         ops.valid_endpoint('https://nas.invalid')

@@ -33,10 +33,10 @@ clipboard is unavailable, select the text and copy it manually. This view
 uses the diagnostics already loaded in the browser. It excludes arbitrary
 server messages, tracker details, paths, port numbers and addresses.
 
-**Replay** counts retained events matching one kind over the requested
-period. It displays the oldest event and whether it hit the 1,000-event
+**Replay** counts retained events matching one or more kinds over the requested
+period. Enter comma-separated kinds in Desktop or on the command line. It displays the oldest event and whether it hit the 1,000-event
 query cap. Counts can be incomplete. To check proposed category and
-location changes against one kind of event, add a TOML file.
+location changes against the event stream, add a TOML file.
 
 ```toml
 [[rule]]
@@ -62,7 +62,21 @@ Use `set_location` and `target_path` to model a move. Known move bytes
 sum one size per destination per event. Conflicting destinations count
 separately. Unknown sizes have a separate count.
 
-Only exact category and tracker filters on event payloads are supported.
+For a chain, run `tng_ops replay labels_updated,torrent_state_changed
+--days 7 --rules /private/proposals.toml`. This uses the latest 1,000 events
+across all kinds. Add `kind = "labels_updated"` to restrict a rule to an
+event kind. Use `save_path` to filter by the exact recorded source path.
+
+The main counts evaluate historical evidence independently. The separate
+`ordered` projection walks event IDs from oldest to newest. Each rule
+runs once per event in file order. A proposed location or category is
+visible to later rules for that torrent unless a new event supplies the
+field. The projection skips unchanged targets and blocks returns to a
+previous value in a chain. It reports indirect dependencies and totals
+per destination in first-appearance order, without printing paths.
+A blocked return may be intentional. Review the rule order before use.
+
+Only exact category, save path and tracker filters on event payloads are supported.
 A missing historical field stays unknown. Current labels never fill a
 gap. A label update can include a tag-only change. These counts describe
 proposals for the specified event stream. They do not predict whether
