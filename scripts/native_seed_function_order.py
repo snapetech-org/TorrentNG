@@ -20,7 +20,7 @@ import sys
 from native_seed_pgo import (validate_profile, workload_args, feature_identity,
                              feature_args, training_workloads, workload_environment,
                              optimization_identity, optimization_flags)
-from seed_efficiency_tools import command, manifest, sha256, source_digest, source_provenance, verify_manifest
+from seed_efficiency_tools import seed_toolchain, command, manifest, sha256, source_digest, source_provenance, verify_manifest
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -69,7 +69,7 @@ def train(pgo_profile, repo, output, target, corpus, bolt, merge_fdata, client_c
         def run(argv, stdout=log):
             subprocess.run([str(arg) for arg in argv], cwd=repo, env=env,
                            stdout=stdout, stderr=log, check=True)
-        run(["cargo", "+1.97.0", "rustc", "--locked", "--release", "-p", "torrentngd",
+        run(["cargo", "+" + seed_toolchain(), "rustc", "--locked", "--release", "-p", "torrentngd",
              "--bin", "torrentngd", "--target-dir", target, *feature_args(features), "--", "-Clink-arg=-Wl,--emit-relocs"])
         binary = output / "torrentngd.pgo-relocs"
         shutil.copy2(target / "release/torrentngd", binary)

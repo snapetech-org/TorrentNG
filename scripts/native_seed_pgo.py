@@ -15,7 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from seed_efficiency_tools import command, manifest, paired_analysis, sha256, source_digest
+from seed_efficiency_tools import seed_toolchain, command, manifest, paired_analysis, sha256, source_digest
 
 REPO = Path(__file__).resolve().parents[1]
 PROBE = REPO / "scripts/native_seed_cpu_ram_probe.py"
@@ -74,7 +74,7 @@ def validate_profile(profile, repo=REPO, features="default", optimization_level=
     metadata = json.loads(Path(str(profile) + ".manifest.json").read_text())
     if metadata["source_digest"] != source_digest(repo):
         raise ValueError("PGO training source differs from this build")
-    if metadata["rustc"] != command("rustc", "+1.97.0", "-Vv"):
+    if metadata["rustc"] != command("rustc", "+" + seed_toolchain(), "-Vv"):
         raise ValueError("PGO training compiler differs from this build")
     if feature_identity(metadata.get("features", "default")) != feature_identity(features):
         raise ValueError("PGO training features differ from this build")
@@ -152,7 +152,7 @@ def main():
                                   "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTFLAGS"})):
             parser.error("unset compiler, flag and release-profile overrides before PGO training")
         environment["RUSTFLAGS"] = f"-Cprofile-generate={profile_dir}" + optimization_flags(args.opt_level)
-        run(["cargo", "+1.97.0", "build", "--locked", "--release", "-p", "torrentngd", "--target-dir", target,
+        run(["cargo", "+" + seed_toolchain(), "build", "--locked", "--release", "-p", "torrentngd", "--target-dir", target,
              *feature_args(features)], env=environment, cwd=source_repo)
         binary = target / "release/torrentngd"
         workloads = training_workloads(corpus, features)
@@ -163,11 +163,11 @@ def main():
                     *workload_args(workload), *workload_environment(workload)]
             if args.client_cpus: argv += ["--client-cpus", args.client_cpus]
             run(argv)
-        sysroot = Path(command("rustc", "+1.97.0", "--print", "sysroot"))
-        host = next(line.split(": ", 1)[1] for line in command("rustc", "+1.97.0", "-Vv").splitlines() if line.startswith("host: "))
+        sysroot = Path(command("rustc", "+" + seed_toolchain(), "--print", "sysroot"))
+        host = next(line.split(": ", 1)[1] for line in command("rustc", "+" + seed_toolchain(), "-Vv").splitlines() if line.startswith("host: "))
         profdata = sysroot / "lib/rustlib" / host / "bin/llvm-profdata"
         if not profdata.is_file():
-            run(["rustup", "component", "add", "llvm-tools", "--toolchain", "1.97.0"])
+            run(["rustup", "component", "add", "llvm-tools", "--toolchain", seed_toolchain()])
         profiles = sorted(profile_dir.glob("daemon-*.profraw"))
         if not profiles: raise RuntimeError("training produced no daemon profiles")
         profile = output / "seed.profdata"

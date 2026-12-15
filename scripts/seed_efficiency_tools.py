@@ -9,9 +9,18 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import statistics
 import subprocess
 import time
+
+
+def seed_toolchain():
+    """Keep the historical pin by default and require exact release triples."""
+    version = os.environ.get("TNG_PGO_TOOLCHAIN", "1.97.0")
+    if not re.fullmatch(r"1\.\d+\.\d+", version):
+        raise ValueError("TNG_PGO_TOOLCHAIN requires an exact Rust release such as 1.100.0")
+    return version
 
 
 def sha256(path):
@@ -84,8 +93,8 @@ def manifest(binary, repo, profile=None, features="default", kind="torrentngd", 
         "dirty": source["dirty"] or any(item["dirty"] for item in dependencies.values()),
         "cargo_lock_sha256": sha256(repo / "Cargo.lock") if kind == "torrentngd" else None,
         "binary": str(binary), "binary_sha256": sha256(binary),
-        "rustc": command("rustc", "+1.97.0", "-Vv") if kind == "torrentngd" else None,
-        "cargo": command("cargo", "+1.97.0", "-V") if kind == "torrentngd" else None,
+        "rustc": command("rustc", "+" + seed_toolchain(), "-Vv") if kind == "torrentngd" else None,
+        "cargo": command("cargo", "+" + seed_toolchain(), "-V") if kind == "torrentngd" else None,
         "cxx": command(os.environ.get("CXX", "c++"), "--version") if kind == "rtorrent" else None,
         "cxxflags": os.environ.get("CXXFLAGS", "") if kind == "rtorrent" else None,
         "optimization_level": optimization_level if kind == "torrentngd" else None,

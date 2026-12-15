@@ -99,8 +99,13 @@ else
   mv "$profile_unpacked" "$profile_data"
 fi
 
-if ! rustc +1.97.0 -V >/dev/null 2>&1; then
-  echo "Rust toolchain 1.97.0 is required" >&2
+toolchain="${TNG_PGO_TOOLCHAIN-1.97.0}"
+if [[ ! $toolchain =~ ^1\.[0-9]+\.[0-9]+$ ]]; then
+  echo "TNG_PGO_TOOLCHAIN requires an exact Rust release" >&2
+  exit 2
+fi
+if ! rustc "+$toolchain" -V >/dev/null 2>&1; then
+  echo "Rust toolchain $toolchain is required" >&2
   exit 2
 fi
 
@@ -121,11 +126,11 @@ if [[ -n $function_order ]]; then
   cp "$function_order.manifest.json" "$staged_order.manifest.json"
   function_order=$staged_order
   RUSTFLAGS="-Cprofile-use=$profile_data$optimization_flags" \
-    cargo +1.97.0 rustc --locked --release -p torrentngd --bin torrentngd --target-dir "$target_dir" "${cargo_features[@]}" -- \
+    cargo "+$toolchain" rustc --locked --release -p torrentngd --bin torrentngd --target-dir "$target_dir" "${cargo_features[@]}" -- \
       -Clink-arg=-Wl,--emit-relocs "-Clink-arg=-Wl,--symbol-ordering-file=$function_order"
 else
   RUSTFLAGS="-Cprofile-use=$profile_data$optimization_flags" \
-    cargo +1.97.0 build --locked --release -p torrentngd --target-dir "$target_dir" "${cargo_features[@]}"
+    cargo "+$toolchain" build --locked --release -p torrentngd --target-dir "$target_dir" "${cargo_features[@]}"
 fi
 
 echo "torrentngd SHA-256: $(sha256sum "$target_dir/release/torrentngd" | cut -d ' ' -f 1)"

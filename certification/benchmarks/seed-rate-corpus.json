@@ -1,0 +1,16 @@
+{
+  "training": [
+    {"mib": 48, "mib_per_second": 12, "peers": 1, "window": 24, "pattern": "sequential", "upload_limit": 67108864, "environment": {"TNG_STORAGE_PEER_READ_NOWAIT": "auto"}},
+    {"mib": 48, "mib_per_second": 128, "peers": 1, "window": 48, "pattern": "sequential", "environment": {"TNG_STORAGE_PEER_READ_NOWAIT": "0"}},
+    {"mib": 24, "mib_per_second": 12, "peers": 2, "window": 24, "pattern": "sequential", "upload_limit": 67108864},
+    {"mib": 20, "mib_per_second": 8, "peers": 1, "window": 16, "pattern": "sequential", "upload_limit": 3145728},
+    {"mib": 16, "mib_per_second": 32, "peers": 1, "window": 16, "pattern": "random", "cache": "drop-file-pages"}
+  ],
+  "validation": [
+    {"mib": 128, "mib_per_second": 1024, "peers": 1, "window": 64, "pattern": "sequential", "upload_limit": 1073741824},
+    {"mib": 32, "mib_per_second": 16, "peers": 3, "window": 32, "pattern": "sequential", "upload_limit": 134217728},
+    {"mib": 32, "mib_per_second": 16, "peers": 1, "window": 32, "pattern": "random", "upload_limit": 134217728},
+    {"mib": 24, "mib_per_second": 16, "peers": 1, "window": 32, "pattern": "sequential", "upload_limit": 4194304},
+    {"mib": 128, "mib_per_second": 1024, "peers": 1, "window": 64, "pattern": "sequential"}
+  ]
+}
