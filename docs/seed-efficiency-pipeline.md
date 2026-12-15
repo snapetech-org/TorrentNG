@@ -414,8 +414,14 @@ python3 scripts/native_seed_trace.py "$daemon" "$scratch" --mode live --pages
   grouping consecutive file offsets by observed phase membership. It does
   not read physical page numbers. A page may be resident due to fault-around
   or prefetch. The three snapshots cannot establish instruction execution,
-  first-touch time, transient peaks or library residency. Process PSS and
-  anonymous memory are recorded separately at the same points.
+  first-touch time or transient peaks. The additional `mapping_pss_kib`
+  table uses smaps to separate the executable's code and remaining mappings,
+  shared libraries (including rTorrent's libtorrent), the single-file
+  fixture, other files, the heap and other mappings without inodes. File
+  mappings can include private pages. Compare like groups between clients.
+  Process PSS and anonymous memory use a separate smaps_rollup read.
+  Per-mapping rounding and sample timing can cause small differences.
+  The output keeps no filenames, addresses or physical page numbers.
 
 To retrain, use `certification/benchmarks/seed-rate-corpus.json` with
 `scripts/native_seed_pgo.py train` and `scripts/native_seed_function_order.py train`.

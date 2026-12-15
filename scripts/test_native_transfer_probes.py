@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import struct
@@ -267,6 +268,32 @@ class TransferProbes(unittest.TestCase):
             samples={"start": {"new_pages": 1}, "end": {"new_pages": 1}}), spans)
         self.assertEqual(result["start"]["symbol_bytes"], 4096)
         self.assertEqual(result["end"]["symbol_bytes"], 0xa00)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux smaps")
+    def test_mapping_costs_distinguish_main_library_payload_and_anonymous_pages(self):
+        exe = SimpleNamespace(st_dev=os.makedev(8, 16), st_ino=42)
+        text = """1000-2000 r-xp 0000 08:10 42 /private path/daemon
+Pss: 3 kB
+Pss_Dirty: 1 kB
+2000-3000 r--p 0000 08:10 42 /private path/daemon
+Pss: 4 kB
+3000-4000 r-xp 0000 08:11 42 /private/libfoo.so.1 (deleted)
+Pss: 12 kB
+4000-5000 r--s 0000 08:10 43 /seed/payload.bin
+Pss: 2 kB
+5000-6000 rw-p 0000 00:00 0 [heap]
+Pss: 6 kB
+6000-7000 rw-p 0000 00:00 0
+Pss: 7 kB
+7000-8000 r--p 0000 08:11 46 /other/db
+Pss: 9 kB
+"""
+        self.assertEqual(pages.mapping_pss(text.splitlines(), exe),
+                         dict(main_code=3, main_other=4, libraries=12, payload=2,
+                              heap=6, other_unbacked=7, other_files=9))
+        for lines in [[], ["Pss: 1 kB"]]:
+            with self.assertRaises(ValueError):
+                pages.mapping_pss(lines, exe)
 
     def test_ranges_merge_only_identical_contiguous_members(self):
         result = pages.PhasePages()

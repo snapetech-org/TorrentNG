@@ -1,6 +1,7 @@
-"""Phase overlap for the launched ELF binary on Linux. Record file offsets only."""
+"""Executable page overlap and aggregate mapping costs on Linux."""
 from pathlib import Path
 import os
+import re
 import struct
 
 
@@ -33,6 +34,41 @@ def resident(proc, page_size):
     return pages
 
 
+def mapping_pss(lines, executable):
+    """Group smaps PSS by backing object. Record no paths or addresses.
+
+    RSS/Anonymous and mapping types are different partitions. File mappings
+    can include private dirty pages. Per-map KiB rounding and independent
+    reads of smaps_rollup mean the sums need not agree exactly.
+    """
+    totals = dict(main_code=0, main_other=0, libraries=0, payload=0,
+                  other_files=0, heap=0, other_unbacked=0)
+    group = None
+    for line in lines:
+        if line.startswith("Pss:"):
+            if group is None:
+                raise ValueError("Missing mapping header")
+            totals[group] += int(line.split()[1])
+        elif re.match(r"^[0-9a-f]+-[0-9a-f]+ ", line):
+            _, perms, _, dev, inode, *tail = line.split(None, 5)
+            name = tail[0].strip().removesuffix(" (deleted)") if tail else ""
+            file = name.rsplit("/", 1)[-1]
+            if not int(inode):
+                group = "heap" if name == "[heap]" else "other_unbacked"
+            elif (int(inode) == executable.st_ino
+                  and os.makedev(*(int(n, 16) for n in dev.split(":"))) == executable.st_dev):
+                group = "main_code" if "x" in perms else "main_other"
+            elif file == "payload.bin":
+                group = "payload"
+            elif file.endswith(".so") or ".so." in file:
+                group = "libraries"
+            else:
+                group = "other_files"
+    if not sum(totals.values()):
+        raise ValueError("No mapping PSS available")
+    return totals
+
+
 class PhasePages:
     """Accumulate phase membership without recording process addresses or PFNs."""
     def __init__(self):
@@ -50,7 +86,9 @@ class PhasePages:
             key, _, value = line.partition(":")
             if key in ("Anonymous", "Pss", "Pss_File", "Rss"):
                 memory[key] = int(value.split()[0])
-        self.samples[label] = dict(resident_pages=len(pages),
+        with (proc / "smaps").open(errors="surrogateescape") as maps:
+            mappings = mapping_pss(maps, (proc / "exe").stat())
+        self.samples[label] = dict(resident_pages=len(pages), mapping_pss_kib=mappings,
             new_pages=sum(self.members[p] == [label] for p in pages), process_kib=memory)
 
     def summary(self):
