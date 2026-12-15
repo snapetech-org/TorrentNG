@@ -15,7 +15,8 @@ to use a virtual environment. See the desktop guide below for additional
 dependencies. Desktop jobs stop on Quit. A separate server keeps its own scheduled jobs.
 
 Portable Linux users can run python3 -I manage.py install from the verified
-bundle. Launch ~/.local/bin/torrentng-desktop. Quit before upgrading. Use
+bundle. Launch TorrentNG from the menu or run ~/.local/bin/torrentng-desktop.
+Use install --no-menu to skip the menu entry. Quit before upgrading. Use
 rollback or uninstall in place of install to switch back or remove managed
 binaries. Session data is separate. See the guide before downgrading.
 
@@ -29,7 +30,8 @@ Docs: https://github.com/snapetech-org/TorrentNG/blob/main/docs/DESKTOP.md
 The window close button offers Minimize or Quit. Minimize leaves transfers
 running. Quitting a remote session leaves the remote engine running.
 Open multiple .torrent files or magnet links to review them in one window.
-On Linux install the desktop entry to register these choices. On Windows
+On Linux the Debian package and portable installer register TorrentNG as a
+choice. Set defaults in your desktop settings. On Windows
 extract the archive to its final location and run .\Register-TorrentNG.ps1
 in PowerShell. Select your preferred defaults in Windows Settings. Run
 .\Register-TorrentNG.ps1 -Remove before moving or uninstalling the app.

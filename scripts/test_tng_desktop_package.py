@@ -1,5 +1,6 @@
 """Use placeholders and temporary signing keys. No installed client is modified."""
 import os
+import time
 from pathlib import Path
 import shutil
 import subprocess
@@ -61,6 +62,52 @@ class Packages(unittest.TestCase):
         launcher.write_text('other program')
         change('install', False)
         self.assertEqual(launcher.read_text(), 'other program')
+
+    @unittest.skipUnless(shutil.which('gio') and shutil.which('desktop-file-validate'), 'GIO and desktop tools')
+    def test_menu_launches_both_sources_without_changing_defaults_or_removing_edits(self):
+        self.bin.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$HOME/received"\n')
+        self.package()
+        with tarfile.open(next(self.out.glob('*.tar.gz'))) as bundle:
+            bundle.extractall(self.home, filter='data')
+        bundle = self.home / 'torrentng-desktop-v1.2.3-linux-x86_64'
+        profile = self.home / 'Home $user 100% sample'
+        data = profile / 'menu files'
+        menu = data / 'applications/torrentng-desktop-portable.desktop'
+        defaults = profile / '.config/mimeapps.list'
+        defaults.parent.mkdir(parents=True)
+        defaults.write_text('[Default Applications]\nx-scheme-handler/magnet=other.desktop;\n')
+        original = defaults.read_bytes()
+        env = dict(self.env, HOME=str(profile), XDG_DATA_HOME=str(data))
+
+        def change(*args):
+            subprocess.run([sys.executable, '-I', bundle / 'manage.py', *args], env=env,
+                           capture_output=True, check=True)
+
+        change('install', '--no-menu')
+        self.assertFalse(menu.exists())
+        change('install')
+        subprocess.run(['desktop-file-validate', menu], env=env, check=True, capture_output=True)
+        link = 'magnet:?xt=urn:btih:' + '1' * 40 + '&dn=Local%20sample'
+        source = profile / 'Two words.torrent'
+        source.touch()
+        launch = subprocess.run(['gio', 'launch', menu, link, source], env=env, capture_output=True)
+        self.assertEqual(launch.returncode, 0, launch.stderr.decode())
+        received = profile / 'received'
+        for _ in range(80):
+            if received.exists() and len(received.read_text().splitlines()) == 2:
+                break
+            time.sleep(0.025)
+        args = received.read_text().splitlines()
+        self.assertEqual(args[0], link)
+        self.assertIn(args[1], (str(source), source.as_uri()))
+        change('uninstall')
+        self.assertFalse(menu.exists())
+        change('install')
+        menu.write_text('custom entry')
+        change('install')
+        change('uninstall')
+        self.assertEqual(menu.read_text(), 'custom entry')
+        self.assertEqual(defaults.read_bytes(), original)
 
     def test_fail_closed_and_windows_contents(self):
         for kind in ['windows', 'macos', 'linux']:

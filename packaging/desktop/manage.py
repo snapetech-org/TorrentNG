@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 
 ROOT = Path.home() / '.local/share/torrentng-desktop-releases'
@@ -55,7 +57,58 @@ def link(target, path):
         os.replace(pending, path)
 
 
-def manage(command):
+def menu_content():
+    # Desktop Entry strings and quoted Exec arguments have separate escaping.
+    # No shell, PATH lookup, or expansion of a file name into a command string.
+    launcher = str(LAUNCHER)
+    if not launcher.isprintable():
+        raise ValueError("The home directory contains unsupported characters.")
+    # Give GIO a fixed executable to check before it expands %% in a path.
+    escaped = ''.join('\\' + c if c in '\\"$\x60' else c for c in launcher)
+    escaped = escaped.replace('\\', '\\\\').replace('%', '%%')
+    icon = str(LINK.with_suffix('.svg')).replace('\\', '\\\\')
+    return (
+        '[Desktop Entry]\nType=Application\nName=TorrentNG\nGenericName=Torrent Client\n'
+        f'Exec=/usr/bin/env -- "{escaped}" %U\nIcon={icon}\n'
+        'MimeType=application/x-bittorrent;x-scheme-handler/magnet;\n'
+        'Terminal=false\nCategories=Network;FileTransfer;P2P;\n'
+        'StartupWMClass=torrentng-desktop\n'
+    ).encode('utf-8')
+
+
+def menu(remove=False):
+    data = Path(os.environ.get('XDG_DATA_HOME', ''))
+    if not data.is_absolute():
+        data = Path.home() / '.local/share'
+    folder = data / 'applications'
+    entry = folder / 'torrentng-desktop-portable.desktop'
+    try:
+        contents = menu_content()
+        if os.path.lexists(entry):
+            if (entry.is_symlink() or not entry.is_file() or entry.stat().st_uid != os.getuid()
+                    or entry.stat().st_size != len(contents) or entry.read_bytes() != contents):
+                print(f'Left an existing or edited menu entry untouched at {entry}.', file=sys.stderr)
+                return
+            if remove:
+                entry.unlink()
+        elif remove:
+            return
+        else:
+            folder.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=folder) as temp:
+                temp.write(contents)
+                temp.flush()
+                os.fsync(temp.fileno())
+                # Exclusive creation also protects a concurrent install or user edit.
+                os.link(temp.name, entry)
+        refresh = '/usr/bin/update-desktop-database'
+        if os.access(refresh, os.X_OK):
+            subprocess.run([refresh, str(folder)], check=True, timeout=15)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f'Could not refresh the desktop menu at {entry}: {exc}', file=sys.stderr)
+
+
+def manage(command, no_menu=False):
     check(not ROOT.is_symlink(), 'Refusing a redirected installation directory.')
     if command == 'install':
         ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -73,6 +126,7 @@ def manage(command):
             owned = [p for p in ROOT.iterdir() if re.fullmatch('[a-f0-9]{64}', p.name)]
             for folder in owned:
                 check(fingerprint(folder) == folder.name, 'A saved build has changed. Review it manually.')
+            menu(remove=True)
             if ours:
                 LAUNCHER.unlink()
             for name in ('current', 'previous'):
@@ -109,6 +163,8 @@ def manage(command):
         link(target, ROOT / 'current')
         if not ours:
             LAUNCHER.symlink_to(LINK)
+        if command == 'install' and not no_menu:
+            menu()
         print(f'Installed {target[:12]}. Launch with {LAUNCHER}.')
     finally:
         os.close(lock)
@@ -117,4 +173,6 @@ def manage(command):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['install', 'rollback', 'uninstall'])
-    manage(parser.parse_args().command)
+    parser.add_argument('--no-menu', action='store_true', help='Skip the application menu entry on install.')
+    args = parser.parse_args()
+    manage(args.command, args.no_menu)

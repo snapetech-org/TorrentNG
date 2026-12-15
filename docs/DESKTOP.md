@@ -53,14 +53,19 @@ installing. The presence of an installer alone gives no publisher assurance.
 
 Verify the download, unpack it and quit Desktop. From the extracted directory
 run `python3 -I manage.py install` to install this version under your home
-directory. Launch `~/.local/bin/torrentng-desktop`. The same command in a newer
-bundle retains the old program and switches the launcher. Run
+directory. Open **TorrentNG** from the application menu or launch
+`~/.local/bin/torrentng-desktop`. The installer adds the app as a choice
+for .torrent files and magnet links. Use your desktop settings to change
+the default. To skip the menu entry, run `python3 -I manage.py install --no-menu`.
+
+Running the install command in a newer bundle retains the old program
+and switches the launcher. Run
 `python3 -I manage.py rollback` to switch back to the previous program, or
 `python3 -I manage.py uninstall` to remove the managed builds. The manager also
 lives under `~/.local/share/torrentng-desktop-releases/current/`.
 
-These commands only manage portable binaries. They preserve sessions, settings,
-downloads and unrelated files. They stop on a modified bundle or conflicting
+These commands manage portable binaries and the per-user menu entry.
+They preserve edited shortcuts, sessions, settings, downloads and unrelated files. They stop on a modified bundle or conflicting
 launcher. Stored builds use additional disk space until uninstalled. Back up your
 session before upgrading. Downgrading the executable does not reverse a database
 migration. Use your distribution package manager for a .deb installation.
