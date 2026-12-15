@@ -658,10 +658,14 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool at-spi2-core python3-pyatspi dbus-x11 libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool at-spi2-core python3-pyatspi dbus-x11 libgl1-mesa-dri gnome-keyring libsecret-tools
           cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
           xvfb-run -a -s '-screen 0 1280x960x24' dbus-run-session -- \
             /usr/bin/python3 scripts/desktop_atspi.py crates/torrentng-desktop/target/debug/torrentng-desktop
+
+      - name: Verify server profiles with an isolated Secret Service
+        timeout-minutes: 5
+        run: sh scripts/qualify_linux_vault.sh
 
   webui:
     if: >-

@@ -99,6 +99,22 @@ fn store(file: &Path, before: &str, name: &str, server: &Server) -> Result<Strin
     tmp.persist(file).map_err(|e| e.to_string())?;
     Ok(data)
 }
+#[cfg(any(windows, test))]
+mod wincred;
+
+#[cfg(windows)]
+async fn lookup(url: &str) -> Result<String, String> {
+    let url = url.to_owned();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || wincred::read(&url)),
+    )
+    .await
+    .map_err(|_| "Credential store timed out.")?
+    .map_err(|_| "Could not read Windows Credential Manager.")?
+}
+
+#[cfg(not(windows))]
 async fn lookup(url: &str) -> Result<String, String> {
     // Keychain service and Secret Service attributes are scoped to this exact URL.
     // Secrets never appear on a command line.
@@ -218,7 +234,7 @@ impl Editor {
         }
         {
             let mut changed = false;
-            if cfg!(any(target_os = "linux", target_os = "macos"))
+            if cfg!(any(target_os = "linux", target_os = "macos", windows))
                 && ui
                     .checkbox(&mut self.draft.vault, "Look up token in system vault")
                     .changed()
@@ -241,6 +257,15 @@ impl Editor {
                     let id = ui.label(label).id;
                     changed |= ui.text_edit_singleline(text).labelled_by(id).changed();
                 });
+            }
+            #[cfg(windows)]
+            if vault && check_url(&self.draft.url).is_ok() {
+                ui.label("Add a Windows Generic Credential. Use this address and paste the API token as its password.");
+                let address = wincred::target(&self.draft.url);
+                ui.monospace(&address);
+                if ui.button("Copy credential address").clicked() {
+                    ui.ctx().copy_text(address);
+                }
             }
             if changed {
                 self.replace = false
@@ -273,6 +298,35 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Only exercised inside an explicitly provisioned disposable keyring.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[tokio::test]
+    #[ignore = "requires the isolated profiles fixture"]
+    async fn platform_vault_fixture() {
+        let base = std::env::var("TORRENTNG_VAULT_FIXTURE").unwrap();
+        assert!(base.starts_with("https://fixture.invalid/"));
+        assert!(base.ends_with("/Team"));
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("targets.toml");
+        let mut server = Server {
+            url: base,
+            destination: "/storage".into(),
+            vault: true,
+            ..Server::default()
+        };
+        let saved = store(&p, "", "fixture", &server).unwrap();
+        let mut remote = RemoteConfig {
+            url: server.url.clone(),
+            profile: "fixture".into(),
+            token: String::new(),
+        };
+        assert_eq!(token(&p, &remote).await.unwrap(), "fixture-token");
+        assert!(!saved.contains("fixture-token"));
+        server.url.make_ascii_lowercase();
+        remote.url.clone_from(&server.url);
+        store(&p, &saved, "fixture", &server).unwrap();
+        assert!(token(&p, &remote).await.is_err());
+    }
     #[tokio::test]
     async fn profiles_bind_token_to_url_and_pick_up_rotation() {
         let dir = tempfile::tempdir().unwrap();

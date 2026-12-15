@@ -166,8 +166,27 @@ an existing system credential, replace the `token_file` line with
 `vault = true`. On Linux, install `secret-tool` and provision Secret Service
 attributes `application=TorrentNG` and `server=<exact URL>`. On macOS use
 a Keychain generic password with service `TorrentNG` and account equal
-to the exact URL. Use a private token file on Windows. Unlock the vault
-before starting an unattended job. Lookup failure stops that target.
+to the exact URL. Unlock the vault before starting an unattended job.
+Lookup failure stops that target.
+
+On Windows, choose **Look up token in system vault**, enter the URL and
+select **Copy credential address**. Open Credential Manager → Windows
+Credentials → Add a generic credential. Paste the copied address, enter
+`TorrentNG` as the username and paste the API token as the password.
+The CLI uses the same address, `TorrentNG:` followed by the lowercase
+SHA-256 hex digest of the exact UTF-8 URL. Changing a path, letter case
+or trailing slash selects a different credential. To rotate a token,
+edit the saved credential and reconnect. Inbox tokens still use a
+separate file. No administrator token substitutes for a missing inbox key.
+
+To test with synthetic data in a disposable Linux session install
+`gnome-keyring`, `dbus-run-session` and `libsecret-tools` and run
+`sh scripts/qualify_linux_vault.sh` at the source root. Windows Smoke runs
+`python scripts/qualify_profile_vault.py` with a session-only credential.
+For a Mac, use `python3 scripts/qualify_profile_vault.py` from a disposable
+test account with an unlocked Keychain. This creates and removes a single
+randomly named test entry. On each platform the test checks that another
+URL differing only in path case fails.
 
 The optional inbox token confines the actual submission to its assigned
 destination. Keep the full token out of any untrusted automation environment.

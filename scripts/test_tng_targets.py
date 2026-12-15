@@ -46,6 +46,22 @@ class Targets(unittest.TestCase):
                     profile_token(root, dict(profile, url=url))
             lookup.assert_called_once()
 
+    def test_generic_credential_uses_the_desktop_address_and_respects_case(self):
+        from tng_targets import windows_address
+        url = 'https://example.invalid/Team'
+        self.assertEqual(windows_address(url),
+                         'TorrentNG:f5123a9bc5f47eb107ec3d5a95a9b7dca74c04cb53c631b68a907ae4fad098c2')
+        self.assertNotEqual(windows_address(url), windows_address(url.lower()))
+        with patch('tng_targets.sys.platform', 'win32'), patch('tng_targets.windows_token') as get:
+            get.return_value = 'fixture'
+            self.assertEqual(profile_token(Path('.'), {'url': url, 'vault': True}), 'fixture')
+            get.assert_called_once_with(url)
+            get.side_effect = ValueError('missing')
+            with self.assertRaises(ValueError):
+                profile_token(Path('.'), {'url': url, 'vault': True})
+            with self.assertRaises(ValueError):
+                profile_token(Path('.'), {'url': url, 'vault': True, 'token_file': 'ignored'})
+
     def test_compare_rejects_partial_or_conflicting_catalogues(self):
         api = FakeCatalogue()
         self.assertEqual(compare(api)['status'], 'ok')

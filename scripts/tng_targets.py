@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import stat
@@ -17,6 +18,51 @@ from tng_ops import API, V1, NoRedirect, valid_endpoint
 MAX_FILE = 16 * 1024**2
 
 
+def windows_address(url):
+    return "TorrentNG:" + hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def windows_credentials():
+    import ctypes
+    from ctypes import wintypes as w
+
+    class Credential(ctypes.Structure):
+        _fields_ = [
+            ("Flags", w.DWORD), ("Type", w.DWORD), ("TargetName", w.LPWSTR),
+            ("Comment", w.LPWSTR), ("LastWritten", w.FILETIME), ("CredentialBlobSize", w.DWORD),
+            ("CredentialBlob", w.LPVOID), ("Persist", w.DWORD), ("AttributeCount", w.DWORD),
+            ("Attributes", w.LPVOID), ("TargetAlias", w.LPWSTR), ("UserName", w.LPWSTR),
+        ]
+
+    return ctypes.WinDLL("advapi32.dll"), Credential
+
+
+def windows_token(url):
+    import ctypes
+    from ctypes import wintypes as w
+
+    api, credential = windows_credentials()
+    entry = ctypes.POINTER(credential)()
+    api.CredReadW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.POINTER(type(entry))]
+    api.CredReadW.restype = w.BOOL
+    api.CredFree.argtypes = [w.LPVOID]
+    api.CredFree.restype = None
+    if not api.CredReadW(windows_address(url), 1, 0, ctypes.byref(entry)) or not entry:
+        raise ValueError("Check the Generic Credential for this server")
+    try:
+        record = entry.contents
+        size = record.CredentialBlobSize
+        if not record.CredentialBlob or size <= 0 or size > 2560 or size % 2:
+            raise ValueError("Invalid Windows credential")
+        raw = ctypes.string_at(record.CredentialBlob, size)
+        token = raw.decode("utf-16-le").removesuffix("\0")
+        if not token or not all(33 <= ord(char) <= 126 for char in token):
+            raise ValueError("Expected one API token")
+        return token
+    finally:
+        api.CredFree(entry)
+
+
 def profile_token(parent, profile, key="token_file"):
     url = profile["url"]
     parts = valid_endpoint(url)
@@ -25,6 +71,8 @@ def profile_token(parent, profile, key="token_file"):
     if key == "token_file" and profile.get("vault"):
         if profile["vault"] is not True or profile.get("token_file"):
             raise ValueError("Choose a single credential source")
+        if sys.platform == "win32":
+            return windows_token(url)
         if sys.platform == "darwin":
             cmd = ["/usr/bin/security", "find-generic-password", "-s", "TorrentNG", "-a", url, "-w"]
         elif sys.platform.startswith("linux"):

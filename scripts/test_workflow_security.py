@@ -1970,6 +1970,8 @@ class WorkflowSecurityTests(unittest.TestCase):
                 {
                     "PATH": f"{bin_path}:{environment['PATH']}",
                     "DOCKER_LOG": str(docker_log),
+                    # An exported integration-test binary must never bypass this failure fixture.
+                    "TORRENTNGD_BIN": str(bin_path / "torrentngd"),
                     "TNG_SESSION": str(tng_session),
                     "TNG_API_TOKEN": "not-visible-in-process-arguments",
                     "RTORRENT_MIGRATION_VERIFY_DELAY_SECS": "0",

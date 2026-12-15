@@ -51,7 +51,9 @@ A 15 December run passed 1,615 Rust tests across the engine, storage,
 database, native and qBittorrent APIs, migration library and daemon.
 One subprocess entry point was ignored. Eight separate migration integration tests passed,
 including the 15,000-item dry run. A later daemon run passed 42 tests.
-Desktop passed 63 unit tests and one engine round trip. Chromium passed all 35 applicable checks with 11 viewport
+Desktop passed 64 unit tests and one engine round trip. A separate
+Linux guest checked the CLI and Desktop against GNOME Keyring.
+Chromium passed all 35 applicable checks with 11 viewport
 skips. Another 85 checks covered workflows, release notes, packaging and
 the Linux supervisor. A later run passed all 71 operator tests, including
 automation, migration, both media managers and API behavior. The mixed
@@ -156,7 +158,7 @@ command-line tool does not count as a finished graphical workflow.
 | 29 | Partial | **Stop work when the intended disk is missing**<br>The Linux supervisor pins the mount view and checks mount identity, the marker, writable state and sync probes. It waits for a stable return and exclusive session ownership before restarting. | Recovery stops the entire service. The host must restore the mount. A stalled NFS mount recovered in a guest. Exercise per-pool isolation and prolonged outages on hardware. |
 | 30 | Partial | **Turn backup and restore into a user feature**<br>Desktop Tools can inspect a local session, create keys, encrypt a backup, verify it and restore to a separate folder. The [backup guide](BACKUP_RESTORE.md) explains key custody. A stopped session can select a reconciled paused library through an atomic pointer and roll back. Downloaded files are excluded. | Test active backup restoration across other platforms and NAS failures. Losing the private key prevents decryption. |
 | 31 | Partial | **Build a guided migration with an exit path**<br>The [staged import](LIBRARY_TOOLS.md#stage-a-reversible-native-migration) compares source and target settings, checks approved storage, imports paused and leaves the previous session available. Desktop previews, stages, selects and rolls back offline. | Compare more client versions, renamed layouts and inherited settings. Rolling back a session cannot revert payload writes. |
-| 32 | Partial | **Make remote setup recoverable**<br>Server profiles, capacity checks and verified paused submissions are available through Desktop Tools and the CLI. Scoped tokens can be revoked while running. Desktop edits named profiles and resolves private files or existing Linux/macOS vault entries at connection time. | Qualify native vaults, add Windows vault support, device pairing and Bridge-specific diagnostics. |
+| 32 | Partial | **Make remote setup recoverable**<br>Server profiles, capacity checks and verified paused submissions are available through Desktop Tools and the CLI. Scoped tokens can be revoked while running. Desktop edits named profiles and resolves private files or system credentials at connection time. GNOME Keyring passed an isolated CLI and Desktop check. The Windows adapter passed a cross-target compile check. | Run the Windows Credential Manager and Mac Keychain tests on their operating systems. Add device pairing and Bridge-specific diagnostics. |
 | 33 | Partial | **Test the release people actually replace their client with**<br>Both the Linux tarball and the extracted Debian package ran the built-in practice test and bundled daemon through a two-session magnet transfer, restart and shared-file protection. Local development signatures were verified with a disposable key. | Exercise clean installs and upgrades of final signed release binaries on supported operating systems and architectures. |
 
 ### P2 · Daily controls, interoperability and operations
