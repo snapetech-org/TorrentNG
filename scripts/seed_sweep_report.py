@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Reject incomplete client sweeps and compare matched medians without pooling cases."""
+import argparse
+import json
+import math
+from pathlib import Path
+from statistics import median
+
+
+def interval(values, family):
+    """Two-sided sign interval for an independent paired-median ratio.
+
+    Correct the comparisons together by Bonferroni. An unbounded interval
+    from a small sample is represented by null, never by its sample range.
+    """
+    n = len(values)
+    if not n or family < 1:
+        raise ValueError("Empty family or sample")
+    tail, found = 0, None
+    ordered = sorted(values)
+    for k in range((n + 1) // 2):
+        tail += math.comb(n, k)
+        if 40 * family * tail > 2**n:
+            break
+        found = [ordered[k], ordered[-1 - k]]
+    return found
+
+
+def report(rows, candidate, labels, repeats, cases):
+    if len(labels) != len(set(labels)) or len(labels) < 2 or candidate not in labels:
+        raise ValueError("Declare all distinct clients including the candidate")
+    if repeats not in range(1, 101) or not cases or len(cases) != len(set(cases)):
+        raise ValueError("Declare distinct cases and a valid round count")
+    by_client, config, groups = {}, {}, {}
+    for row in rows:
+        label, case, pair = row["client"], row["case"], row["round"]
+        key = case, pair
+        if label not in labels or case not in cases or pair not in range(1, repeats + 1):
+            raise ValueError("Unexpected treatment, case or round")
+        if row["verified"] is not True or label in groups.setdefault(key, {}):
+            raise ValueError("Unverified or duplicate observation")
+        identity = row["binary_sha256"], row["kind"], row["shared"]
+        if not identity[0] or identity != by_client.setdefault(label, identity):
+            raise ValueError("Client changed during sweep")
+        spec = row["workload"]
+        context = spec, row["fixture_sha256"], row["seed"], row["client_cpus"]
+        if not context[1] or context != config.setdefault(case, context):
+            raise ValueError("Different fixture or workload in the same case")
+        if row["bytes"] != spec["mib"] * 2**20 * spec["peers"]:
+            raise ValueError("Wrong verified byte count")
+        metrics = {"cpu_s_gib": row["cpu_s_gib"], "peak_pss_mib": row["peak_kib"]["Pss"] / 1024,
+                   "mib_s": row["mib_s"]}
+        if any(not math.isfinite(v) or v <= 0 for v in metrics.values()):
+            raise ValueError("Invalid rate or resource measurement")
+        if not (math.isclose(metrics["cpu_s_gib"] * row["bytes"], row["cpu_ns"] * 1e-9 * 2**30)
+                and math.isclose(metrics["mib_s"] * row["payload_s"], row["bytes"] / 2**20)):
+            raise ValueError("Derived metrics do not match raw clocks")
+        groups[key][label] = row["position"], metrics
+    positions = set(range(1, len(labels) + 1))
+    order = list(range(1, repeats + 1))
+    result = {}
+    family = 3 * (len(labels) - 1) * len(cases)
+    for case in cases:
+        for i in order:
+            pair = groups.get((case, i), {})
+            if set(pair) != set(labels) or {p for p, _ in pair.values()} != positions:
+                raise ValueError(f"Incomplete round or invalid order in case {case}, round {i}")
+        metrics = groups[case, 1][candidate][1]
+        by_metric = {}
+        for metric in metrics:
+            series = {label: [groups[case, i][label][1][metric] for i in order] for label in labels}
+            contrasts = {}
+            for label in labels:
+                if label == candidate:
+                    continue
+                ratios = [a / b for a, b in zip(series[candidate], series[label])]
+                contrasts[label] = dict(median_ratio=median(ratios), range=[min(ratios), max(ratios)],
+                                        simultaneous_95=interval(ratios, family))
+            by_metric[metric] = dict(medians={k: median(v) for k, v in series.items()},
+                                     candidate_over=contrasts)
+        result[case] = by_metric
+    return dict(candidate=candidate, rounds=repeats, family=family, cases=result)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", type=Path)
+    parser.add_argument("--candidate", required=True)
+    parser.add_argument("--clients", nargs="+", required=True)
+    parser.add_argument("--cases", type=int, nargs="+", required=True)
+    parser.add_argument("--repeats", type=int, required=True)
+    args = parser.parse_args()
+    with args.file.open() as source:
+        data = report(map(json.loads, source), args.candidate, args.clients, args.repeats, args.cases)
+    print(json.dumps(data, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

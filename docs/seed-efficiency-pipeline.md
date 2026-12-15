@@ -403,3 +403,23 @@ the first receiver finishes. Each contains total received blocks, the number of
 peers with zero service, and Jain's fairness index. An interval with zero total
 service has no defined index. Count those intervals separately. Never average
 them away when comparing latency or smoothness.
+
+### Checking paired results
+
+Declare the intended cases, all client names and the number of complete rounds.
+This lets the reader reject a missing final client or even an entire missing
+round. The calculation checks derived metrics against the raw clocks and
+rejects changed binaries, workload shape, placement or fixture identity.
+
+```sh
+python3 scripts/seed_sweep_report.py "$scratch/paired.jsonl" \
+  --clients start current rt --candidate current --cases 1 2 3 4 5 --repeats 10
+```
+
+Compare like cases using candidate divided by control within the same round.
+For CPU and PSS, smaller ratios are better. For throughput, larger ratios are
+better. The report uses two-sided sign intervals for the median and corrects
+across all three metrics, controls and cases declared for that sweep. These
+bounds require independent paired rounds. A null interval means the sample
+cannot support a finite bound at this coverage. The observed range is always
+descriptive. Do not narrow the comparison family after seeing the data.
