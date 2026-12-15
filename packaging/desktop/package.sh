@@ -7,6 +7,8 @@
 # (the same binary published as the Server download) so Local mode works
 # out of the box.
 set -euo pipefail
+# Keep extracted application directories and Debian metadata traversable.
+umask 022
 
 kind="${1:?kind}"; suffix="${2:?suffix}"; tag="${3:?tag}"
 desktop_bin="${4:?desktop binary}"; engine_bin="${5:?engine binary}"; out="${6:?outdir}"
@@ -16,6 +18,12 @@ case "${TNG_REQUIRE_SIGNING:-0}" in 0|1) ;; *) echo 'TNG_REQUIRE_SIGNING must be
 case "$kind" in
   macos)
     identity="${TNG_MAC_SIGN_IDENTITY:-}"
+    if [[ "${TNG_REQUIRE_SIGNING:-0}" == 1 && -z "${TNG_NOTARY_PROFILE:-}" ]]; then
+        echo 'Trusted macOS builds require notarization' >&2; exit 2
+    fi
+    if [[ -n "${TNG_MAC_INSTALL_IDENTITY:-}" && ( -z "$identity" || "$TNG_MAC_INSTALL_IDENTITY" != "Developer ID Installer: "* ) ]]; then
+        echo 'Installer signing requires Application and Installer identities' >&2; exit 2
+    fi
     if [[ -n "$identity" && "$identity" != "Developer ID Application: "* ]]; then
         echo 'Use the full Developer ID Application identity' >&2; exit 2
     fi
@@ -26,7 +34,7 @@ case "$kind" in
   windows)
     identity="${TNG_WINDOWS_CERT_SHA1:-}"
     if [[ -n "$identity" || -n "${TNG_WINDOWS_TIMESTAMP_URL:-}" ]]; then
-        if [[ ! "$identity" =~ ^[a-fA-F0-9]{40}$ || "${TNG_WINDOWS_TIMESTAMP_URL:-}" != https://?* ]]; then
+        if [[ ! "$identity" =~ ^[a-fA-F0-9]{40}$ || ! "${TNG_WINDOWS_TIMESTAMP_URL:-}" =~ ^https://[A-Za-z0-9._:/-]+$ ]]; then
             echo 'Set a certificate thumbprint and HTTPS timestamp service' >&2; exit 2
         fi
     fi
@@ -116,21 +124,34 @@ CONTROL
     install_library_tools "$app/Contents/Resources/tools"
     sed "s/@VERSION@/${version}/g" "$here/Info.plist.in" > "$app/Contents/Info.plist"
     dmg="$out/$name.dmg"
+    keychain_args=()
+    if [[ -n "${TNG_MAC_KEYCHAIN:-}" ]]; then keychain_args=(--keychain "$TNG_MAC_KEYCHAIN"); fi
     if [[ -n "$identity" ]]; then
-        codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/torrentngd"
-        codesign --force --options runtime --timestamp --sign "$identity" "$app"
+        codesign --force "${keychain_args[@]}" --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/torrentngd"
+        codesign --force "${keychain_args[@]}" --options runtime --timestamp --sign "$identity" "$app"
     else
         codesign --force --deep --sign - "$app"
     fi
     codesign --verify --deep --strict "$app"
     hdiutil create -volname TorrentNG -srcfolder "$app" -ov -format UDZO "$dmg" >/dev/null
     if [[ -n "$identity" ]]; then
-        codesign --force --timestamp --sign "$identity" "$dmg"
+        codesign --force "${keychain_args[@]}" --timestamp --sign "$identity" "$dmg"
         codesign --verify --strict "$dmg"
         if [[ -n "${TNG_NOTARY_PROFILE:-}" ]]; then
-            xcrun notarytool submit "$dmg" --keychain-profile "$TNG_NOTARY_PROFILE" --wait
+            xcrun notarytool submit "$dmg" "${keychain_args[@]}" --keychain-profile "$TNG_NOTARY_PROFILE" --wait
             xcrun stapler staple "$dmg"
             xcrun stapler validate "$dmg"
+            spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+            if [[ -n "${TNG_MAC_INSTALL_IDENTITY:-}" ]]; then
+                pkg="$out/$name.pkg"
+                pkgbuild --component "$app" --install-location /Applications --identifier tech.snape.torrentng.desktop \
+                    --version "$version" "${keychain_args[@]}" --sign "$TNG_MAC_INSTALL_IDENTITY" --timestamp "$pkg"
+                pkgutil --check-signature "$pkg"
+                xcrun notarytool submit "$pkg" "${keychain_args[@]}" --keychain-profile "$TNG_NOTARY_PROFILE" --wait
+                xcrun stapler staple "$pkg"
+                xcrun stapler validate "$pkg"
+                spctl --assess --type install --verbose "$pkg"
+            fi
         fi
     fi
     ;;
@@ -143,12 +164,37 @@ CONTROL
     install -m644 "$here/README.txt" "$d/README.txt"
     install -m644 "$here/Register-TorrentNG.ps1" "$d/"
     install_library_tools "$d/tools"
+    sign_windows() {
+        local exe="$1"
+        if command -v cygpath >/dev/null; then exe="$(cygpath -w "$exe")"; fi
+        MSYS2_ARG_CONV_EXCL='*' signtool.exe sign /sha1 "$identity" /fd SHA256 /tr "$TNG_WINDOWS_TIMESTAMP_URL" /td SHA256 "$exe"
+        MSYS2_ARG_CONV_EXCL='*' signtool.exe verify /pa /all "$exe"
+    }
     if [[ -n "$identity" ]]; then
-        for exe in "$d/TorrentNG.exe" "$d/torrentngd.exe"; do
-            if command -v cygpath >/dev/null; then exe="$(cygpath -w "$exe")"; fi
-            MSYS2_ARG_CONV_EXCL='*' signtool.exe sign /sha1 "$identity" /fd SHA256 /tr "$TNG_WINDOWS_TIMESTAMP_URL" /td SHA256 "$exe"
-            MSYS2_ARG_CONV_EXCL='*' signtool.exe verify /pa /all "$exe"
+        for exe in "$d/TorrentNG.exe" "$d/torrentngd.exe" "$d/Register-TorrentNG.ps1"; do
+            sign_windows "$exe"
         done
+    fi
+    # CI explicitly requests the per-user installer. Portable development
+    # builds can still be produced on hosts without the NSIS compiler.
+    case "${TNG_WINDOWS_INSTALLER:-0}" in 0|1) ;; *) echo 'Invalid installer flag' >&2; exit 2;; esac
+    if [[ "${TNG_WINDOWS_INSTALLER:-0}" == 1 || "${TNG_REQUIRE_SIGNING:-0}" == 1 ]]; then
+        installer="$out/$name-install.exe"
+        source_dir="$d"
+        output_file="$installer"
+        script="$here/windows.nsi"
+        flag=-
+        if command -v cygpath >/dev/null; then
+            source_dir="$(cygpath -w "$d")"
+            output_file="$(cygpath -w "$installer")"
+            script="$(cygpath -w "$script")"
+            flag=/
+        fi
+        opts=("${flag}V2" "${flag}DSOURCE=$source_dir" "${flag}DOUTPUT=$output_file" "${flag}DVERSION=$version")
+        if [[ -n "$identity" ]]; then opts+=("${flag}DSIGNED"); fi
+        MSYS2_ARG_CONV_EXCL='*' makensis "${opts[@]}" "$script"
+        test -s "$installer"
+        if [[ -n "$identity" ]]; then sign_windows "$installer"; fi
     fi
     python_cmd=python3
     if ! command -v "$python_cmd" >/dev/null 2>&1; then

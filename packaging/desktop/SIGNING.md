@@ -10,8 +10,63 @@ older run are not removed automatically.
 | --- | --- | --- |
 | Linux | Set `TNG_LINUX_SIGNING_KEY` to an OpenSSL PEM signing key file and `TNG_LINUX_PUBLIC_KEY` to its trusted public PEM file. Use an ECDSA P-256 or RSA key suitable for SHA-256. | OpenSSL verifies each detached .sig against the supplied public key before the tarball or Debian package leaves staging. Publish the trusted key through an independent channel. |
 | macOS | Set `TNG_MAC_SIGN_IDENTITY` to the full Developer ID Application certificate name in the signing keychain. To submit the signed disk image to Apple, also set `TNG_NOTARY_PROFILE` to an existing notarytool keychain profile. | The build signs the helper and app with hardened runtime and timestamps, verifies the bundle and signs and verifies the disk image. With a profile it waits for notarization and validates the stapled ticket. Without an identity a development build uses ad hoc signing. |
-| Windows | Set `TNG_WINDOWS_CERT_SHA1` to the certificate store thumbprint and `TNG_WINDOWS_TIMESTAMP_URL` to the HTTPS RFC 3161 service used by your signer. Put Windows SDK signtool.exe on PATH. | Both executables receive SHA-256 Authenticode signatures and timestamps and must pass the Windows authentication policy check before ZIP creation. The thumbprint identifies the certificate. It does not select the file digest algorithm. |
+| Windows | Set `TNG_WINDOWS_CERT_SHA1` to the certificate store thumbprint and `TNG_WINDOWS_TIMESTAMP_URL` to the HTTPS RFC 3161 service used by your signer. Put Windows SDK signtool.exe on PATH. | The executables, registration script, installer and uninstaller receive SHA-256 Authenticode signatures and timestamps. Each must pass verification. The thumbprint identifies the certificate. It does not select the file digest algorithm. |
 
-The default release workflow supplies no signing credentials. Signing does not
-replace the platform installation checks, release checksums or operating system
-trust checks. Never label an ad hoc build as Developer ID signed.
+## Configure the manual release workflow
+
+A release builds a per-user Windows installer with NSIS and keeps the
+portable ZIP. The installer registers optional file and magnet handlers
+without taking over defaults. The hosted Windows check installs twice,
+runs the installed daemon and uninstalls while preserving an unrelated
+file. Linux ships a Debian package and portable archive. The Mac disk
+image uses an ad hoc signature until a signing identity is configured.
+
+Set the **repository** variable `TNG_TRUSTED_DESKTOP` to `1` to require
+production signatures on all desktop platforms. Only an exact match
+between the dispatched main commit and the release tag can enter this
+mode. An unset value or `0` selects development signing. Any other value
+fails. Protect each GitHub environment with the signing team's reviewers
+and a deployment restriction for main. Keep keys in the matching
+environment only. The checkout, build and signing tools on that runner
+must all be trusted.
+
+| Environment | Secrets | Variables |
+| --- | --- | --- |
+| desktop-signing-linux | `TNG_LINUX_PRIVATE_PEM` | `TNG_LINUX_VERIFY_PEM` with the matching, independently published public key |
+| desktop-signing-windows | `TNG_WINDOWS_PFX_BASE64`, `TNG_WINDOWS_PFX_PASSWORD` | `TNG_WINDOWS_CERT_SHA1`, `TNG_WINDOWS_TIMESTAMP_URL` |
+| desktop-signing-macos | `TNG_MAC_P12_BASE64`, `TNG_MAC_P12_PASSWORD`, `TNG_NOTARY_P8_BASE64` | `TNG_MAC_SIGN_IDENTITY`, `TNG_MAC_INSTALL_IDENTITY`, `TNG_NOTARY_KEY_ID`, `TNG_NOTARY_ISSUER` |
+
+Use literal multiline PEM values on Linux. Windows expects an exportable
+code-signing certificate and an HTTPS timestamp URL. Certificates restricted
+to a hardware token or a cloud signer require the corresponding signing
+provider on the native runner. For Apple include both Developer ID
+Application and Developer ID Installer identities in the PKCS#12. Provide
+the full identity names. The protected release produces a signed PKG
+alongside the DMG. It submits both to Apple, staples tickets and runs
+Gatekeeper assessment. Temporary key files, the Mac signing keychain
+and the imported Windows private key are removed after use. Run these
+scripts on disposable runners.
+
+## Verify downloaded files
+
+The release workflow attests desktop artifacts using a separate job
+without a checkout. Verify a specific download against the release
+workflow identity and review the matching GitHub Actions run and tag.
+
+```sh
+gh attestation verify "$file" --repo snapetech-org/TorrentNG \
+  --signer-workflow snapetech-org/TorrentNG/.github/workflows/release.yml
+```
+
+A GitHub attestation identifies the producing workflow. Check the
+platform publisher separately. For a signed Linux release, obtain the
+verification key over an independent trusted channel and check each file
+before extraction or installation.
+
+```sh
+openssl dgst -sha256 -verify torrentng-release.pub -signature "$file.sig" "$file"
+```
+
+On Windows inspect the publisher and signature status with
+`Get-AuthenticodeSignature`. On macOS use `pkgutil --check-signature`
+and `spctl --assess --type install --verbose` for the PKG.

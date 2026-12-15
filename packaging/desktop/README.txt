@@ -32,3 +32,14 @@ On Linux install the desktop entry to register these choices. On Windows
 extract the archive to its final location and run .\Register-TorrentNG.ps1
 in PowerShell. Select your preferred defaults in Windows Settings. Run
 .\Register-TorrentNG.ps1 -Remove before moving or uninstalling the app.
+
+Windows installation
+  Choose the file ending in -install.exe for a current-user installation
+  with a Start menu shortcut and an entry in Installed apps. Close the
+  client before updating. Select file and magnet defaults in Windows Settings.
+  The ZIP is also available for portable use. Check the publisher before
+  running downloaded programs.
+
+macOS installation
+  Open the disk image and drag TorrentNG into Applications. A notarized
+  installer package is also available on production-signed builds.

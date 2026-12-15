@@ -2,7 +2,7 @@
 name: CI
 run-name: >-
   ${{ github.event_name == 'pull_request_target' &&
-      format('action:ci:pool:github') ||
+      'action:ci:pool:github' ||
       (github.event_name == 'workflow_dispatch' && inputs.action != '' && inputs.runner_pool != '' &&
       format('action:{0}:pool:{1}', inputs.action, inputs.runner_pool)) ||
       github.workflow }}

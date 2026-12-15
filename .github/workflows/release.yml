@@ -586,7 +586,10 @@ jobs:
     name: Desktop app (${{ matrix.suffix }})
     needs: [validate-release-tag, native-quality, security-audit, native-binaries]
     env:
+      TNG_REQUIRE_SIGNING: ${{ vars.TNG_TRUSTED_DESKTOP || '0' }}
+      TNG_WINDOWS_INSTALLER: '1'
       RELEASE_TAG: ${{ needs.validate-release-tag.outputs.tag }}
+    environment: ${{ vars.TNG_TRUSTED_DESKTOP == '1' && format('desktop-signing-{0}', matrix.kind) || 'desktop-build' }}
     permissions:
       contents: read
     strategy:
@@ -642,6 +645,16 @@ jobs:
           ref: ${{ needs.validate-release-tag.outputs.tag }}
           persist-credentials: false
 
+      - name: Validate signing source
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$TNG_REQUIRE_SIGNING" in
+            0) ;;
+            1) test "$(git rev-parse HEAD)" = "$GITHUB_SHA" ;;
+            *) exit 2 ;;
+          esac
+
       - name: Cache Cargo package downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -675,6 +688,24 @@ jobs:
           name: native-${{ matrix.suffix }}
           path: engine
 
+      - name: Locate Windows packaging tools
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
+          if (-not (Test-Path "$nsis\makensis.exe")) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS installation failed' }
+          }
+          if (-not (Test-Path "$nsis\makensis.exe")) { throw 'Missing NSIS compiler' }
+          $nsis | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          if ($env:TNG_REQUIRE_SIGNING -eq '1') {
+            $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+            $sign = Get-ChildItem "$sdk\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $sign) { throw 'Missing Windows SDK signing tools' }
+            $sign.DirectoryName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+
       - name: Package desktop bundles
         shell: bash
         env:
@@ -683,12 +714,32 @@ jobs:
           BUNDLE_TARGET: ${{ matrix.target }}
           DESKTOP_BIN: ${{ matrix.desktop_bin }}
           ENGINE_BIN: ${{ matrix.engine_bin }}
+          TNG_LINUX_PRIVATE_PEM: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'linux' && secrets.TNG_LINUX_PRIVATE_PEM || '' }}
+          TNG_WINDOWS_PFX_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'windows' && secrets.TNG_WINDOWS_PFX_BASE64 || '' }}
+          TNG_WINDOWS_PFX_PASSWORD: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'windows' && secrets.TNG_WINDOWS_PFX_PASSWORD || '' }}
+          TNG_MAC_P12_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && secrets.TNG_MAC_P12_BASE64 || '' }}
+          TNG_MAC_P12_PASSWORD: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && secrets.TNG_MAC_P12_PASSWORD || '' }}
+          TNG_NOTARY_P8_BASE64: ${{ env.TNG_REQUIRE_SIGNING == '1' && matrix.kind == 'macos' && secrets.TNG_NOTARY_P8_BASE64 || '' }}
+          TNG_LINUX_VERIFY_PEM: ${{ vars.TNG_LINUX_VERIFY_PEM }}
+          TNG_MAC_SIGN_IDENTITY: ${{ vars.TNG_MAC_SIGN_IDENTITY }}
+          TNG_MAC_INSTALL_IDENTITY: ${{ vars.TNG_MAC_INSTALL_IDENTITY }}
+          TNG_NOTARY_KEY_ID: ${{ vars.TNG_NOTARY_KEY_ID }}
+          TNG_NOTARY_ISSUER: ${{ vars.TNG_NOTARY_ISSUER }}
+          TNG_WINDOWS_CERT_SHA1: ${{ vars.TNG_WINDOWS_CERT_SHA1 }}
+          TNG_WINDOWS_TIMESTAMP_URL: ${{ vars.TNG_WINDOWS_TIMESTAMP_URL }}
         run: |
           set -euo pipefail
-          packaging/desktop/package.sh \
+          packaging/desktop/release.sh \
             "$BUNDLE_KIND" "$BUNDLE_SUFFIX" "${RELEASE_TAG:?}" \
             "crates/torrentng-desktop/target/$BUNDLE_TARGET/release/$DESKTOP_BIN" \
             "engine/$ENGINE_BIN" dist
+
+      - name: Check per-user install, upgrade and uninstall
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        env:
+          TNG_WINDOWS_CERT_SHA1: ${{ vars.TNG_WINDOWS_CERT_SHA1 }}
+        run: ./packaging/desktop/check-windows.ps1
 
       - name: Upload desktop artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -696,6 +747,25 @@ jobs:
           name: desktop-${{ matrix.suffix }}
           path: dist/*
           if-no-files-found: error
+
+  desktop-provenance:
+    name: Attest desktop artifacts
+    needs: [validate-release-tag, desktop-bundles]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: 'dist/*'
+          create-storage-record: false
 
   linux-release-assets:
     name: Linux containers and shared assets
@@ -1052,6 +1122,7 @@ jobs:
       - release-notes
       - native-binaries
       - desktop-bundles
+      - desktop-provenance
       - linux-release-assets
     env:
       RELEASE_TAG: ${{ needs.validate-release-tag.outputs.tag }}
