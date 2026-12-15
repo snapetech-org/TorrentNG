@@ -10614,7 +10614,19 @@ where
     MakeUploadReadFuture: Fn(UploadBatch<UploadReadSpec>, Arc<UploadReadContext>) -> F + Copy,
     F: std::future::Future<Output = UploadBatchCompletion> + Send + 'static,
 {
-    let (group_limit, pending_limit) = upload_reads.dispatch_geometry();
+    // A second group waking on the same refill can repeatedly steal the
+    // first group's credit. Keep the suffix queued until the funded group
+    // completes. Choke, cancellation and rate changes are still live.
+    let paced = read_context
+        .upload_rate
+        .network_budget
+        .paced_upload_group(read_context.upload_rate.peer);
+    if paced.is_some() && !upload_reads.is_empty() {
+        return Ok(());
+    }
+    let (group_limit, pending_limit) =
+        paced.map_or_else(|| upload_reads.dispatch_geometry(), |group| (group, group));
+
     while upload_reads.pending_request_count() < pending_limit {
         let Some(block) = obligations.next_request() else {
             break;
@@ -10684,6 +10696,9 @@ where
             make_upload_read_future(batch, Arc::clone(read_context)),
             request_count,
         );
+        if paced.is_some() {
+            break;
+        }
     }
     Ok(())
 }

@@ -309,6 +309,23 @@ impl GlobalNetworkBudget {
             .await
     }
 
+    /// One group of queued work is enough if sending a full batch already
+    /// takes at least two milliseconds. Keep parallelism on faster links.
+    /// Only a scheduling hint. Admission always rechecks live credit.
+    pub(crate) fn paced_upload_group(&self, peer: RatePeerId) -> Option<usize> {
+        if !self.pace_upload_batches {
+            return None;
+        }
+        let rate = self.upload_tree.lock_tree().lone_upload_rate(peer)?;
+        let block = u64::from(rt_piece_picker::MAX_BLOCK_SIZE);
+        let max = crate::transfer::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS;
+        if rate > 500 * block * max as u64 {
+            return None;
+        }
+        let blocks = (rate / 64 / block) as usize;
+        (blocks >= 2).then_some(blocks.min(max))
+    }
+
     /// Reserve one bounded upload segment before its payload is materialized.
     /// Only adjacent, already funded blocks can extend a limited grant.
     pub(crate) async fn acquire_upload_batch(
@@ -1354,6 +1371,27 @@ impl RateLimitCancellation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn one_group_for_lone_paced_senders_only_with_sufficient_credit_per_interval() {
+        let mut budget = GlobalNetworkBudget::new(4, None, Some(4 << 20));
+        let torrent = budget.new_transfer_torrent_key();
+        budget.register_upload_torrent(torrent, None);
+        let peer = rate_peer(torrent, 0);
+        budget.register_transfer_peer(peer);
+        budget.pace_upload_batches = false;
+        assert_eq!(budget.paced_upload_group(peer), None);
+        budget.pace_upload_batches = true;
+        assert_eq!(budget.paced_upload_group(peer), Some(4));
+        budget.set_upload_limit(Some(1 << 20));
+        assert_eq!(budget.paced_upload_group(peer), None);
+        budget.set_upload_limit(Some(128 << 20));
+        assert_eq!(budget.paced_upload_group(peer), None);
+        budget.set_upload_torrent_limit(torrent, Some(16 << 20));
+        assert_eq!(budget.paced_upload_group(peer), Some(8));
+        budget.register_transfer_peer(rate_peer(torrent, 1));
+        assert_eq!(budget.paced_upload_group(peer), None);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn paced_batch_wakes_on_cancellation_and_peer_arrival_without_debit() {

@@ -307,7 +307,12 @@ bounded group before rechecking. A complete eight-block upload now uses the
   It holds no credit or disk job. Normal rate waits still apply. Use
   `--pace LABEL` in the sweep or `--pace` in a TorrentNG trace to test it.
   Record latency and CPU together. With multiple registered peers this
-  optimization does not wait for a larger group.
+  optimization does not wait for a larger group. At an effective cap
+  between 2 MiB/s and 62.5 MiB/s inclusive, one registered peer with
+  no rate waiters keeps only one group pending. It targets as many
+  16 KiB blocks as fit within 1/64 second, up to eight. Another
+  registered peer or a faster rate restores normal read concurrency.
+  Short blocks still settle against their actual payload bytes.
 
 - `TNG_STORAGE_PEER_READ_NOWAIT=auto` tries cache-only reads on supported local
   filesystems with scheduler headroom. A miss, slow operation or unavailable

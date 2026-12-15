@@ -518,6 +518,14 @@ impl RateTree {
         }
     }
 
+    pub(crate) fn lone_upload_rate(&self, peer: RatePeerId) -> Option<u64> {
+        if self.peers.len() != 1 || !self.wake_queue.is_empty() || !self.peers.contains_key(&peer) {
+            return None;
+        }
+        let local = self.torrents.get(&peer.torrent)?.bucket.limit;
+        self.global.limit.into_iter().chain(local).min()
+    }
+
     /// Optional, advisory wait for a single connection. No reservation is
     /// made here. The caller must sample the tree again before it spends.
     pub(crate) fn upload_refill_delay(
@@ -526,15 +534,10 @@ impl RateTree {
         lengths: &[u32],
         now: Nanos,
     ) -> Option<Nanos> {
-        if lengths.len() < 2
-            || self.peers.len() != 1
-            || !self.wake_queue.is_empty()
-            || !self.peers.contains_key(&peer)
-        {
+        if lengths.len() < 2 {
             return None;
         }
-        let local = self.torrents.get(&peer.torrent)?.bucket.limit;
-        let rate = self.global.limit.into_iter().chain(local).min()?;
+        let rate = self.lone_upload_rate(peer)?;
         // At most 1/64 s of payload. Slow caps keep single-block progress.
         let mut target = 0u64;
         for &length in lengths {
