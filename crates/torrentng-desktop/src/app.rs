@@ -98,7 +98,7 @@ pub struct App {
     pub transfer: TransferInfo,
     pub selected: BTreeSet<String>,
     pub anchor: Option<usize>,
-    pub diagnosis: Option<String>,
+    pub diagnosis: Option<Result<Box<crate::api::Advice>, String>>,
     pub detail: Option<TorrentDetail>,
     pub detail_tab: DetailTab,
     pub toasts: Vec<(String, Instant)>,

@@ -173,6 +173,11 @@ async fn local_engine_lifecycle_and_delta_stream() {
         .unwrap();
     let mut review = client.detail(&staged).await.unwrap();
     assert_eq!(review.summary.state, "paused");
+    let advice = client.diagnosis(&staged).await.unwrap();
+    assert!(advice.explain(&review, 0).contains("paused"));
+    let mut changed = review.clone();
+    changed.summary.state = "checking".into();
+    assert!(advice.explain(&changed, 0).contains("changed"));
     assert_eq!(review.files.len(), 2);
     review.files[1].priority = 0;
     client

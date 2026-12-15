@@ -105,7 +105,7 @@ pub enum Event {
     Detail(Box<TorrentDetail>),
     Rates(crate::api::Rates),
     EditReady(Box<crate::editor::Editor>),
-    Diagnosis(String, String),
+    Diagnosis(String, Result<Box<crate::api::Advice>, String>),
     RemovalChecked(Vec<String>, Option<crate::api::Impact>),
     History(Vec<crate::history::Transition>),
     Completed,
@@ -459,7 +459,8 @@ impl Controller {
                     .client
                     .diagnosis(&hash)
                     .await
-                    .unwrap_or_else(|e| format!("Cannot read diagnostics: {e}"));
+                    .map(Box::new)
+                    .map_err(|e| format!("Cannot read diagnostics: {e}"));
                 self.out.send(Event::Diagnosis(hash, report));
             }
             Command::ReadRates => match self.client.rates().await {

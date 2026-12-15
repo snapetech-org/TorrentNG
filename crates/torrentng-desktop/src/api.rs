@@ -97,29 +97,9 @@ pub struct Rates {
     pub upload_limit: i64,
 }
 
+mod advice;
+pub use advice::Advice;
 impl Client {
-    pub async fn diagnosis(&self, hash: &str) -> Result<String, ApiError> {
-        #[derive(serde::Deserialize)]
-        struct Report {
-            reasons: Vec<String>,
-            next_actions: Vec<String>,
-        }
-        let report: Report =
-            Self::json(self.req(Method::GET, &format!("/api/v1/torrents/{hash}/diagnostics")))
-                .await?;
-        let tips = report
-            .reasons
-            .into_iter()
-            .take(3)
-            .chain(report.next_actions.into_iter().take(2))
-            .collect::<Vec<_>>();
-        Ok(if tips.is_empty() {
-            "No current blocker reported.".into()
-        } else {
-            tips.join(" · ")
-        })
-    }
-
     pub(crate) async fn peer_port(&self) -> Result<u16, ApiError> {
         #[derive(serde::Deserialize)]
         struct Settings {

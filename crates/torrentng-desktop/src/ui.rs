@@ -743,11 +743,24 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
                             ctx.copy_text(format!("magnet:?xt=urn:{topic}"));
                         }
                         if ui.button(lang.text("Check transfer")).clicked() {
+                            app.diagnosis = None;
                             app.send(Command::Diagnose(d.summary.info_hash.clone()));
                         }
                     });
-                    if let Some(message) = &app.diagnosis {
-                        ui.label(message);
+                    match &app.diagnosis {
+                        Some(Ok(report)) => {
+                            let rate = app
+                                .view
+                                .rows
+                                .iter()
+                                .find(|r| r.t.info_hash == d.summary.info_hash)
+                                .map_or(0, |r| r.down_rate);
+                            ui.label(report.explain(&d, rate));
+                        }
+                        Some(Err(error)) => {
+                            ui.label(error);
+                        }
+                        None => {}
                     }
                     detail_general(ui, &d, p, lang);
                 }
