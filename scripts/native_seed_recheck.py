@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Measure Linux daemon memory and complete TorrentNG rechecks on private fixtures.
+
+Run each arm in a fresh process. Use --rechecks 0 for a startup, ready and
+post-transfer memory comparison that can include rTorrent. Process clocks
+include the local recheck command and status polling, never fixture creation.
+"""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import urllib.request
+
+import native_seed_cpu_ram_probe as seed
+import native_seed_sweep as sweep
+from seed_efficiency_tools import balanced_orders
+from seed_phase_pages import PhasePages
+
+MIB = 1 << 20
+
+
+def read_count(pid):
+    fields = Path(f"/proc/{pid}/io").read_text().splitlines()
+    return int(dict(line.split(": ", 1) for line in fields)["rchar"])
+
+
+def complete(rows, info_hash, read_delta, size):
+    # The queued command can return while the *previous* state is uploading.
+    # rchar is a lower bound on the required process activity, not a payload
+    # counter. Independently require the exact cumulative backend byte delta.
+    return read_delta >= size and any(
+        str(row.get("hash", "")).lower() == info_hash and seed.torrentng_seed_ready(row)
+        for row in rows)
+
+
+def verify_total(storage, size, count):
+    if storage.get("backend_bytes_read_total") != size * count:
+        raise RuntimeError("Backend reads differ from the requested full rechecks")
+
+
+def recheck(item, ih, size):
+    pid, port = item["proc_pid"], item["api_port"]
+    clock = seed.process_cpu_clock_id(seed.cpu_clock_pid(pid))
+    if clock is None:
+        raise RuntimeError("Linux process clock unavailable")
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v1/torrents/{ih.hex()}/recheck", data=b"",
+        headers={"Authorization": f"Bearer {seed.TOKEN}"})
+    before = sweep.process_counters(pid)
+    initial = read_count(pid)
+    start = time.monotonic_ns()
+    cpu = time.clock_gettime_ns(clock)
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed loopback route with a generated port and fixture hash.
+    with urllib.request.urlopen(request, timeout=30) as response:
+        if not 200 <= response.status < 300:
+            raise RuntimeError(f"Recheck HTTP {response.status}")
+    polls = 0
+    while time.monotonic_ns() - start < 60 * 10**9:
+        delta = read_count(pid) - initial
+        if delta >= size:
+            rows = seed.api_json(port, f"/api/qb/v2/torrents/info?hashes={ih.hex()}")
+            polls += 1
+            if complete(rows, ih.hex(), delta, size):
+                break
+        time.sleep(.002)
+    else:
+        raise TimeoutError("Full recheck did not return to seeding")
+    cost = time.clock_gettime_ns(clock) - cpu
+    elapsed = time.monotonic_ns() - start
+    if cost <= 0 or elapsed <= 0:
+        raise RuntimeError("Invalid recheck clock")
+    return dict(cpu_ns=cost, wall_ns=elapsed, rchar=delta, polls=polls,
+                process=sweep.process_delta(before, sweep.process_counters(pid)))
+
+
+def measure(args, client, folder, fixture, torrent, ih, digest):
+    name, kind, binary = client
+    phases = PhasePages()
+    env = {"TNG_STORAGE_ANON_LARGE_FRAMES": "0"} if name in args.vector else {}
+    item = seed.start_client(client, folder, fixture, torrent, ih, 60,
+                             env_overrides=env, client_cpus=args.client_cpus,
+                             phase_observer=phases.observe, max_peers=8)
+    proc, pid = item["process"], item["proc_pid"]
+    size = args.mib * MIB
+    try:
+        if proc.pid != pid or Path(f"/proc/{pid}/exe").resolve() != Path(binary).resolve():
+            raise RuntimeError("Measurement requires a directly launched daemon")
+        results = []
+        for _ in range(args.rechecks):
+            result = recheck(item, ih, size)
+            result["after_kib"] = sweep.memory(pid)
+            results.append(result)
+        if results:
+            phases.observe("rechecked", pid)
+            storage = sweep.storage_delta(item)
+            verify_total(storage, size, args.rechecks)
+        else:
+            storage = {}
+        register = None
+        if kind == "torrentngd":
+            def register(address):
+                seed.add_torrent_peer(item["api_port"], ih.hex(), address)
+        received = seed.leecher(item["peer_port"], ih, size, folder / "receiver", digest,
+            90, lambda: dict(monotonic=time.monotonic()), rate=256 * MIB, window=32,
+            request_pattern="random", request_seed=args.seed, register_peer=register)
+        if not received["verified"] or received["bytes"] != size or received["sha256"] != digest:
+            raise RuntimeError("Final upload failed payload verification")
+        phases.observe("served", pid)
+        return dict(client=name, kind=kind, binary_sha256=item["binary_sha256"],
+                    fixture_sha256=digest, verified=True, bytes=size, environment=env,
+                    seed=args.seed, client_cpus=args.client_cpus, rechecks=results,
+                    storage=storage, pages=phases.summary())
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        finally:
+            item["log"].close()
+
+
+def validate(clients, vector, rechecks):
+    names = {name for name, _, _ in clients}
+    tng = {name for name, kind, _ in clients if kind == "torrentngd"}
+    if len(names) != len(clients) or len(names) < 2 or not all(
+            re.fullmatch("[a-zA-Z0-9_-]+", name) for name in names):
+        raise ValueError("Use at least two unique safe client names")
+    if not set(vector) <= tng or (rechecks and names != tng):
+        raise ValueError("Only TorrentNG supports --vector and repeated rechecks")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--client", action="append", type=seed.parse_client, required=True)
+    p.add_argument("--vector", action="append", default=[], help="Disable anonymous frames for LABEL")
+    p.add_argument("--client-cpus")
+    p.add_argument("--mib", type=int, default=96)
+    p.add_argument("--seed", type=int, default=192701)
+    p.add_argument("--repeats", type=int, default=6)
+    p.add_argument("--rechecks", type=int, default=4)
+    p.add_argument("--output", type=Path, required=True)
+    args = p.parse_args()
+    if not (1 <= args.repeats <= 100 and 0 <= args.rechecks <= 100
+            and 16 <= args.mib <= 2048 and 0 <= args.seed < 2**64):
+        p.error("Invalid repeat count, recheck count, fixture size or seed")
+    try:
+        validate(args.client, args.vector, args.rechecks)
+    except ValueError as exc:
+        p.error(str(exc))
+    orders = balanced_orders(len(args.client), args.repeats, args.seed)
+    with args.output.open("x") as output, tempfile.TemporaryDirectory(dir=args.output.parent) as work:
+        fixture = Path(work) / "fixture"
+        _, torrent, ih, digest = seed.make_fixture(fixture, args.mib * MIB, args.seed)
+        for pair, order in enumerate(orders, 1):
+            for position, index in enumerate(order, 1):
+                print(pair, position, args.client[index][0], flush=True)
+                with tempfile.TemporaryDirectory(dir=work) as directory:
+                    row = measure(args, args.client[index], Path(directory), fixture, torrent, ih, digest)
+                row.update(round=pair, position=position)
+                print(json.dumps(row, sort_keys=True), file=output, flush=True)
+
+
+if __name__ == "__main__":
+    main()
