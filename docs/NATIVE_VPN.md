@@ -83,3 +83,10 @@ filters can invalidate the boundary. Monitoring is not an atomic defense
 against changes made by privileged software. Check VPN reconnection,
 interface reuse, local proxies, inbound state and provider routing on the
 target OS. Do not treat compilation or a rule parser result as a leak test.
+
+For the Windows bundled engine, install the rules for the bundled daemon
+at its permanent path. Enter **VPN adapter** and **HTTPS DNS address** under
+**Settings** with **This computer** selected. The UI does not elevate or
+install firewall rules. Check startup after applying the settings. A single
+filled field is rejected. On Mac use **Another machine** with a loopback URL
+for the service managed by the dedicated supervisor.

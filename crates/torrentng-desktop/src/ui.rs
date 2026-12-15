@@ -1403,6 +1403,26 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                     );
                     ui.end_row();
                     if advanced {
+                        let setting = |ui: &mut egui::Ui, name: &str, value: &mut String| {
+                            let name = lang.text(name);
+                            label(ui, name);
+                            named(
+                                ui.add(
+                                    egui::TextEdit::singleline(value).desired_width(field_width),
+                                ),
+                                name,
+                            );
+                            ui.end_row();
+                        };
+                        setting(ui, "Incomplete folder", &mut cfg.local.incomplete_dir);
+                        setting(ui, "Playback marker file", &mut cfg.local.playback_marker);
+                        if cfg!(windows)
+                            || !cfg.local.vpn_interface.is_empty()
+                            || !cfg.local.vpn_dns_https.is_empty()
+                        {
+                            setting(ui, "VPN adapter", &mut cfg.local.vpn_interface);
+                            setting(ui, "HTTPS DNS address", &mut cfg.local.vpn_dns_https);
+                        }
                         label(ui, lang.text("Peer port"));
                         named(
                             ui.add(
@@ -1433,6 +1453,16 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                     }
                 });
             if advanced {
+                ui.weak(lang.text("Leave optional paths blank to disable them. Finish staged downloads before changing folders."));
+                if cfg!(target_os = "linux") {
+                    ui.checkbox(
+                        &mut cfg.local.playback_audio,
+                        lang.text("Prioritize playback when ALSA audio is active"),
+                    );
+                }
+                if cfg!(windows) {
+                    ui.weak(lang.text("Install VPN rules first. Both the adapter and an IP-based HTTPS DNS URL are required for protection."));
+                }
                 ui.checkbox(
                     &mut cfg.local.autostart,
                     lang.text("Start the engine when the app opens"),

@@ -110,7 +110,26 @@ pub fn render_config(
         "listen_port".into(),
         Value::Integer(local.listen_port.into()),
     );
+    for (key, value) in [
+        ("vpn_interface", &local.vpn_interface),
+        ("vpn_dns_https", &local.vpn_dns_https),
+    ] {
+        if !value.trim().is_empty() {
+            network.insert(key.into(), Value::String(value.trim().into()));
+        }
+    }
     let mut storage = toml::Table::new();
+    for (key, value) in [
+        ("incomplete_dir", &local.incomplete_dir),
+        ("playback_marker", &local.playback_marker),
+    ] {
+        if !value.trim().is_empty() {
+            storage.insert(key.into(), Value::String(value.trim().into()));
+        }
+    }
+    if local.playback_audio {
+        storage.insert("playback_audio".into(), Value::Boolean(true));
+    }
     storage.insert(
         "download_dir".into(),
         Value::String(download_dir.display().to_string()),
@@ -239,6 +258,18 @@ pub(crate) async fn launch(local: &LocalConfig, practice: bool) -> Result<LocalE
     } else {
         PathBuf::from(local.download_dir.trim())
     };
+    if !local.incomplete_dir.trim().is_empty() {
+        let stage = Path::new(local.incomplete_dir.trim());
+        if !stage.is_absolute()
+            || !stage.symlink_metadata().is_ok_and(|info| info.is_dir())
+            || download.starts_with(stage)
+        {
+            return Err("Choose an existing, separate incomplete folder with an absolute path. The download folder must be outside it.".into());
+        }
+    }
+    if local.vpn_interface.trim().is_empty() != local.vpn_dns_https.trim().is_empty() {
+        return Err("Set both the VPN adapter and HTTPS DNS address. Check the installed VPN rules before starting.".into());
+    }
     let session = data.join("engine");
     for d in [&session, &download] {
         std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
@@ -389,6 +420,35 @@ mod tests {
         assert_eq!(v["auth"]["api_tokens"][0].as_str(), Some("tok"));
         assert_eq!(v["network"]["listen_port"].as_integer(), Some(6881));
         assert!(!text.contains("0.0.0.0"));
+    }
+
+    #[test]
+    fn desktop_emits_explicit_storage_and_vpn_settings_only() {
+        let local = LocalConfig {
+            incomplete_dir: "/in progress".into(),
+            playback_marker: "/run/play".into(),
+            playback_audio: true,
+            vpn_interface: "Provider VPN".into(),
+            vpn_dns_https: "https://192.0.2.2/dns-query".into(),
+            ..Default::default()
+        };
+        let render = |cfg| render_config(cfg, 1234, Path::new("/s"), Path::new("/d"), "tok");
+        let v: toml::Table = toml::from_str(&render(&local)).unwrap();
+        assert_eq!(
+            v["storage"]["incomplete_dir"].as_str(),
+            Some("/in progress")
+        );
+        assert_eq!(v["storage"]["playback_marker"].as_str(), Some("/run/play"));
+        assert_eq!(v["storage"]["playback_audio"].as_bool(), Some(true));
+        assert_eq!(v["network"]["vpn_interface"].as_str(), Some("Provider VPN"));
+        assert_eq!(
+            v["network"]["vpn_dns_https"].as_str(),
+            Some("https://192.0.2.2/dns-query")
+        );
+        let initial = render(&LocalConfig::default());
+        for name in ["incomplete_dir", "playback_", "vpn_"] {
+            assert!(!initial.contains(name));
+        }
     }
 
     #[test]

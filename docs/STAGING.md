@@ -41,3 +41,9 @@ work gets 24 of 32 weighted slots under full contention, up from 16.
 All six classes retain service and urgent requests keep priority. This policy
 does not change configured network limits. A persistent marker or marker
 access error keeps the deferral active.
+
+In Desktop, open **Settings** with **This computer** selected. Set
+**Incomplete folder** to an existing absolute path. Use **Playback marker
+file** for an external media player's start and stop hooks, or enable the
+ALSA option on Linux. Apply the changes and restart the local engine.
+Finish staged transfers before clearing or changing either folder.

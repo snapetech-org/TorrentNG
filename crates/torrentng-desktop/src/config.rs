@@ -46,6 +46,11 @@ pub struct LocalConfig {
     pub data_dir: String,
     /// Where finished downloads go. Empty = `~/Downloads/TorrentNG`.
     pub download_dir: String,
+    pub incomplete_dir: String,
+    pub playback_marker: String,
+    pub playback_audio: bool,
+    pub vpn_interface: String,
+    pub vpn_dns_https: String,
     pub listen_port: u16,
     /// Start the engine when the app opens (otherwise use the toolbar button).
     pub autostart: bool,
@@ -59,6 +64,11 @@ impl Default for LocalConfig {
             binary: String::new(),
             data_dir: String::new(),
             download_dir: String::new(),
+            incomplete_dir: String::new(),
+            playback_marker: String::new(),
+            playback_audio: false,
+            vpn_interface: String::new(),
+            vpn_dns_https: String::new(),
             listen_port: 6881,
             autostart: true,
             automation: false,
