@@ -6,6 +6,14 @@ No tested configuration has established CPU and RAM parity with rTorrent.
 
 ## December transfer measurements
 
+The [worker handoff and cache tests](seed-handoff-20261215.md) found
+a narrower CPU win with a smaller memory gap. On one warm ext4
+512 MiB file, the experimental compact build beat rTorrent in all ten
+CPU pairs and nine throughput pairs. Median paired CPU cost fell 41.7%
+while peak PSS remained 11.1% higher. Cold reads still favor rTorrent.
+Queue batching cut worker switches without a repeatable throughput
+benefit. Linker, allocator, NOWAIT and prefetch options remain experimental.
+
 The [upload backpressure and storage tests](seed-drain-20261215.md)
 reproduced a blocked peer delaying another upload. The fix completed
 both receivers in all eight retries. TorrentNG led rTorrent in all ten

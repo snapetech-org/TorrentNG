@@ -1,0 +1,6 @@
+series,client,handoff,scatter_nowait,drain,cancels,late_replies,join_ms,lag_ms,torrent_limit,caps,delivered_mib_s,max_peer_p99_ms
+edge,combined,both,True,True,192,0,0,0,False,,,295.5664
+edge,combined,both,True,True,0,0,0,500,False,,,275.124889
+edge,combined,both,True,True,0,0,0,0,False,16/4/16,22.0/4.0/15.972,751.28893
+edge,combined,both,True,True,0,0,0,0,True,16/4/16,18.062/4.0/16.007,723.088988
+edge,combined,both,True,True,0,0,350,0,False,,,211.102803

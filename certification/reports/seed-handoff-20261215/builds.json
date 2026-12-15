@@ -1,0 +1,165 @@
+{
+  "binary_sha256": {
+    "adaptive": "46b1f6deff35803bb71fe2df5e674dc8b21bf64351322e75d674202789e5ca6d",
+    "always": "46b1f6deff35803bb71fe2df5e674dc8b21bf64351322e75d674202789e5ca6d",
+    "batch": "41819bf104fa9b09a1f866966eeaf0b757f8ffd89472d0b511dec9adc9290e67",
+    "both": "19ac2a1840131b9f9cb3280ee26717b61e01aac0c7f508997bae3bf88a41015c",
+    "combined": "41819bf104fa9b09a1f866966eeaf0b757f8ffd89472d0b511dec9adc9290e67",
+    "compact": "1d231868bd26b1b36c3bccd73e0d17dda389142229c92d289fc2a4337a5849bc",
+    "ctrl": "19ac2a1840131b9f9cb3280ee26717b61e01aac0c7f508997bae3bf88a41015c",
+    "eight": "41819bf104fa9b09a1f866966eeaf0b757f8ffd89472d0b511dec9adc9290e67",
+    "hints": "41819bf104fa9b09a1f866966eeaf0b757f8ffd89472d0b511dec9adc9290e67",
+    "inline": "41819bf104fa9b09a1f866966eeaf0b757f8ffd89472d0b511dec9adc9290e67",
+    "layout": "1d231868bd26b1b36c3bccd73e0d17dda389142229c92d289fc2a4337a5849bc",
+    "main": "41819bf104fa9b09a1f866966eeaf0b757f8ffd89472d0b511dec9adc9290e67",
+    "native": "46b1f6deff35803bb71fe2df5e674dc8b21bf64351322e75d674202789e5ca6d",
+    "packed": "1d231868bd26b1b36c3bccd73e0d17dda389142229c92d289fc2a4337a5849bc",
+    "prev": "fb04a9741257d79d61b7874886ff320c84318ce9ef21433bb1a0310d1828e1e0",
+    "pure": "513fcdea8bd78f565c43ac5ca46dbdbc460894dc3316898e54b4818a2b60b56c",
+    "queue": "19ac2a1840131b9f9cb3280ee26717b61e01aac0c7f508997bae3bf88a41015c",
+    "rt": "b8aed210184252f4197ccb7ba94bb89277b40a7f9efa1a7920564d69100d06f7",
+    "seqcache": "1d231868bd26b1b36c3bccd73e0d17dda389142229c92d289fc2a4337a5849bc",
+    "tuned": "513fcdea8bd78f565c43ac5ca46dbdbc460894dc3316898e54b4818a2b60b56c",
+    "wake": "19ac2a1840131b9f9cb3280ee26717b61e01aac0c7f508997bae3bf88a41015c"
+  },
+  "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "daemon_cpus": "1-4",
+  "driver_cpus": "5-8",
+  "instruments": {
+    "adaptive_sweep": "08d2681f6acd4c0d7bf300d7d20d2d25f4ff7983",
+    "multi": "f493ee7a001dea3fd0c60a2314d922d9b4419bec"
+  },
+  "layout": {
+    "defined_text": 38926,
+    "format": "torrentng-layout-comparison-v1",
+    "loader_abi": "GLIBC_ABI_DT_RELR",
+    "matched": 7697,
+    "ordered-relr_sha256": "1d231868bd26b1b36c3bccd73e0d17dda389142229c92d289fc2a4337a5849bc",
+    "ordered_sha256": "ab39938be1df197239db4b47303372832042a66e7f3eb2d4eac4ef2e3869e2a3",
+    "ordinary-relr_sha256": "5d2967756ee051fd73a3a0a3511b8a759eebd028ca708523b9a01bd1720c639a",
+    "ordinary_sha256": "513fcdea8bd78f565c43ac5ca46dbdbc460894dc3316898e54b4818a2b60b56c",
+    "planner_commit": null,
+    "planner_order_sha256": "a1dbc1083481a0bab64e4a467bc75e3af6256e645dd2f1570812ec0bb2a2dc34",
+    "ranked": 7697,
+    "required_planner_sha256": "7fbce762b07ab35d76c1a0815db43083d2351f8bdf52f4b9ed5d064040355d0f",
+    "scope": "Exploratory same-object comparison only",
+    "selected_sha256": "a1dbc1083481a0bab64e4a467bc75e3af6256e645dd2f1570812ec0bb2a2dc34"
+  },
+  "machine": "Linux 6.18.64 x86_64",
+  "profile": "Cargo release, opt-level=s, ThinLTO, codegen-units=1",
+  "receiver_hash": "SHA-256",
+  "source": {
+    "adaptive": "08d2681f6acd4c0d7bf300d7d20d2d25f4ff7983",
+    "fast": "e3e96b27e4faef43af0b0b177c4f7e6b830ccac7",
+    "prev": "97f6afe64bee5c6ed2e9363828e8fc586649cb2e",
+    "tuned": "ad0a41e4fbd54527c489a485d174f8db809800c0",
+    "turn": "c50dcba97507d7ee8339b0f3abe95e46e7d7618a"
+  },
+  "source_by_label": {
+    "adaptive": "adaptive",
+    "always": "adaptive",
+    "batch": "fast",
+    "both": "turn",
+    "combined": "fast",
+    "compact": "tuned",
+    "ctrl": "turn",
+    "eight": "fast",
+    "hints": "fast",
+    "inline": "fast",
+    "layout": "tuned",
+    "main": "fast",
+    "native": "adaptive",
+    "packed": "tuned",
+    "prev": "prev",
+    "pure": "tuned",
+    "queue": "turn",
+    "rt": "rt",
+    "seqcache": "tuned",
+    "tuned": "tuned",
+    "wake": "turn"
+  },
+  "startup_diagnostics": {
+    "payload_transfers": 0,
+    "sessions": 16,
+    "sha256": "1997f7f57a5ebf6188103e1a616fe3d7a3c8b1d6c7fb8e46b629db6fc6b617ad"
+  },
+  "stock_code": {
+    "libtorrent_commit": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+    "rtorrent_commit": "0c23d278a7838402d4cec9689bf71e051332be67"
+  },
+  "stock_rtorrent": {
+    "libtorrent_sha256": "7f7b249a14dee7ef13ecc248c0061d19d76b9ad88daa3e3adc79d10cd1b78c7a",
+    "sha256": "b8aed210184252f4197ccb7ba94bb89277b40a7f9efa1a7920564d69100d06f7"
+  },
+  "training": {
+    "bolt_version": "Debian LLVM version 19.1.7\n  Optimized build.\nBOLT revision <unknown>\n\n  Registered Targets:\n    aarch64     - AArch64 (little endian)\n    aarch64_32  - AArch64 (little endian ILP32)\n    aarch64_be  - AArch64 (big endian)\n    amdgcn      - AMD GCN GPUs\n    arm         - ARM\n    arm64       - ARM64 (little endian)\n    arm64_32    - ARM64 (little endian ILP32)\n    armeb       - ARM (big endian)\n    avr         - Atmel AVR Microcontroller\n    bpf         - BPF (host endian)\n    bpfeb       - BPF (big endian)\n    bpfel       - BPF (little endian)\n    hexagon     - Hexagon\n    lanai       - Lanai\n    loongarch32 - 32-bit LoongArch\n    loongarch64 - 64-bit LoongArch\n    m68k        - Motorola 68000 family\n    mips        - MIPS (32-bit big endian)\n    mips64      - MIPS (64-bit big endian)\n    mips64el    - MIPS (64-bit little endian)\n    mipsel      - MIPS (32-bit little endian)\n    msp430      - MSP430 [experimental]\n    nvptx       - NVIDIA PTX 32-bit\n    nvptx64     - NVIDIA PTX 64-bit\n    ppc32       - PowerPC 32\n    ppc32le     - PowerPC 32 LE\n    ppc64       - PowerPC 64\n    ppc64le     - PowerPC 64 LE\n    r600        - AMD GPUs HD2XXX-HD6XXX\n    riscv32     - 32-bit RISC-V\n    riscv64     - 64-bit RISC-V\n    sparc       - Sparc\n    sparcel     - Sparc LE\n    sparcv9     - Sparc V9\n    systemz     - SystemZ\n    thumb       - Thumb\n    thumbeb     - Thumb (big endian)\n    ve          - VE\n    wasm32      - WebAssembly 32-bit\n    wasm64      - WebAssembly 64-bit\n    x86         - 32-bit X86: Pentium-Pro and above\n    x86-64      - 64-bit X86: EM64T and AMD64\n    xcore       - XCore\n    xtensa      - Xtensa 32",
+    "format": "torrentng-exact-layout-v1",
+    "function_count": 7697,
+    "input_binary_sha256": "7fbce762b07ab35d76c1a0815db43083d2351f8bdf52f4b9ed5d064040355d0f",
+    "merge_tool_sha256": "f212429ea89e428e18b4356627cb2476a56452867e69cb0af3863b5e9e689e3a",
+    "order_sha256": "a1dbc1083481a0bab64e4a467bc75e3af6256e645dd2f1570812ec0bb2a2dc34",
+    "partitions": [
+      {
+        "binary_sha256": "56c396ccde1d30f44d7eb4e3f267361a6449d41d5cabdcb4fdbfb0d6fd15d3bc",
+        "profile_sha256": "5a7b8f391410c7303d9f8f68eda5d7a9a4207ff3d732ac3210f9a969551509ca",
+        "symbols": 19596,
+        "symbols_sha256": "f595474462e062355f84d51af30f0441be6975b40572311312a95eaad3c373b9"
+      },
+      {
+        "binary_sha256": "e266cad42e7d77f15304d3dfa56c7948faed0ecf85c5c2df93a75cc081e2daff",
+        "profile_sha256": "6af8a019fc7e13461e0c13769c0b0dd216b62cbdf9f9cccc73732d287f6e2c17",
+        "symbols": 19683,
+        "symbols_sha256": "58ce046b42655a4c94fce8fd8d4b0aba9a85b8e58d3a9e5f9c7815886d2273ce"
+      }
+    ],
+    "profile_sha256": "bf10096c44c4a62754bc0f2dd7c1443b6d3ebb67fd92233735ae9eb217ee5ada",
+    "tool_sha256": "712f65a9cc1b8d6000c6ac2b3272fa0e3fadacdbe9524b3437dd31653868528b",
+    "training": [
+      {
+        "environment": {
+          "TNG_STORAGE_PEER_READ_NOWAIT": "auto"
+        },
+        "mib": 48,
+        "mib_per_second": 12,
+        "pattern": "sequential",
+        "peers": 1,
+        "upload_limit": 67108864,
+        "window": 24
+      },
+      {
+        "environment": {
+          "TNG_STORAGE_PEER_READ_NOWAIT": "0"
+        },
+        "mib": 48,
+        "mib_per_second": 128,
+        "pattern": "sequential",
+        "peers": 1,
+        "window": 48
+      },
+      {
+        "mib": 24,
+        "mib_per_second": 12,
+        "pattern": "sequential",
+        "peers": 2,
+        "upload_limit": 67108864,
+        "window": 24
+      },
+      {
+        "mib": 20,
+        "mib_per_second": 8,
+        "pattern": "sequential",
+        "peers": 1,
+        "upload_limit": 3145728,
+        "window": 16
+      },
+      {
+        "cache": "drop-file-pages",
+        "mib": 16,
+        "mib_per_second": 32,
+        "pattern": "random",
+        "peers": 1,
+        "window": 16
+      }
+    ]
+  }
+}
