@@ -110,7 +110,7 @@ def report(rows, candidate, labels, repeats, cases):
         identity = (row["binary_sha256"], row["kind"], row["shared"], row.get("paced", False),
                     row.get("fair", False), row.get("wide", False),
                     row.get("nowait", False), row.get("resident", False), row.get("recent", False),
-                    row.get("scatter_nowait", False))
+                    row.get("scatter_nowait", False), row.get("hybrid_nowait", False))
         if (any(type(flag) is not bool for flag in identity[2:])
                 or sum(identity[3:6]) > 1 or sum(identity[6:]) > 1
                 or (identity[1] != "torrentngd" and any(identity[2:]))):
@@ -125,19 +125,21 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Invalid upload drain or retained-read treatment")
         prefetch = row.get("prefetch", False)
         adaptive = row.get("adaptive_prefetch", False)
-        if (type(prefetch) is not bool or type(adaptive) is not bool or (prefetch and adaptive)
-                or ((prefetch or adaptive) and identity[1] != "torrentngd")):
+        modes = (prefetch, adaptive, row.get("miss_prefetch", False))
+        if (any(type(mode) is not bool for mode in modes) or sum(modes) > 1
+                or (any(modes) and identity[1] != "torrentngd")):
             raise ValueError("Invalid prefetch treatment")
         handoff = row.get("handoff")
         if handoff is not None and (handoff not in ("queue", "wake", "both") or identity[1] != "torrentngd"):
             raise ValueError("Invalid peer handoff mode")
-        identity += (drain, retained, prefetch, adaptive, handoff)
+        identity += (drain, retained, *modes, handoff)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
                                     or identity[1] != "torrentngd"):
             raise ValueError("Invalid scattered read setting")
-        allocator = (row.get("two_arenas", False), row.get("vector", False), row.get("verify_chunks", False))
-        if (any(type(flag) is not bool for flag in allocator) or all(allocator[1:])
+        allocator = (row.get("two_arenas", False), row.get("one_arena", False), row.get("vector", False),
+                     row.get("verify_chunks", False), row.get("trim_startup", False))
+        if (any(type(flag) is not bool for flag in allocator) or all(allocator[:2]) or all(allocator[2:4])
                 or (any(allocator) and identity[1] != "torrentngd")):
             raise ValueError("Invalid allocator treatment")
         cache = row.get("peer_cache_mib")

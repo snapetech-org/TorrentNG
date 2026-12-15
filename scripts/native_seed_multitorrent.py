@@ -25,6 +25,8 @@ MIB = 2**20
 COUNT, SIZE, RATE, WINDOW = 4, 32 * MIB, 8 * MIB, 32
 SEED = 762615
 SETTINGS = {"MALLOC_ARENA_MAX": "2", "TNG_STORAGE_ANON_LARGE_FRAMES": "auto"}
+LEAN = {**SETTINGS, "MALLOC_ARENA_MAX": "1", "TNG_DAEMON_TRIM_STARTUP": "1",
+        "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid"}
 
 
 def check(ok, message):
@@ -51,7 +53,7 @@ def active_window(transfers, samples):
 def measure(client, folder, fixtures, cpus):
     name, kind, binary = client
     first, torrent, ih, _ = fixtures[0]
-    env = SETTINGS if name == "packed" else {}
+    env = {"packed": SETTINGS, "lean": LEAN}.get(name, {})
     item = seed.start_client(client, folder, first.parent, torrent, ih, 45,
                              env_overrides=env, client_cpus=cpus, max_peers=COUNT + 4)
     proc, pid = item["process"], item["proc_pid"]
@@ -93,9 +95,9 @@ def measure(client, folder, fixtures, cpus):
             if kind == "torrentngd":
                 seed.add_torrent(api, data, str(target))
             else:
-                seed.scgi(endpoint, "load.normal", "", str(payload.parent / "fixture.torrent"))
-                seed.scgi(endpoint, "d.directory.set", info.hex(), str(target))
-                seed.scgi(endpoint, "d.start", info.hex())
+                metainfo = folder / name / f"fixture-{i}.torrent"
+                metainfo.write_bytes(data)
+                seed.load_rtorrent_fixture(proc, endpoint, metainfo, info, target, 45)
             seed.wait_seed_ready(kind, proc, api, endpoint, info, 45)
         time.sleep(.35)
         pages = [sweep.prepare_pages(p, "warm-file-pages") for p in downloads]
@@ -140,6 +142,8 @@ def measure(client, folder, fixtures, cpus):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New JSONL file on the volume under test")
+    parser.add_argument("--lean", action="store_true",
+                        help="Replace untreated layout arm with one arena, verification chunks, trim and hybrid reads")
     parser.add_argument("--ordinary", type=Path, default=os.getenv("REFINED"))
     parser.add_argument("--ordered", type=Path, default=os.getenv("ORDERED"))
     parser.add_argument("--rtorrent", type=Path, default=os.getenv("RTORRENT"))
@@ -162,7 +166,7 @@ def main():
     args = parse_args()
     output = args.output.absolute()
     clients = [("pure", "torrentngd", str(args.ordinary.resolve())),
-               ("layout", "torrentngd", str(args.ordered.resolve())),
+               ("lean" if args.lean else "layout", "torrentngd", str(args.ordered.resolve())),
                ("packed", "torrentngd", str(args.ordered.resolve())),
                ("rt", "rtorrent", str(args.rtorrent.resolve()))]
     expected = {path: hashlib.sha256(Path(path).read_bytes()).hexdigest()

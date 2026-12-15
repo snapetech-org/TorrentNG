@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -363,6 +363,16 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe.cleanup_run_payloads(root, "client")
             self.assertEqual(external.read_bytes(), b"outside")
+
+    def test_rtorrent_load_waits_for_the_exact_hash_before_starting(self):
+        digest = b"\xab" * 20
+        with patch.object(probe, "scgi", side_effect=[0, ["other"], [], [digest.hex().upper()], 0, 0]) as rpc, \
+                patch.object(probe.time, "sleep"):
+            probe.load_rtorrent_fixture(Mock(**{"poll.return_value": None}), None,
+                                        "fixture", digest, "target", 1)
+        self.assertEqual([call.args[1:] for call in rpc.call_args_list],
+                         [("load.normal", "", "fixture"), ("download_list",), ("download_list",),
+                          ("download_list",), ("d.directory.set", digest.hex(), "target"), ("d.start", digest.hex())])
 
     def test_rtorrent_config_matches_current_native_profile(self):
         config = probe.rtorrent_config_text("/tmp/down", "/tmp/session", 23456, 6789)

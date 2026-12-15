@@ -37,6 +37,8 @@ class MultiTorrent(unittest.TestCase):
                 path.touch(mode=0o700)
                 args.extend(["--" + name, str(path)])
             self.assertEqual(probe.parse_args(args).repeats, 4)
+            self.assertFalse(probe.parse_args(args).lean)
+            self.assertTrue(probe.parse_args(args + ["--lean"]).lean)
             for invalid in (args + ["--repeats", "6"], args[:-1] + [args[2]], args[:-1] + [scratch]):
                 with self.assertRaises(SystemExit):
                     probe.parse_args(invalid)

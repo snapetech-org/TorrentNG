@@ -144,6 +144,28 @@ class SweepReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_hybrid_misses_and_startup_options_are_separate_native_treatments(self):
+        rows = sample()
+        options = dict(hybrid_nowait=True, miss_prefetch=True, one_arena=True, trim_startup=True)
+        for row in rows:
+            if row["client"] == "new":
+                row.update(options)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for flag in (*options, "scatter_nowait", "nowait", "retained", "adaptive_prefetch", "prefetch", "two_arenas"):
+            broken = copy.deepcopy(rows)
+            broken[0][flag] = flag not in options
+            with self.assertRaises(ValueError, msg=flag):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+        for flag in options:
+            for invalid in (dict(kind="rtorrent"), {flag: 1}):
+                broken = sample()
+                for row in broken:
+                    if row["client"] == "new":
+                        row[flag] = True
+                        row.update(invalid)
+                with self.assertRaises(ValueError, msg=flag):
+                    sweep.report(broken, "new", ["old", "new"], 10, [1])
+
     def test_peer_cache_treatment_and_post_transfer_gauges(self):
         clients = [("seed", "torrentngd", "x"), ("rt", "rtorrent", "y")]
         self.assertEqual(probe.seed.peer_cache_line(None), "")
@@ -182,6 +204,14 @@ class SweepReport(unittest.TestCase):
         rows[0].update(two_arenas=True, verify_chunks=False, kind="rtorrent")
         with self.assertRaisesRegex(ValueError, "allocator"):
             sweep.report(rows, "new", ["new", "old"], 10, [1])
+
+    def test_diskstats_use_fixture_device_and_ignore_non_cumulative_inflight(self):
+        rows = ["8 0 sda 10 0 5 0 0 0 0 0 0 0 0", "8 1 sda1 32 1 7 9 8 1 3 2 77 10 14 0 0 0 0"]
+        self.assertEqual(probe.device_counters((8, 1), rows),
+                         dict(read_ios=32, read_bytes=3584, read_ms=9, write_ios=8,
+                              write_bytes=1536, busy_ms=10, weighted_ms=14))
+        with self.assertRaises(ValueError):
+            probe.device_counters((0, 2), rows)
 
     def test_storage_bytes_require_consistent_process_counters(self):
         rows = sample()

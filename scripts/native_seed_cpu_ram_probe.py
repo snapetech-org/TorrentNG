@@ -735,6 +735,16 @@ def torrentng_seed_ready(row):
     return complete and state in {"uploading", "seeding", "stalledup", "forcedup"}
 
 
+def load_rtorrent_fixture(proc, endpoint, torrent_path, info, download, timeout):
+    """load.normal may return before the torrent can be addressed by hash."""
+    digest = info.hex()
+    scgi(endpoint, "load.normal", "", str(torrent_path))
+    wait_for(lambda: any(h.lower() == digest for h in scgi(endpoint, "download_list")),
+             proc, timeout, "rTorrent fixture registration")
+    scgi(endpoint, "d.directory.set", digest, str(download))
+    scgi(endpoint, "d.start", digest)
+
+
 def rtorrent_seed_ready(row):
     if not isinstance(row, list) or len(row) != 5: return False
     try:
@@ -1036,9 +1046,11 @@ def start_client(client, run_dir, fixture_dir, torrent, ih, ready_timeout, env_o
             proc_pid = host_proc_pid(proc.pid, binary)
             if phase_observer is not None:
                 phase_observer("startup", proc_pid)
-            scgi(scgi_endpoint, "load.normal", "", str(fixture_dir / "fixture.torrent"))
-            scgi(scgi_endpoint, "d.directory.set", ih.hex(), str(download))
-            scgi(scgi_endpoint, "d.start", ih.hex())
+            # d.erase can unlink the tied metainfo. Keep the shared fixture
+            # immutable for later rounds, even in probes that detach it.
+            metainfo = work / "fixture.torrent"
+            metainfo.write_bytes(torrent)
+            load_rtorrent_fixture(proc, scgi_endpoint, metainfo, ih, download, ready_timeout)
             wait_seed_ready(kind, proc, None, scgi_endpoint, ih, ready_timeout)
         if phase_observer is not None:
             phase_observer("ready", proc_pid)

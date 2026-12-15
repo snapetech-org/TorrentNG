@@ -46,6 +46,24 @@ def process_delta(before, after):
     return {k: after[k] - v for k, v in before.items()}
 
 
+def device_counters(device, records):
+    """Cumulative Linux diskstats for the fixture filesystem, including other users."""
+    for line in records:
+        fields = line.split()
+        if len(fields) >= 14 and tuple(map(int, fields[:2])) == device:
+            return dict(read_ios=int(fields[3]), read_bytes=int(fields[5]) * 512,
+                        read_ms=int(fields[6]), write_ios=int(fields[7]),
+                        write_bytes=int(fields[9]) * 512, busy_ms=int(fields[12]),
+                        weighted_ms=int(fields[13]))
+    raise ValueError("Fixture filesystem has no matching block device in /proc/diskstats")
+
+
+def device_sample(path):
+    number = path.stat().st_dev
+    with Path("/proc/diskstats").open() as rows:
+        return device_counters((os.major(number), os.minor(number)), rows)
+
+
 def thread_class(name):
     # Do not persist arbitrary thread names or task IDs.
     if name.startswith("tng-disk-"):
@@ -270,6 +288,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "1"
     elif label in args.adaptive_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "adaptive"
+    elif label in args.miss_prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "miss"
     if label in args.drain:
         env["TNG_UPLOAD_DRAIN"] = "1"
     if label in args.retained:
@@ -284,6 +304,10 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         env["TNG_STORAGE_ANON_LARGE_FRAMES"] = "auto"
     if label in args.two_arenas:
         env["MALLOC_ARENA_MAX"] = "2"
+    if label in args.one_arena:
+        env["MALLOC_ARENA_MAX"] = "1"
+    if label in args.trim_startup:
+        env["TNG_DAEMON_TRIM_STARTUP"] = "1"
     if label in args.scatter:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter[label])
     if label in args.pace:
@@ -294,6 +318,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "resident"
     if label in args.scatter_nowait:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "scatter"
+    if label in args.hybrid_nowait:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid"
     if label in args.nowait:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "auto"
     if label in args.wide:
@@ -332,6 +358,10 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                  if case.get("cache") else None)
         idle = memory(pid)
         sampler.start()
+        # Bracket the whole run once. Do not read diskstats per block or per peer.
+        if args.device_counters:
+            device_start = device_sample(folder / label / "download/payload.bin")
+            device_time = time.monotonic()
         if peers == 1:
             result = seed.leecher(item["peer_port"], ih, size, folder / "receiver", digest,
                 args.timeout, sample, register_peer=register, rate=rate, window=case["window"],
@@ -340,16 +370,24 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
             result = seed.concurrent_leechers(peers, item["peer_port"], ih, size, folder,
                 digest, args.timeout, sample, register, rate, case["window"], case["pattern"], args.seed,
                 request_timings=args.request_timings, same_order=case.get("same_order", False))
+        device = None
+        if args.device_counters:
+            end = device_sample(folder / label / "download/payload.bin")
+            device = dict(seconds=time.monotonic() - device_time, **process_delta(device_start, end))
         stop.set()
         sampler.join()
         samples.append(memory(pid))
         if not result["verified"] or result["bytes"] != peers * size or result["sha256"] != digest:
             raise RuntimeError("Receiver verification failed")
+        start = result["connection_start_sample"]
         first = result["first_payload_sample"]
         last = result["payload_complete_sample"]
         elapsed = last["monotonic"] - first["monotonic"]
         cpu_ns = last["cpu_ns"] - first["cpu_ns"]
-        if elapsed <= 0 or cpu_ns <= 0:
+        # Include work such as file read-ahead before the first byte in a separate interval.
+        full_elapsed = last["monotonic"] - start["monotonic"]
+        full_cpu_ns = last["cpu_ns"] - start["cpu_ns"]
+        if elapsed <= 0 or cpu_ns <= 0 or full_elapsed < elapsed or full_cpu_ns < cpu_ns:
             raise RuntimeError("Invalid measurement interval")
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         gauges = (storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
@@ -364,6 +402,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                     handoff_stats = handoff_totals(log, peers, handoff)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
+                    miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
+                    one_arena=label in args.one_arena, trim_startup=label in args.trim_startup,
                     drain=label in args.drain, retained=label in args.retained,
                     handoff=handoff, handoff_stats=handoff_stats, scatter_nowait=label in args.scatter_nowait,
                     drain_stats=drain_stats, diagnostic=diagnostic, pages_before=pages,
@@ -373,6 +413,9 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                     wide=label in args.wide, shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
                     nowait=label in args.nowait, resident=label in args.resident, recent=label in args.recent,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
+                    full_cpu_ns=full_cpu_ns, full_s=full_elapsed, device=device,
+                    start_read_bytes=(first["counters"]["read_bytes"] - start["counters"]["read_bytes"]
+                                      if args.os_counters else None),
                     cpu_ns=cpu_ns, payload_s=elapsed, cpu_s_gib=cpu_ns * 1e-9 * 2**30 / result["bytes"],
                     mib_s=peers * case["mib"] / elapsed, idle_kib=idle,
                     peak_kib={k: max(snapshot[k] for snapshot in samples) for k in idle},
@@ -442,6 +485,14 @@ def main():
     p.add_argument("--vector", action="append", default=[], help="Disable anonymous frames for LABEL")
     p.add_argument("--verify-chunks", action="append", default=[],
                    help="Use scoped 1 MiB verification maps for LABEL")
+    p.add_argument("--one-arena", action="append", default=[],
+                   help="Set MALLOC_ARENA_MAX=1 on this TorrentNG client")
+    p.add_argument("--trim-startup", action="append", default=[],
+                   help="Return unused glibc pages once after TorrentNG route setup")
+    p.add_argument("--miss-prefetch", action="append", default=[],
+                   help="On scattered worker reads, issue hints only on confirmed cache misses")
+    p.add_argument("--hybrid-nowait", action="append", default=[],
+                   help="Probe sequential and scattered warm reads independently")
     p.add_argument("--two-arenas", action="append", default=[],
                    help="Set MALLOC_ARENA_MAX=2 for a named TorrentNG client on glibc")
     p.add_argument("--handoff", action="append", default=[], help="LABEL=queue|wake|both for a TorrentNG client")
@@ -455,6 +506,8 @@ def main():
     p.add_argument("--client-cpus")
     p.add_argument("--request-timings", action="store_true",
                    help="Collect each peer's request-to-full-response p99, including receiver pacing")
+    p.add_argument("--device-counters", action="store_true",
+                   help="Bracket transfer and receiver verification with filesystem device totals on Linux")
     p.add_argument("--os-counters", action="store_true",
                    help="Sample Linux process syscall, storage byte, fault and user/system tick deltas at payload boundaries")
     p.add_argument("--thread-costs", action="store_true",
@@ -491,16 +544,21 @@ def main():
     if (not all(re.fullmatch("[a-zA-Z0-9_-]+", label) for label in labels)
             or len(labels) < 2 or len(labels) != len(args.client)):
         p.error("Specify at least two distinct safe client labels")
-    read_modes = [set(mode) for mode in (args.resident, args.recent, args.nowait, args.retained, args.scatter_nowait)]
+    read_modes = [set(mode) for mode in (args.resident, args.recent, args.nowait, args.retained,
+                                        args.scatter_nowait, args.hybrid_nowait)]
     if sum(map(len, read_modes)) != len(set.union(*read_modes)):
-        p.error("Choose only one of --scatter-nowait, --retained, --recent, --resident, --nowait per client")
+        p.error("Choose only one of --hybrid-nowait, --scatter-nowait, --retained, --recent, --resident, --nowait per client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
     if set(args.vector) & set(args.verify_chunks):
         p.error("Choose --vector or --verify-chunks for each client")
-    if set(args.prefetch) & set(args.adaptive_prefetch):
-        p.error("Choose --prefetch or --adaptive-prefetch for each client")
+    prefetch_modes = [set(mode) for mode in (args.prefetch, args.adaptive_prefetch, args.miss_prefetch)]
+    if sum(map(len, prefetch_modes)) != len(set.union(*prefetch_modes)):
+        p.error("Choose only one of --prefetch, --adaptive-prefetch, --miss-prefetch per client")
+    if set(args.one_arena) & set(args.two_arenas):
+        p.error("Choose one arena count per client")
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
+                  + args.hybrid_nowait + args.one_arena + args.trim_startup + args.miss_prefetch
                   + args.share + args.pace + args.wide + args.fair + args.nowait
                   + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)
     if not set(controlled) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
