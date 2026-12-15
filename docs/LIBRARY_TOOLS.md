@@ -143,3 +143,36 @@ retrying. An existing destination always blocks a retry. Keep an external
 record of completed imports if a downstream application moves the directory.
 This is a one-shot local publisher. TorrentNG's live download path is
 unchanged. Separate Sonarr and Radarr end-to-end checks are still needed.
+
+## Stage a reversible native migration
+
+Stop the source client and keep its session intact. Use a fresh absolute path
+on a private local disk. The source and destination must never write the same
+downloads concurrently.
+
+```sh
+torrentngd migrate --source qbittorrent --from /old/BT_backup \
+  --report-json /private/preview.json
+torrentngd migrate --source qbittorrent --from /old/BT_backup \
+  --apply --stage /private/try-1 --policy verify --report-json /private/result.json
+TORRENTNGD_CONFIG=/private/try-1/torrentng.toml torrentngd
+```
+
+For Transmission point `--from` at the directory containing both `torrents`
+and `resume`. Review the JSON before starting. It contains private names and
+paths, source pause state, dates, category, tags, counters, effective file
+selection, limits, target path and target state. Use `--remap OLD=NEW` if
+paths changed. Transmission low priority maps to normal. The importer treats
+its block progress as unverified. Recheck the files in TorrentNG.
+
+A stage always starts stopped with DHT disabled, a new token in the private
+config and the API on loopback port 8080. The config appears only after
+checking the database and paused count. A failed stage can leave an
+incomplete directory. Use a new directory to retry. Review tracker rules,
+global limits, renamed files, and any nonstandard layout. The importer does
+not enable source scripts, force-start or custom removal actions.
+
+To roll back, stop the staged daemon and start the old client with its
+unchanged configuration. This switches session state only. It cannot undo
+changes to shared payload files after resuming. Plain `--apply` without
+`--stage` still updates the configured destination in place.

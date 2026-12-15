@@ -36,6 +36,7 @@ REQUIRED:
     --from <DIR>       source client state directory (read only)
 
 OPTIONS:
+    --stage <DIR>      with --apply, build a new paused session in a fresh absolute directory
     --apply            perform the import (default: dry-run report only)
     --policy <P>       fast-resume trust policy: verify | trust-hints |
                        trust-all (default: trust-hints). If the source
@@ -87,6 +88,7 @@ pub struct MigrateArgs {
     pub source: MigrationSource,
     pub from: PathBuf,
     pub apply: bool,
+    pub stage: Option<PathBuf>,
     pub policy: ImportPolicy,
     pub remaps: Vec<PathRemap>,
     pub default_save_path: Option<PathBuf>,
@@ -140,6 +142,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
     let mut source: Option<MigrationSource> = None;
     let mut from: Option<PathBuf> = None;
     let mut apply = false;
+    let mut stage = None;
     let mut policy = ImportPolicy::TrustHints;
     let mut remaps = Vec::new();
     let mut default_save_path = None;
@@ -168,6 +171,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
                     Some(parse_source(&raw).ok_or_else(|| format!("unknown --source `{raw}`"))?);
             }
             "--from" => from = Some(PathBuf::from(value("--from")?)),
+            "--stage" => stage = Some(PathBuf::from(value("--stage")?)),
             "--apply" => apply = true,
             "--yes" | "-y" => assume_yes = true,
             "--trust-unclean-source" => trust_unclean_source = true,
@@ -192,10 +196,17 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
 
     let source = source.ok_or_else(|| "--source is required (try --help)".to_owned())?;
     let from = from.ok_or_else(|| "--from is required (try --help)".to_owned())?;
+    if stage
+        .as_ref()
+        .is_some_and(|p| !p.is_absolute() || config.is_some() || !apply || allow_running_source)
+    {
+        return Err("--stage requires --apply and an absolute new directory without --config or --allow-running-source".into());
+    }
     Ok(Command::Migrate(MigrateArgs {
         source,
         from,
         apply,
+        stage,
         policy,
         remaps,
         default_save_path,
@@ -349,10 +360,22 @@ struct JsonMigrationTorrent<'a> {
     completed: Option<bool>,
     resume_confidence: ResumeConfidence,
     warnings: &'a [String],
+    category: Option<&'a str>,
+    tags: &'a [String],
+    uploaded: Option<u64>,
+    downloaded: Option<u64>,
+    added_at: Option<i64>,
+    completed_at: Option<i64>,
+    paused: Option<bool>,
+    policy: &'a rt_migrate::TransferPolicy,
+    files: &'a [rt_migrate::MigrationFile],
+    target_path: String,
+    target_state: String,
 }
 
-impl<'a> From<&'a MigrationTorrent> for JsonMigrationTorrent<'a> {
-    fn from(torrent: &'a MigrationTorrent) -> Self {
+impl<'a> JsonMigrationTorrent<'a> {
+    fn project(torrent: &'a MigrationTorrent, options: &ImportOptions, stage: bool) -> Self {
+        let target = torrent.to_db_rows(options).torrent;
         Self {
             info_hash: &torrent.info_hash,
             name: &torrent.name,
@@ -362,11 +385,30 @@ impl<'a> From<&'a MigrationTorrent> for JsonMigrationTorrent<'a> {
             completed: torrent.completed,
             resume_confidence: torrent.resume_confidence,
             warnings: &torrent.warnings,
+            category: torrent.category.as_deref(),
+            tags: &torrent.tags,
+            uploaded: torrent.uploaded,
+            downloaded: torrent.downloaded,
+            added_at: torrent.added_at,
+            completed_at: torrent.completed_at,
+            paused: torrent.paused,
+            policy: &torrent.policy,
+            files: &torrent.files,
+            target_path: target.save_path,
+            target_state: if stage {
+                "stopped".into()
+            } else {
+                target.state
+            },
         }
     }
 }
 
-fn json_report(plan: &MigrationPlan) -> JsonMigrationReport<'_> {
+fn json_report<'a>(
+    plan: &'a MigrationPlan,
+    options: &ImportOptions,
+    stage: bool,
+) -> JsonMigrationReport<'a> {
     JsonMigrationReport {
         source: plan.source,
         root: &plan.root,
@@ -375,7 +417,7 @@ fn json_report(plan: &MigrationPlan) -> JsonMigrationReport<'_> {
         torrents: plan
             .torrents
             .iter()
-            .map(JsonMigrationTorrent::from)
+            .map(|t| JsonMigrationTorrent::project(t, options, stage))
             .collect(),
     }
 }
@@ -438,6 +480,9 @@ fn persist_torrent_blobs(plan: &MigrationPlan, blob_dir: &Path) -> anyhow::Resul
     let mut blobs = 0usize;
     for torrent in &plan.torrents {
         let raw = read_torrent_blob(&torrent.torrent_path)?;
+        if !torrent.matches_metainfo(&raw) {
+            bail!("source torrent changed after scanning, re-run migration");
+        }
         let destination = blob_dir.join(format!("{}.torrent", torrent.info_hash));
         rt_storage::write_file_no_follow_sync(&destination, &raw).with_context(|| {
             format!(
@@ -484,7 +529,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         added_at: now_unix(),
     };
 
-    let plan = filter_plan(
+    let mut plan = filter_plan(
         dry_run(args.source, &args.from, &options)?,
         MigrationFilter {
             only_trusted: args.only_trusted,
@@ -500,8 +545,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         println!("Report written to {}", path.display());
     }
     if let Some(path) = &args.report_json {
-        let json = serde_json::to_string_pretty(&json_report(&plan))
-            .context("serializing JSON migration report")?;
+        let json =
+            serde_json::to_string_pretty(&json_report(&plan, &options, args.stage.is_some()))
+                .context("serializing JSON migration report")?;
         std::fs::write(path, json)
             .with_context(|| format!("writing JSON report to {}", path.display()))?;
         println!("JSON report written to {}", path.display());
@@ -540,7 +586,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let config = load_config(args.config.as_deref())?;
+    let config = if let Some(root) = &args.stage {
+        if root.try_exists()? {
+            bail!("stage directory already exists, choose a new path");
+        }
+        let mut cfg = Config::default();
+        cfg.daemon.session_dir = root.join("session");
+        cfg.db.path = PathBuf::from("state.db");
+        for torrent in &mut plan.torrents {
+            torrent.paused = Some(true);
+        }
+        cfg
+    } else {
+        load_config(args.config.as_deref())?
+    };
     let db_path = config.db_path();
     let fastresume_dir = config.daemon.session_dir.join("fastresume");
 
@@ -565,6 +624,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
     }
 
+    // Reserve a private, empty destination exclusively. The configuration
+    // is the commit point and stays absent after a crash or storage failure.
+    if let Some(root) = &args.stage {
+        let parent = root.parent().context("stage needs a parent")?;
+        rt_storage::create_dir_all_no_follow(parent)?;
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(root)?;
+        rt_storage::sync_dir_no_follow(parent)?;
+    }
     if let Some(parent) = db_path.parent() {
         rt_storage::create_dir_all_no_follow(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
@@ -595,7 +668,37 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         "Fast-resume: {} state(s) written, {} skipped.",
         result.fastresume.states, result.fastresume.skipped,
     );
-    println!("Start torrentngd to resume; complete torrents skip the full recheck.");
+    if let Some(root) = &args.stage {
+        let count: i64 = conn.query_row(
+            "SELECT count(*) FROM torrents WHERE state='stopped'",
+            [],
+            |row| row.get(0),
+        )?;
+        let integrity: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        if count as usize != plan.torrents.len() || integrity != "ok" {
+            bail!("stage failed integrity or paused-count check");
+        }
+        conn.close().map_err(|(_, err)| err)?;
+        let path = |p: &Path| -> anyhow::Result<String> {
+            Ok(serde_json::to_string(
+                p.to_str().context("stage paths must be UTF-8")?,
+            )?)
+        };
+        let text=format!("[daemon]\nsession_dir={}\napi_bind=\"127.0.0.1:8080\"\n[storage]\ndownload_dir={}\n[db]\npath=\"state.db\"\n[dht]\nenabled=false\n[auth]\napi_tokens=[\"{}{}\"]\n",path(&config.daemon.session_dir)?,path(&root.join("downloads"))?,uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple());
+        let tmp = root.join("config.pending");
+        let ready = root.join("torrentng.toml");
+        rt_storage::write_file_no_follow_sync(&tmp, text.as_bytes())?;
+        let check = load_config(Some(&tmp))?;
+        if check.db_path() != db_path {
+            bail!("stage configuration points outside the new database");
+        }
+        rt_storage::sync_dir_no_follow(&config.daemon.session_dir)?;
+        rt_storage::rename_no_follow(&tmp, &ready)?;
+        rt_storage::sync_dir_no_follow(root)?;
+        println!("Staged paused. Set TORRENTNGD_CONFIG to {} with the old client stopped. Verify paths and recheck before starting. To roll back, stop this daemon and use the old configuration.",ready.display());
+    } else {
+        println!("Review imported settings and verify payloads before resuming.");
+    }
     Ok(())
 }
 
@@ -823,6 +926,7 @@ mod tests {
                 torrent_path: source,
                 resume_path: None,
                 save_path: None,
+                policy: Default::default(),
                 category: None,
                 tags: Vec::new(),
                 uploaded: None,
@@ -893,6 +997,7 @@ mod tests {
                 torrent_path: PathBuf::from(format!("{hash}.torrent")),
                 resume_path: Some(PathBuf::from(format!("{hash}.rtorrent"))),
                 save_path: Some(PathBuf::from("/data")),
+                policy: Default::default(),
                 category: None,
                 tags: Vec::new(),
                 uploaded: None,

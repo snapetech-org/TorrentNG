@@ -1,4 +1,6 @@
 pub mod export;
+mod policy;
+pub use policy::TransferPolicy;
 pub mod source_state;
 
 pub use source_state::{
@@ -177,6 +179,7 @@ impl MigrationPlan {
         for torrent in &self.torrents {
             let import = torrent.to_db_rows(options);
             rt_db::upsert_in_tx(&tx, &import.torrent)?;
+            import.policy.persist(&tx, &import.torrent.info_hash)?;
             rt_db::replace_torrent_files_in_tx(&tx, &import.torrent.info_hash, &import.files)?;
             rt_db::replace_torrent_trackers_in_tx(
                 &tx,
@@ -227,6 +230,8 @@ pub struct MigrationTorrent {
     pub added_at: Option<i64>,
     pub completed_at: Option<i64>,
     pub paused: Option<bool>,
+    #[serde(default)]
+    pub policy: TransferPolicy,
     pub tracker_activity: TrackerActivity,
     pub resume_confidence: ResumeConfidence,
     pub fastresume: Option<ImportedFastresume>,
@@ -235,6 +240,14 @@ pub struct MigrationTorrent {
 }
 
 impl MigrationTorrent {
+    /// The scan and copy can be minutes apart on a large library.
+    pub fn matches_metainfo(&self, raw: &[u8]) -> bool {
+        parse_torrent(raw).is_ok_and(|meta| {
+            migration_info_hash(&meta) == self.info_hash
+                && migration_trackers(&meta) == self.trackers
+        })
+    }
+
     pub fn to_db_rows(&self, options: &ImportOptions) -> DbTorrentImport {
         let save_path = self
             .save_path
@@ -268,6 +281,7 @@ impl MigrationTorrent {
         };
         let amount_left = self.live_amount_left(completed);
         DbTorrentImport {
+            policy: self.policy.clone(),
             torrent: TorrentRow {
                 info_hash: self.info_hash.clone(),
                 name: self.name.clone(),
@@ -685,6 +699,7 @@ impl DbImportPlan {
         let tx = conn.transaction()?;
         for import in &self.torrents {
             rt_db::upsert_in_tx(&tx, &import.torrent)?;
+            import.policy.persist(&tx, &import.torrent.info_hash)?;
             rt_db::replace_torrent_files_in_tx(&tx, &import.torrent.info_hash, &import.files)?;
             rt_db::replace_torrent_trackers_in_tx(
                 &tx,
@@ -707,6 +722,7 @@ impl DbImportPlan {
 
 #[derive(Debug, Clone)]
 pub struct DbTorrentImport {
+    pub policy: TransferPolicy,
     pub torrent: TorrentRow,
     pub files: Vec<TorrentFileRow>,
     pub trackers: Vec<TorrentTrackerRow>,
@@ -733,6 +749,8 @@ struct ResumeData {
     file_priorities: Vec<i32>,
     file_wanted: Vec<bool>,
     file_completed_bytes: Vec<u64>,
+    policy: TransferPolicy,
+    warnings: Vec<String>,
     tracker_activity: TrackerActivity,
     confidence: ResumeConfidence,
     pieces: Option<Vec<PieceState>>,
@@ -1076,6 +1094,7 @@ fn migration_torrent_from_path(
         warnings.push("missing resume sidecar; import will require verification".to_owned());
     }
 
+    warnings.append(&mut resume.warnings);
     let trackers = migration_trackers(&meta);
     let mut files = migration_files(&meta);
 
@@ -1177,6 +1196,7 @@ fn migration_torrent_from_path(
         added_at: resume.added_at,
         completed_at: resume.completed_at,
         paused: resume.paused,
+        policy: resume.policy,
         tracker_activity: resume.tracker_activity,
         resume_confidence: confidence,
         fastresume,
@@ -1660,6 +1680,8 @@ fn resume_from_bencode(value: &BValue<'_>, piece_count: u64) -> ResumeData {
             b"addedAt".as_slice(),
             b"added_on".as_slice(),
             b"time_added".as_slice(),
+            b"added_time",
+            b"added-date",
         ],
     );
     resume.completed_at = first_bencode_i64(
@@ -1670,6 +1692,8 @@ fn resume_from_bencode(value: &BValue<'_>, piece_count: u64) -> ResumeData {
             b"completion_on".as_slice(),
             b"completed_on".as_slice(),
             b"time_completed".as_slice(),
+            b"completed_time",
+            b"done-date",
         ],
     );
     resume.paused = first_bencode_bool(
@@ -1712,10 +1736,38 @@ fn resume_from_bencode(value: &BValue<'_>, piece_count: u64) -> ResumeData {
             b"fileProgress".as_slice(),
         ],
     );
+    resume.completed_at = resume.completed_at.filter(|t| *t > 0);
+    resume.policy = TransferPolicy::read(value, &mut resume.warnings);
+    // Transmission's low/normal/high are -1/0/1. Only DND disables a file.
+    if value.get(b"dnd").is_some() || value.get(b"speed-limit-down").is_some() {
+        resume.file_wanted = first_bencode_bool_list(value, &[b"dnd"])
+            .into_iter()
+            .map(|disabled| !disabled)
+            .collect();
+        if resume.file_priorities.contains(&-1) {
+            resume
+                .warnings
+                .push("Low priority maps to normal. Unwanted files remain disabled.".into());
+        }
+        for priority in &mut resume.file_priorities {
+            *priority = if *priority > 0 { 2 } else { 1 };
+        }
+    }
     resume.tracker_activity = tracker_activity_from_bencode(value);
     resume.pieces = libtorrent_piece_states(value, piece_count)
         .or_else(|| transmission_piece_states(value))
         .or_else(|| nested_piece_states(value));
+    if value
+        .get(b"progress")
+        .and_then(|p| p.get(b"blocks"))
+        .is_some()
+    {
+        resume.pieces = None;
+        resume.completed = None;
+        resume
+            .warnings
+            .push("Transmission block progress needs a piece recheck.".into());
+    }
     resume.partial_pieces = libtorrent_partial_pieces(value);
     resume.clean_shutdown =
         first_bencode_bool(value, &[b"clean_shutdown".as_slice(), b"clean".as_slice()])
@@ -1828,12 +1880,16 @@ fn libtorrent_partial_pieces(value: &BValue<'_>) -> Vec<PartialPieceState> {
 
 fn transmission_piece_states(value: &BValue<'_>) -> Option<Vec<PieceState>> {
     let progress = value.get(b"progress").unwrap_or(value);
+    // A Transmission block can be smaller than one torrent piece. Never
+    // trust a block bitmap (or the ASCII all/none sentinels) as piece hashes.
+    if progress.get(b"blocks").is_some() {
+        return None;
+    }
     for key in [
         b"bitfield".as_slice(),
         b"have".as_slice(),
         b"completed".as_slice(),
         b"complete".as_slice(),
-        b"blocks".as_slice(),
         b"valid".as_slice(),
     ] {
         if let Some(bitfield) = progress.get(key).and_then(BValue::as_bytes) {
@@ -2924,6 +2980,12 @@ mod tests {
                 BValue::Bytes(dir.path().as_os_str().as_encoded_bytes()),
             ),
             (b"qBt-category".as_slice(), BValue::Bytes(b"books")),
+            (b"qBt-ratioLimit", BValue::Int(2350)),
+            (b"qBt-seedingTimeLimit", BValue::Int(105)),
+            (b"qBt-inactiveSeedingTimeLimit", BValue::Int(25)),
+            (b"seeding_time", BValue::Int(51)),
+            (b"download_rate_limit", BValue::Int(234567)),
+            (b"sequential_download", BValue::Int(1)),
             (b"qBt-tags".as_slice(), BValue::Bytes(b"imported,archive")),
             (b"total_uploaded".as_slice(), BValue::Int(10)),
             (b"total_downloaded".as_slice(), BValue::Int(12)),
@@ -2947,6 +3009,22 @@ mod tests {
         assert_eq!(state.pieces, vec![PieceState::Valid]);
         assert_eq!(state.file_hints.len(), 1);
         assert_eq!(state.uploaded_bytes, 10);
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        rt_db::migrate(&conn).unwrap();
+        plan.apply_to_db(&mut conn, &ImportOptions::default())
+            .unwrap();
+        let row = rt_db::get_torrent_limits(&conn, &torrent.info_hash).unwrap();
+        assert_eq!(row.seed_ratio_limit, Some(2.35));
+        assert_eq!(row.seed_idle_limit, Some(25));
+        assert_eq!(row.seed_time_limit, Some(105));
+        assert_eq!(row.download_limit, Some(234567));
+        assert!(row.sequential_download);
+        let ms: i64 = conn
+            .query_row("SELECT active_ms FROM torrent_seed_clock", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(ms, 51000);
         assert_eq!(state.downloaded_bytes, 12);
     }
 
@@ -2974,6 +3052,7 @@ mod tests {
             added_at: None,
             completed_at: None,
             paused: Some(true),
+            policy: Default::default(),
             tracker_activity: TrackerActivity::default(),
             resume_confidence: ResumeConfidence::Trusted,
             fastresume: Some(ImportedFastresume {
@@ -3014,6 +3093,7 @@ mod tests {
             added_at: Some(10),
             completed_at: Some(20),
             paused: Some(false),
+            policy: Default::default(),
             tracker_activity: TrackerActivity::default(),
             resume_confidence: ResumeConfidence::None,
             fastresume: None,
@@ -3048,6 +3128,7 @@ mod tests {
             added_at: Some(10),
             completed_at: Some(20),
             paused: Some(false),
+            policy: Default::default(),
             tracker_activity: TrackerActivity::default(),
             resume_confidence: ResumeConfidence::None,
             fastresume: Some(ImportedFastresume {
@@ -4035,6 +4116,47 @@ mod tests {
         assert_eq!(torrent.resume_path.as_deref(), Some(resume_path.as_path()));
         assert_eq!(torrent.resume_confidence, ResumeConfidence::Trusted);
         assert_eq!(torrent.completed, Some(true));
+    }
+
+    #[test]
+    fn transmission_normal_priority_is_wanted_and_blocks_are_not_pieces() {
+        let value = BValue::Dict(vec![
+            (
+                b"dnd",
+                BValue::List(vec![BValue::Int(0), BValue::Int(1), BValue::Int(0)]),
+            ),
+            (
+                b"priority",
+                BValue::List(vec![BValue::Int(0), BValue::Int(1), BValue::Int(-1)]),
+            ),
+            (
+                b"progress",
+                BValue::Dict(vec![
+                    (b"blocks", BValue::Bytes(b"none")),
+                    (b"pieces", BValue::Bytes(b"all")),
+                ]),
+            ),
+            (
+                b"ratio-limit",
+                BValue::Dict(vec![
+                    (b"ratio-limit", BValue::Bytes(b"2.350000")),
+                    (b"ratio-mode", BValue::Int(1)),
+                ]),
+            ),
+            (
+                b"speed-limit-down",
+                BValue::Dict(vec![
+                    (b"speed-Bps", BValue::Int(234000)),
+                    (b"use-speed-limit", BValue::Int(1)),
+                ]),
+            ),
+        ]);
+        let data = resume_from_bencode(&value, 1);
+        assert_eq!(data.file_wanted, vec![true, false, true]);
+        assert_eq!(data.file_priorities, vec![1, 2, 1]);
+        assert!(data.pieces.is_none() && data.completed.is_none());
+        assert_eq!(data.policy.ratio, Some(2.35));
+        assert_eq!(data.policy.download_bytes_per_second, Some(234000));
     }
 
     #[test]
