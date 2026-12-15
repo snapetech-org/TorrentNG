@@ -7,7 +7,7 @@ metainfo, fastresume state, config, and operator-owned certification artifacts.
 
 - TorrentNG-client `config.toml` and any environment file that provides
   `TORRENTNGD_CONFIG`, API tokens, storage roots, and listen ports.
-- The TorrentNG-client session directory containing `torrentng.db`, stored `.torrent`
+- The TorrentNG-client session directory containing `state.db`, stored `.torrent`
   blobs, fastresume state, and job/event state.
 - Storage-root metadata if deployed separately from payload files.
 - Certification reports under `certification/reports/` for release evidence.
@@ -16,13 +16,57 @@ Payload files do not need to be copied for a client-state backup if they are on
 durable storage and paths will be restored unchanged. Back them up separately
 according to the storage platform policy.
 
-## Online Backup
+## Encrypted snapshots
+
+Run the commands below under the same account as the daemon and from its
+working directory if the configured session directory is relative. Use
+Python 3.11 or newer and install `pyrage==1.4.0` in a virtual environment.
+Run `inspect` first. The database defaults to `state.db` inside the session
+directory. An absolute `db.path` overrides that location. A relative
+`db.path` is resolved under the session directory. The token file is relative
+to the configuration file.
+
+Stop the daemon for a consistent snapshot across SQLite, metadata and resume
+files. The tool uses SQLite's backup API, checks the database, compares the
+file inventory and rejects detected changes. These checks cannot make a live
+multi-file copy atomic. Allow space for private temporary plaintext files and
+the encrypted output. Keep your private key off the backup volume. On systems
+without POSIX permissions, restrict access to the key directory yourself.
+
+```sh
+python3 scripts/tng_state.py inspect /config/config.toml
+python3 scripts/tng_state.py keygen /private/torrentng.key
+# Substitute the public recipient printed by keygen. Reuse it for later backups.
+python3 scripts/tng_state.py backup /config/config.toml /backup/library.age --recipient "$RECIPIENT"
+python3 scripts/tng_state.py verify /backup/library.age --identity /private/torrentng.key
+python3 scripts/tng_state.py restore /backup/library.age /recovery/staged --identity /private/torrentng.key
+```
+
+The archive contains the actual configuration, configured token file,
+session authentication files, peer identity suffix, database, active torrent
+metadata, fastresume files, and a versioned checksum manifest. It omits
+payload data, quarantine, lock files, transient process state, external
+environment variables and separately managed secrets. The archive name
+must be new. The destination filesystem must support hard links to publish
+a finished archive without replacing an existing one.
+
+Verification decrypts into a private temporary directory. Restore verifies
+all entries, checks the database and compares the torrent count, then moves
+the result to a new directory under an existing parent. It cannot overwrite
+a running installation. Review `original-config.toml.txt` before installing it.
+Place the staged `state.db` and optional `api_tokens_file` at the paths shown
+in the configuration. Keep the old installation stopped and retain a rollback
+copy. Do not run two clients with the same peer identity or write to the
+same payload concurrently. Verify paths and sample hashes before resuming.
+Delete the plaintext staging copy after recovery.
+
+## Manual backup with default paths
 
 Use SQLite's online backup support or stop writes briefly before copying. Do not
 copy a hot WAL database by copying only the main `.db` file.
 
 ```sh
-sqlite3 /config/session/torrentng.db ".backup '/backup/torrentng.db'"
+sqlite3 /config/session/state.db ".backup '/backup/state.db'"
 rsync -a /config/session/torrents/ /backup/torrents/
 rsync -a /config/session/fastresume/ /backup/fastresume/
 cp /config/config.toml /backup/config.toml
@@ -91,7 +135,7 @@ the persisted identity is verified; it contains private application state.
 
 1. Stop `torrentngd`.
 2. Move the current session directory aside.
-3. Restore `torrentng.db`, torrent blobs, fastresume state, and config.
+3. Restore `state.db`, torrent blobs, fastresume state, and config.
 4. Start `torrentngd`.
 5. Check `/health`, `/api/v1/torrents`, and the qBit compatibility list.
 6. Run targeted rechecks only for torrents whose payload paths changed.
