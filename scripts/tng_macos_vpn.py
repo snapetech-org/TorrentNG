@@ -3,7 +3,6 @@
 import argparse
 import ipaddress
 import os
-import pwd
 import re
 import signal
 import subprocess
@@ -114,6 +113,8 @@ def readback():
 def supervise(args):
     if sys.platform != "darwin" or os.getuid() != 0:
         raise RuntimeError("Run only as root on a dedicated macOS service host")
+    import pwd
+
     account = pwd.getpwnam("_torrentng")
     if account.pw_uid == 0 or 80 in os.getgrouplist(account.pw_name, account.pw_gid):
         raise RuntimeError("Use an unprivileged _torrentng account")

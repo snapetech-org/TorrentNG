@@ -42,3 +42,43 @@ The guest was forcibly stopped during scratch writes and booted again with
 the same disk. Host disk caches remained powered. This exercises client and
 server restart together. It leaves physical controller cache loss, a
 separate NAS outage during a peer download and SMB hardware unqualified.
+
+## Commercial provider disconnect
+
+Run [the tracker observer](../scripts/qualify_provider.py) on a separate
+trusted lab host outside the tunnel. Use an empty, disposable daemon with
+the [native protection](NATIVE_VPN.md) enabled. Disable other jobs. Use an
+independent management network for the API. The test needs administrator
+access on that disposable daemon. Keep its token in a private file.
+
+Use a dedicated HTTPS listener with a valid certificate. The name must
+resolve directly to the observer over one address family. Do not put a
+proxy, CDN or source filter in front of it. Supply the expected public
+VPN exit independently, repeating the flag for allowed reconnect addresses.
+Replace the example addresses and names.
+
+```sh
+python3 scripts/qualify_provider.py --url https://lab-client.example \
+  --token-file lab.token --test-folder /srv/empty-lab \
+  --bind 0.0.0.0 --port 9443 --origin https://v4.observer.example:9443 \
+  --cert chain.pem --key private.pem --exit-ip 192.0.2.2
+```
+
+Change the provider connection only at the prompts. The controller
+creates private torrents with unique info hashes and no peers. It observes
+the socket source, ignoring forwarded headers. A fresh announce is required
+on each side of a 30-second outage. During the outage, an active client
+must accept new work and reannounce requests without reaching the observer.
+For services designed to stop on disconnect, add `--expect-stop`. In this
+mode the direct API listener must refuse connections during the outage.
+Confirm service shutdown independently. After reconnecting, restart the
+guarded service if necessary before confirming. Unexpected sources fail
+even during transitions. The controller removes its torrent records without
+deleting data. Check for leftovers after an interrupted run.
+
+Repeat with an IPv6-only name and IPv6 exit if supported. Preserve separate
+physical-interface observations for DNS, TCP, UDP, existing peer connections
+and the unsupported address family. A quiet tracker alone cannot qualify
+these paths. The Linux loopback regression deliberately keeps the daemon
+online and confirms that an outage announce fails the test. It uses no
+commercial service.
