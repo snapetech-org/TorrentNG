@@ -167,6 +167,14 @@ passed all four first-run checks with NVDA. It used a software OpenGL
 renderer on the hosted display. The job drove the native app, checked the
 OS password flag and inspected speech output before and after refocusing.
 
+The [first macOS 15 test](https://github.com/snapetech-org/TorrentNG/actions/runs/49580996458/job/152672051804)
+failed to observe a fresh announcement for the remote option. The
+[revised check](https://github.com/snapetech-org/TorrentNG/actions/runs/49591718862)
+samples VoiceOver after each key. It labels descriptions requested from
+VoiceOver separately when automatic announcements lack a field name. A
+prompted description tests keyboard access. Record spontaneous speech
+separately when qualifying the user experience.
+
 For a local run use a disposable English test account with a graphical
 session. Build Desktop first. Use Node 24 or newer in `scripts/readers`.
 The setup tool changes reader preferences. On Mac grant Accessibility and
