@@ -209,7 +209,8 @@ test('desktop renders torrent workspace and table rows', async ({ page, isMobile
   await expect(page.getByRole('row', { name: 'TorrentNG fixture 010' })).toBeVisible()
   await expect(page.getByRole('button', { name: /Sort by Name/i })).toBeVisible()
   await page.getByLabel(/Select TorrentNG fixture 001/i).first().click()
-  await expect(page.getByText('1 selected').first()).toBeVisible()
+  const toolbar = page.getByRole('toolbar', { name: 'Torrent actions' })
+  await expect(toolbar.getByRole('status', { name: '1 selected torrent' })).toBeVisible()
 })
 
 test('single-torrent detail panel exposes the dock position selector', async ({ page, isMobile }) => {

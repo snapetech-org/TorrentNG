@@ -1845,7 +1845,8 @@ summary:hover {
   .tng-more[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
   .tng-quick { margin-inline-start: auto; }
   .tng-find-symbol { display: inline; font-size: 24px; line-height: 1; }
-  .tng-find-title, .tng-shell[data-more="false"] .tng-topbar .tng-more ~ *,
+  .tng-find-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .tng-shell[data-more="false"] .tng-topbar .tng-more ~ *,
   .tng-shell[data-more="false"] .tng-savedviews,
   .tng-shell[data-more="false"] .tng-filterbar-chips:has(.tng-filter-chip-muted:only-child) { display: none !important; }
   .tng-list-controls { display: contents; }

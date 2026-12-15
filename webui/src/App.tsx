@@ -1038,7 +1038,7 @@ export function App() {
             </button>
           ))}
         </nav>
-        <button type="button" className="tng-picker-open tng-quick" aria-label={t('Find a torrent or action')} aria-keyshortcuts="Control+k Meta+k"
+        <button type="button" className="tng-picker-open tng-quick" aria-keyshortcuts="Control+k Meta+k"
           onClick={() => setFindOpen(true)} title={t('Find a torrent or action') + ' (Ctrl/⌘ K)'}>
           <span className="tng-find-symbol" aria-hidden="true">⌕</span><span className="tng-find-title">{t('Search')}</span> <kbd aria-hidden="true">Ctrl/⌘ K</kbd>
         </button>

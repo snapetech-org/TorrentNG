@@ -1052,7 +1052,7 @@ export function TorrentTable({
                   padding: '0 7px', borderRadius: 4,
                   border: `1px solid color-mix(in srgb, ${color} 45%, var(--border))`,
                   background: `color-mix(in srgb, ${color} 12%, transparent)`,
-                  color, fontSize: 10, fontWeight: 700,
+                  color: isSelected || isDetail ? 'var(--text)' : color, fontSize: 10, fontWeight: 700,
                 }}>
                   {localize(labelSource)}
                 </span>
