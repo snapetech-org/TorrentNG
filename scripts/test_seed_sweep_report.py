@@ -206,6 +206,26 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "allocator"):
             sweep.report(rows, "new", ["new", "old"], 10, [1])
 
+    def test_device_and_connection_windows_must_contain_the_entire_payload(self):
+        rows = sample()
+        for row in rows:
+            row.update(full_s=3, full_cpu_ns=row["cpu_ns"],
+                       device=dict(seconds=3.1, read_ios=1, read_bytes=512, read_ms=1,
+                                   write_ios=1, write_bytes=512, busy_ms=1, weighted_ms=2))
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for change in (dict(full_s=1), dict(full_cpu_ns=1), dict(full_s=float("nan")),
+                       dict(start_read_bytes=1), dict(device=None),
+                       dict(device=dict(rows[0]["device"], seconds=2.9)),
+                       dict(device=dict(rows[0]["device"], read_ios=-1))):
+            broken = copy.deepcopy(rows)
+            broken[0].update(change)
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["new", "old"], 10, [1])
+        for key in ("device", "full_s", "full_cpu_ns"):
+            del rows[0][key]
+        with self.assertRaises(ValueError):
+            sweep.report(rows, "new", ["new", "old"], 10, [1])
+
     def test_request_order_may_change_by_round_but_never_by_client(self):
         rows = sample()
         for row in rows:
@@ -220,7 +240,8 @@ class SweepReport(unittest.TestCase):
     def test_all_clients_must_sample_reads_at_the_same_payload_offset(self):
         rows = sample()
         for row in rows:
-            row.update(start_read_bytes=15, checkpoint_read_bytes=31, read_checkpoint_mib=4,
+            row.update(full_s=3, full_cpu_ns=row["cpu_ns"] + 1, start_read_bytes=15,
+                       checkpoint_read_bytes=31, read_checkpoint_mib=4,
                        process=dict(ticks_per_second=100, user_ticks=12, system_ticks=10, syscr=10, syscw=4,
                                     minor_faults=1, major_faults=0, read_bytes=16, write_bytes=0))
         sweep.report(rows, "new", ["old", "new"], 10, [1])

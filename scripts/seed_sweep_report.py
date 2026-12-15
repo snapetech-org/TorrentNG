@@ -38,6 +38,34 @@ def validate_counters(counters):
         raise ValueError("Invalid process counters")
 
 
+def validate_transfer_window(row, counters):
+    # Older sweeps have only payload clocks. Keep those comparable to each
+    # other, but reject partially collected new clocks or mixed instruments.
+    full = "full_cpu_ns" in row or "full_s" in row
+    start = row.get("start_read_bytes")
+    if full:
+        if (type(row.get("full_cpu_ns")) is not int or row["full_cpu_ns"] < row["cpu_ns"]
+                or type(row.get("full_s")) not in (int, float) or not math.isfinite(row["full_s"])
+                or row["full_s"] < row["payload_s"]):
+            raise ValueError("Invalid connection-to-payload interval")
+        if counters is not None and "read_bytes" in counters:
+            if type(start) is not int or start < 0:
+                raise ValueError("Missing pre-payload process read count")
+        elif start is not None:
+            raise ValueError("No matching payload read count")
+    elif start is not None:
+        raise ValueError("Missing connection sample")
+    device = row.get("device")
+    if device is not None:
+        fields = {"read_ios", "read_bytes", "read_ms", "write_ios", "write_bytes", "busy_ms", "weighted_ms"}
+        if (not full or not isinstance(device, dict) or set(device) != fields | {"seconds"}
+                or any(type(device[k]) is not int or device[k] < 0 for k in fields)
+                or type(device["seconds"]) not in (int, float) or not math.isfinite(device["seconds"])
+                or device["seconds"] < row["full_s"]):
+            raise ValueError("Invalid device counters or interval")
+    return full, device is not None
+
+
 def validate_threads(threads, cpu_ns):
     keys = {"count", "cpu_ns", "runqueue_ns", "voluntary", "involuntary"}
     if (not isinstance(threads, dict) or set(threads) != {"groups", "sample_ns", "residual_ns", "unmatched"}
@@ -169,6 +197,7 @@ def report(rows, candidate, labels, repeats, cases):
         if threads is not None:
             validate_threads(threads, row["cpu_ns"])
         timings = row.get("request_timings")
+        window = validate_transfer_window(row, counters)
         checkpoint = row.get("read_checkpoint_mib", 0)
         measured = row.get("checkpoint_read_bytes")
         if (type(checkpoint) is not int or not 0 <= checkpoint < spec["mib"]
@@ -186,7 +215,7 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Unmatched request order")
         context = (threads is not None, spec, row["fixture_sha256"], row["seed"], row["client_cpus"],
                    (counters["ticks_per_second"], "read_bytes" in counters) if counters is not None else None,
-                   checkpoint, row.get("device") is not None, vary, timings is not None)
+                   checkpoint, window, vary, timings is not None)
         if not row["fixture_sha256"] or context != config.setdefault(case, context):
             raise ValueError("Different fixture or workload in the same case")
         if row["bytes"] != spec["mib"] * 2**20 * spec["peers"]:
