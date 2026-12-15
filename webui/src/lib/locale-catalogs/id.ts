@@ -1,4 +1,10 @@
 export const UI_LABELS: Record<string, string> = {
+  "Private trackers": "Pelacak privat",
+  "Use a secure connection and select 1–256 private torrents. Both HTTPS URLs must use the same host and port. Each change is saved separately.": "Gunakan koneksi aman dan pilih 1–256 torrent privat. Kedua URL HTTPS harus memiliki host dan port yang sama. Setiap perubahan disimpan secara terpisah.",
+  "Tier {tier}": "Tingkat {tier}",
+  "Apply tracker changes": "Terapkan perubahan pelacak",
+  "Check the current trackers before retrying. Some changes may have been saved.": "Periksa pelacak saat ini sebelum mencoba lagi. Sebagian perubahan mungkin telah disimpan.",
+  "Preview failed. Check that each private torrent uses the exact old URL once.": "Pratinjau gagal. Pastikan URL lama yang sama persis hanya muncul sekali di setiap torrent privat.",
   "(optional)": "(opsional)",
   "(required)": "(diperlukan)",
   "). The selected backend manages its own resume state, so a power loss is handled by that client’s own recovery.": "). Backend yang dipilih mengelola status lanjutannya sendiri, jadi pemulihan setelah listrik padam ditangani oleh klien tersebut.",

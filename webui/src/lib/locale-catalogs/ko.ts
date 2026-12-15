@@ -1,4 +1,10 @@
 export const UI_LABELS: Record<string, string> = {
+  "Private trackers": "비공개 트래커",
+  "Use a secure connection and select 1–256 private torrents. Both HTTPS URLs must use the same host and port. Each change is saved separately.": "보안 연결을 사용해 비공개 토렌트 1~256개를 선택하세요. 두 HTTPS URL의 호스트와 포트가 같아야 합니다. 변경 사항은 각각 따로 저장됩니다.",
+  "Tier {tier}": "계층 {tier}",
+  "Apply tracker changes": "트래커 변경 사항 적용",
+  "Check the current trackers before retrying. Some changes may have been saved.": "다시 시도하기 전에 현재 트래커를 확인하세요. 일부 변경 사항이 저장되었을 수 있습니다.",
+  "Preview failed. Check that each private torrent uses the exact old URL once.": "미리보기에 실패했습니다. 비공개 토렌트마다 기존 URL과 정확히 일치하는 항목이 하나만 있는지 확인하세요.",
   "(optional)": "(선택)",
   "(required)": "(필수)",
   "). The selected backend manages its own resume state, so a power loss is handled by that client’s own recovery.": "). 선택한 백엔드는 자체 재개 상태를 관리하므로 정전 시 복구도 해당 클라이언트가 담당합니다.",

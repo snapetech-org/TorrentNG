@@ -1,4 +1,10 @@
 export const UI_LABELS: Record<string, string> = {
+  "Private trackers": "Private Tracker",
+  "Use a secure connection and select 1–256 private torrents. Both HTTPS URLs must use the same host and port. Each change is saved separately.": "Über eine sichere Verbindung 1–256 private Torrents auswählen. Beide HTTPS-Adressen müssen denselben Host und Port verwenden. Jede Änderung wird einzeln gespeichert.",
+  "Tier {tier}": "Stufe {tier}",
+  "Apply tracker changes": "Tracker-Änderungen anwenden",
+  "Check the current trackers before retrying. Some changes may have been saved.": "Vor dem nächsten Versuch die aktuellen Tracker prüfen. Einige Änderungen wurden möglicherweise gespeichert.",
+  "Preview failed. Check that each private torrent uses the exact old URL once.": "Vorschau fehlgeschlagen. Die alte URL muss in jedem privaten Torrent genau einmal und unverändert vorkommen.",
   "(optional)": "(fakultativ)",
   "(required)": "(erforderlich)",
   "). The selected backend manages its own resume state, so a power loss is handled by that client’s own recovery.": "). Das ausgewählte Backend verwaltet seinen eigenen Wiederaufnahmestatus. Bei einem Stromausfall übernimmt daher die Wiederherstellung dieses Clients.",

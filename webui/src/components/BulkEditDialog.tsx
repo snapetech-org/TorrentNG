@@ -1,3 +1,4 @@
+import { PrivateTrackers } from './PrivateTrackers'
 import { LocalizedErrorText, LocalizedText } from '../lib/LocalizedText'
 import { selectedTorrentCountSource, useInterfaceLanguage } from '../lib/interfaceLocale'
 import { getRegionalLocale } from '../lib/localeFormat'
@@ -132,6 +133,7 @@ export function BulkEditDialog({ hashes, playbackOnly, onClose }: Props) {
                 ))} style={smallButton('#93c5fd', busy)}><LocalizedText source="Apply" /></button>
               </div>
             </Field>
+            <PrivateTrackers hashes={hashes} busy={busy} setBusy={setBusy} inputStyle={INPUT} buttonStyle={smallButton} />
           </>}
 
           <div className="tng-form-card" style={{

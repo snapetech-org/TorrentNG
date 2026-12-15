@@ -108,8 +108,10 @@ pub(super) async fn rotate(
     }
     let receipt = URL_SAFE_NO_PAD.encode(digest.finalize());
     let Some(confirm) = req.confirm else {
-        return Json(json!({"site":origin.0,"port":origin.1,"selection":preview,"receipt":receipt}))
-            .into_response();
+        return Json(
+            json!({"site":origin.0,"port":origin.1,"selection":preview,"receipt":receipt}),
+        )
+        .into_response();
     };
     if receipt != confirm {
         return Code::CONFLICT.into_response();

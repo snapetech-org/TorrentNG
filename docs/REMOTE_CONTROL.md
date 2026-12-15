@@ -71,6 +71,21 @@ The [Bridge](BRIDGE_GRANTS.md) has a separate credential store and scope set.
 
 ## Review private tracker rotations
 
+### In the WebUI
+
+Connect directly to the native daemon through HTTPS or loopback. Select
+the private torrents, open **Edit selected** and expand **Private trackers**.
+Paste the exact existing and replacement HTTPS announce URLs into the
+masked fields. Both must use the same host and port. Preview the site,
+hashes and tiers, then choose **Apply tracker changes**. Editing either URL
+discards the review. The form clears both fields after an apply attempt.
+A partial result lists confirmed hashes and the first hash to inspect.
+After any interruption, check the current tracker list before retrying.
+The WebUI does not write the URLs to browser storage. Decline any password
+manager prompts to save these fields.
+
+### From a file
+
 Place the server URL, exact old and new announce URLs and selected private
 torrent hashes in a private JSON file. Use the real full URLs only in that
 file. No wildcard replacement is performed.

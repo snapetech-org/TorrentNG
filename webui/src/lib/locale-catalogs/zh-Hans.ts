@@ -1,4 +1,10 @@
 export const UI_LABELS: Record<string, string> = {
+  "Private trackers": "私有 Tracker",
+  "Use a secure connection and select 1–256 private torrents. Both HTTPS URLs must use the same host and port. Each change is saved separately.": "请使用安全连接并选择 1–256 个私有种子。两个 HTTPS 地址必须使用相同的主机和端口。每项更改都单独保存。",
+  "Tier {tier}": "层级 {tier}",
+  "Apply tracker changes": "应用 Tracker 更改",
+  "Check the current trackers before retrying. Some changes may have been saved.": "请先检查当前的 Tracker 再重试。部分更改可能已保存。",
+  "Preview failed. Check that each private torrent uses the exact old URL once.": "预览失败。请检查每个私有种子中是否有且仅有一个与旧地址完全相同的地址。",
   "(optional)": "(可选)",
   "(required)": "(必须)",
   "). The selected backend manages its own resume state, so a power loss is handled by that client’s own recovery.": "）。所选后端会管理自己的恢复状态，因此断电时由该客户端自身负责恢复。",
