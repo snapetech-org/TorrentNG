@@ -236,6 +236,36 @@ fn install_panic_payload_redacting_hook() {
     }));
 }
 
+// Keep the macOS startup protocol covered on every test runner.
+#[cfg(any(target_os = "macos", test))]
+fn pf_preflight(
+    adapter: &str,
+    supervisor: Option<&str>,
+    mut pipe: impl std::io::Read,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        supervisor == Some(adapter),
+        "start with the macOS PF supervisor"
+    );
+    let mut preflight = [0u8; 4];
+    pipe.read_exact(&mut preflight)?;
+    anyhow::ensure!(preflight == *b"PF1\n", "PF preflight missing");
+    Ok(())
+}
+
+#[test]
+fn pf_requires_the_configured_tunnel_and_a_complete_handshake() {
+    for (supervisor, message) in [
+        (None, "PF1\n"),
+        (Some("utun5"), "PF1\n"),
+        (Some("utun3"), "PF"),
+        (Some("utun3"), "PF2\n"),
+    ] {
+        assert!(pf_preflight("utun3", supervisor, message.as_bytes()).is_err());
+    }
+    assert!(pf_preflight("utun3", Some("utun3"), "PF1\n".as_bytes()).is_ok());
+}
+
 fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     disable_transparent_huge_pages();
@@ -350,13 +380,11 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         {
             use std::io::Read;
-            anyhow::ensure!(
-                std::env::var("TNG_PF_SUPERVISED").as_deref() == Ok(adapter.as_str()),
-                "start with the macOS PF supervisor"
-            );
-            let mut preflight = [0u8; 4];
-            std::io::stdin().read_exact(&mut preflight)?;
-            anyhow::ensure!(preflight == *b"PF1\n", "PF preflight missing");
+            pf_preflight(
+                adapter,
+                std::env::var("TNG_PF_SUPERVISED").ok().as_deref(),
+                std::io::stdin(),
+            )?;
             // The supervisor owns the only write end. Do not orphan an
             // unsupervised process if it is killed or loses its PF monitor.
             std::thread::Builder::new()

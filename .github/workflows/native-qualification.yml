@@ -106,9 +106,41 @@ jobs:
         run: |
           cd scripts
           sudo -n "$(command -v python3)" -m unittest -v test_macos_vpn
+      - name: Check profile binding in the macOS Keychain
+        if: "!cancelled() && runner.os == 'macOS' && steps.native.outcome == 'success'"
+        run: |
+          export TORRENTNG_VAULT_FIXTURE
+          TORRENTNG_VAULT_FIXTURE="https://fixture.invalid/$(uuidgen)/Team"
+          security add-generic-password -s TorrentNG -a "$TORRENTNG_VAULT_FIXTURE" -w fixture-token -T /usr/bin/security
+          trap 'security delete-generic-password -s TorrentNG -a "$TORRENTNG_VAULT_FIXTURE"' EXIT
+          cargo test --locked --manifest-path crates/torrentng-desktop/Cargo.toml --lib profiles::tests::platform_vault_fixture -- --ignored --exact
+      - name: Check profile binding in Windows Credential Manager
+        if: "!cancelled() && runner.os == 'Windows' && steps.native.outcome == 'success'"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TORRENTNG_VAULT_FIXTURE = "https://fixture.invalid/$([Guid]::NewGuid())/Team"
+          $bytes = [System.Text.Encoding]::UTF8.GetBytes($env:TORRENTNG_VAULT_FIXTURE)
+          $digest = [System.Security.Cryptography.SHA256]::HashData($bytes)
+          $target = 'TorrentNG:' + [Convert]::ToHexString($digest).ToLowerInvariant()
+          cmdkey.exe "/generic:$target" /user:fixture /pass:fixture-token
+          if ($LASTEXITCODE) { throw 'Could not create the fixture credential' }
+          try {
+            cargo test --locked --manifest-path crates/torrentng-desktop/Cargo.toml --lib profiles::tests::platform_vault_fixture -- --ignored --exact
+            if ($LASTEXITCODE) { throw 'Credential binding test failed' }
+          } finally {
+            cmdkey.exe "/delete:$target"
+            if ($LASTEXITCODE) { throw 'Fixture cleanup failed' }
+          }
+      - name: Exercise the private tracker editor against the native daemon
+        if: "!cancelled() && steps.native.outcome == 'success'"
+        run: |
+          export TORRENTNGD_BIN="$PWD/target/debug/torrentngd$EXT"
+          if [[ "$PLATFORM" == windows ]]; then TORRENTNGD_BIN="$(cygpath -w "$TORRENTNGD_BIN")"; fi
+          cargo test --locked --manifest-path crates/torrentng-desktop/Cargo.toml --lib rotation::tests
       - name: Package two development versions
         id: package
-        if: "!cancelled()"
+        if: "!cancelled() && steps.native.outcome == 'success'"
         run: |
           for pair in 'prior v0.0.1' 'dist v0.0.2'; do
             read -r dest tag <<< "$pair"

@@ -2,6 +2,7 @@
 
 import ipaddress
 import os
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -44,6 +45,15 @@ class MacBoundary(unittest.TestCase):
         self.assertEqual(sum("on ! utun32" in line for line in lines), 8)
         self.assertEqual(sum("2001:db8::17" in line for line in lines), 4)
         self.assertIn(
+            "block drop out quick on utun32 inet proto tcp from ! 10.0.1.2 to any user = 502",
+            lines,
+        )
+        self.assertIn(
+            "block drop in quick on utun32 inet6 proto udp from any to ! 2001:db8::17 user = 502",
+            lines,
+        )
+        self.assertNotIn("{", "\n".join(lines))
+        self.assertIn(
             "on utun32 inet6 proto udp from any to any",
             vpn.rules(502, "utun32", ips[:1]),
         )
@@ -76,13 +86,23 @@ class MacBoundary(unittest.TestCase):
         "requires a privileged macOS runner",
     )
     def test_pfctl_parses_both_families_without_installing(self):
-        for count in (1, 2):
-            vpn.command(
-                vpn.PF,
-                "-n",
-                "-a",
-                vpn.ANCHOR,
-                "-f",
-                "-",
-                source=vpn.rules(502, "utun32", vpn.tunnel("utun32", TUNNEL)[:count]),
-            )
+        # Only synthetic fixtures are included in failure diagnostics.
+        # Never load the candidate policy or modify the runner firewall.
+        for scenario, args, source in [
+            ("root", [], f'anchor "{vpn.ANCHOR}" quick\n'),
+            *[
+                (
+                    count,
+                    ["-a", vpn.ANCHOR],
+                    vpn.rules(502, "utun32", vpn.tunnel("utun32", TUNNEL)[:count]),
+                )
+                for count in (1, 2)
+            ],
+        ]:
+            with self.subTest(scenario=scenario):
+                try:
+                    vpn.command(vpn.PF, "-n", *args, "-f", "-", source=source)
+                except subprocess.CalledProcessError as error:
+                    self.fail(
+                        f"pfctl rejected fixture {scenario}: {error.stderr}\n{source}"
+                    )

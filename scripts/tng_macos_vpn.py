@@ -73,11 +73,11 @@ def rules(uid, name, ips):
                 )
                 # A reused utun number with another address must not silently work.
                 # A missing IP family blocks the whole family on this tunnel.
-                match = "any" if not addresses else "! { " + ", ".join(addresses) + " }"
-                # A negated PF address list expands to separate rules. Require a
-                # single address per family to avoid blocking every valid source.
+                # Negate a single address directly. A brace list can expand
+                # into multiple blocks that deny every valid address.
                 if len(addresses) > 1:
                     raise ValueError("Expected a single VPN address per family")
+                match = "! " + addresses[0] if addresses else "any"
                 pin = (
                     f"from {match} to any"
                     if direction == "out"
