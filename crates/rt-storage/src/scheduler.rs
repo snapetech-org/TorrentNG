@@ -10616,6 +10616,7 @@ mod tests {
         let path = dir.path().join("shared.bin");
         std::fs::write(&path, b"abcd").unwrap();
         let mut scheduler = MountScheduler::new(StorageRootId::new(), &SchedulerConfig::default());
+        scheduler.disk_backend = Arc::new(SelectedDiskBackend::select(BackendRequest::Pread, 1));
         scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(Some("0"), None, false));
         let table = Arc::new(SharedReads::default());
         scheduler.shared_reads = Some(table.clone());
@@ -10754,6 +10755,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        scheduler.disk_backend = Arc::new(SelectedDiskBackend::select(BackendRequest::Pread, 1));
         scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(
             Some("recent"),
             Some("ext4"),
@@ -10889,6 +10891,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        scheduler.disk_backend = Arc::new(SelectedDiskBackend::select(BackendRequest::Pread, 1));
         scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(
             Some("resident"),
             Some("ext4"),
