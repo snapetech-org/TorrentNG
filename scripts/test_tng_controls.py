@@ -101,6 +101,37 @@ class NativeControls(unittest.TestCase):
             self.assertIsNone(api(path)['seed_ratio_limit'])
             self.assertEqual(api(path)['seed_idle_limit'], 100)
 
+    def test_qbit_separate_clocks_patch_and_restart(self):
+        from urllib import request, parse
+        raw = encode({'info': {'length': 16384, 'name': 'elapsed.bin', 'piece length': 16384,
+                               'pieces': bytes(20), 'private': 1}})
+        api = self.admin.call
+
+        def update(**changes):
+            req = request.Request(f'http://127.0.0.1:{self.admin.api_port}/api/v2/torrents/setShareLimits',
+                data=parse.urlencode(dict(hashes=key, **changes)).encode(),
+                headers={'Authorization': 'Bearer ' + self.admin.token})
+            with self.admin.http.open(req, timeout=10) as response:
+                self.assertEqual(response.status, 200)
+
+        with self.admin.run(self.binary):
+            key = self.admin.add(raw)
+            path = '/api/v1/torrents/' + key + '/limits'
+            update(seedingTimeLimit=120, inactiveSeedingTimeLimit=15)
+            update(ratioLimit=3.5)
+            self.assertEqual(api(path)['seed_idle_limit'], 15)
+            self.assertEqual(api(path)['seed_time_limit'], 120)
+            self.rejected(400, self.admin, path, 'PUT', {'seed_time_limit': -3})
+            api(path, 'PUT', {'seed_idle_limit': 22})
+        with self.admin.run(self.binary):
+            row = api('/api/v2/torrents/info')[0]
+            self.assertEqual((row['ratio_limit'], row['seeding_time_limit'],
+                              row['inactive_seeding_time_limit']), (3.5, 120, 22))
+            update(seedingTimeLimit=-2, inactiveSeedingTimeLimit=-1)
+            self.assertEqual(api(path)['seed_time_limit'], -2)
+            self.assertIsNone(api(path)['seed_idle_limit'])
+            self.assertEqual(api(path)['seed_ratio_limit'], 3.5)
+
     def test_token_scope_through_both_auth_layers(self):
         roles = []
         inbox = self.admin.data / 'inbox'

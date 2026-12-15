@@ -8,6 +8,7 @@ mod metadata_task;
 pub(crate) mod network_budget;
 mod outbound_resolver;
 mod ownership;
+mod seed_clock;
 pub use ownership::RemovalImpact;
 pub mod peer_id;
 pub mod peer_ingress;

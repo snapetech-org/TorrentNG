@@ -44,6 +44,8 @@ pub struct QbTorrentInfo {
     pub super_seeding: bool,
     pub ratio_limit: f64,
     pub seeding_time_limit: i64,
+    #[serde(default = "unlimited_minutes")]
+    pub inactive_seeding_time_limit: i64,
     pub tracker: String,
     pub trackers_count: u32,
     pub magnet_uri: String,
@@ -218,6 +220,10 @@ pub fn to_qbit_state_with_completion(state: &str, complete: bool) -> &'static st
     }
 }
 
+fn unlimited_minutes() -> i64 {
+    -1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +269,7 @@ mod tests {
             super_seeding: false,
             ratio_limit: -1.0,
             seeding_time_limit: -1,
+            inactive_seeding_time_limit: -1,
             tracker: "http://tracker.example.com/announce".into(),
             trackers_count: 1,
             magnet_uri: "magnet:?xt=urn:btih:test".into(),

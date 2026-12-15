@@ -1196,6 +1196,7 @@ pub struct EngineTorrentLimits {
     pub max_connections: Option<i64>,
     pub seed_ratio_limit: Option<f64>,
     pub seed_idle_limit: Option<i64>,
+    pub seed_time_limit: Option<i64>,
     pub sequential_download: bool,
     pub sequential_download_from_piece: Option<i64>,
     pub first_last_piece_prio: bool,

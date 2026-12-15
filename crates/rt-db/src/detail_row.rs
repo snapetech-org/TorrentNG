@@ -98,6 +98,7 @@ pub struct TorrentLimitRow {
     pub max_connections: Option<i64>,
     pub seed_ratio_limit: Option<f64>,
     pub seed_idle_limit: Option<i64>,
+    pub seed_time_limit: Option<i64>,
     pub sequential_download: bool,
     pub sequential_download_from_piece: Option<i64>,
     pub first_last_piece_prio: bool,
@@ -369,6 +370,7 @@ impl TorrentLimitRow {
             max_connections: row.get(3)?,
             seed_ratio_limit: row.get(4)?,
             seed_idle_limit: row.get(5)?,
+            seed_time_limit: row.get(13)?,
             sequential_download: row.get::<_, i64>(6)? != 0,
             sequential_download_from_piece: row.get(7)?,
             first_last_piece_prio: row.get::<_, i64>(8)? != 0,
@@ -1163,41 +1165,9 @@ fn torrent_tracker_health_from_row(row: &Row<'_>) -> rusqlite::Result<TorrentTra
 }
 
 pub fn upsert_torrent_limits(conn: &Connection, limits: &TorrentLimitRow) -> Result<(), DbError> {
-    conn.execute(
-        "INSERT INTO torrent_limits
-            (info_hash, download_limit, upload_limit, max_connections, seed_ratio_limit,
-             seed_idle_limit, sequential_download, sequential_download_from_piece,
-             first_last_piece_prio, force_start, super_seeding, auto_tmm, auto_management)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-         ON CONFLICT(info_hash) DO UPDATE SET
-            download_limit=excluded.download_limit,
-            upload_limit=excluded.upload_limit,
-            max_connections=excluded.max_connections,
-            seed_ratio_limit=excluded.seed_ratio_limit,
-            seed_idle_limit=excluded.seed_idle_limit,
-            sequential_download=excluded.sequential_download,
-            sequential_download_from_piece=excluded.sequential_download_from_piece,
-            first_last_piece_prio=excluded.first_last_piece_prio,
-            force_start=excluded.force_start,
-            super_seeding=excluded.super_seeding,
-            auto_tmm=excluded.auto_tmm,
-            auto_management=excluded.auto_management",
-        params![
-            limits.info_hash,
-            limits.download_limit,
-            limits.upload_limit,
-            limits.max_connections,
-            limits.seed_ratio_limit,
-            limits.seed_idle_limit,
-            limits.sequential_download as i64,
-            limits.sequential_download_from_piece,
-            limits.first_last_piece_prio as i64,
-            limits.force_start as i64,
-            limits.super_seeding as i64,
-            limits.auto_tmm as i64,
-            limits.auto_management as i64,
-        ],
-    )?;
+    let tx = conn.unchecked_transaction()?;
+    upsert_torrent_limits_in_tx(&tx, limits)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -1242,6 +1212,11 @@ pub fn upsert_torrent_limits_in_tx(
             limits.auto_management as i64,
         ],
     )?;
+    tx.execute(
+        "INSERT INTO torrent_seed_clock(info_hash,limit_minutes) VALUES (?1,?2)
+         ON CONFLICT(info_hash) DO UPDATE SET limit_minutes=excluded.limit_minutes",
+        params![limits.info_hash, limits.seed_time_limit],
+    )?;
     Ok(())
 }
 
@@ -1249,7 +1224,8 @@ pub fn get_torrent_limits(conn: &Connection, info_hash: &str) -> Result<TorrentL
     conn.query_row(
         "SELECT info_hash, download_limit, upload_limit, max_connections, seed_ratio_limit,
                 seed_idle_limit, sequential_download, sequential_download_from_piece,
-                first_last_piece_prio, force_start, super_seeding, auto_tmm, auto_management
+                first_last_piece_prio, force_start, super_seeding, auto_tmm, auto_management,
+                (SELECT limit_minutes FROM torrent_seed_clock WHERE info_hash = ?1)
          FROM torrent_limits WHERE info_hash = ?1",
         params![info_hash],
         TorrentLimitRow::from_row,
@@ -1689,6 +1665,7 @@ mod tests {
                 max_connections: Some(30),
                 seed_ratio_limit: Some(2.0),
                 seed_idle_limit: Some(60),
+                seed_time_limit: Some(90),
                 sequential_download: true,
                 sequential_download_from_piece: Some(3),
                 first_last_piece_prio: true,
@@ -1701,6 +1678,7 @@ mod tests {
         .unwrap();
         let limits = get_torrent_limits(&conn, &"a".repeat(40)).unwrap();
         assert_eq!(limits.upload_limit, Some(20));
+        assert_eq!(limits.seed_time_limit, Some(90));
         assert!(limits.sequential_download);
         assert_eq!(limits.sequential_download_from_piece, Some(3));
         assert!(limits.auto_tmm);

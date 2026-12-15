@@ -2111,7 +2111,8 @@ impl TorrentTask {
                 .is_some_and(|started| started.elapsed() >= limit)
                 && self.last_upload_at.elapsed() >= limit
         });
-        if !(ratio_reached || idle_reached) {
+        let elapsed_reached = self.seed_clock.reached(self.seeding_started_at);
+        if !(ratio_reached || idle_reached || elapsed_reached) {
             return;
         }
         let previous_recheck_restore_state = self.recheck_restore_state;
@@ -2145,6 +2146,7 @@ impl TorrentTask {
             operation = "seed_limit",
             torrent = %self.info_hash_hex,
             ratio_reached,
+            elapsed_reached,
             idle_reached,
             result = "paused",
             "torrent paused after reaching its seeding limit"

@@ -1788,6 +1788,7 @@ pub struct TorrentLimitsResponse {
     pub max_connections: Option<i64>,
     pub seed_ratio_limit: Option<f64>,
     pub seed_idle_limit: Option<i64>,
+    pub seed_time_limit: Option<i64>,
     pub sequential_download: bool,
     pub sequential_download_from_piece: Option<i64>,
     pub first_last_piece_prio: bool,
@@ -1805,6 +1806,7 @@ impl From<EngineTorrentLimits> for TorrentLimitsResponse {
             max_connections: limits.max_connections,
             seed_ratio_limit: limits.seed_ratio_limit,
             seed_idle_limit: limits.seed_idle_limit,
+            seed_time_limit: limits.seed_time_limit,
             sequential_download: limits.sequential_download,
             sequential_download_from_piece: limits.sequential_download_from_piece,
             first_last_piece_prio: limits.first_last_piece_prio,
@@ -1828,6 +1830,8 @@ pub struct UpdateTorrentLimitsRequest {
     pub seed_ratio_limit: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "deserialize_present_value")]
     pub seed_idle_limit: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_present_value")]
+    pub seed_time_limit: Option<serde_json::Value>,
     pub sequential_download: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_present_value")]
     pub sequential_download_from_piece: Option<serde_json::Value>,
@@ -2711,6 +2715,19 @@ fn merge_torrent_limits(
     }
     if let Some(value) = req.seed_idle_limit {
         limits.seed_idle_limit = nullable_i64(value, "seed_idle_limit")?;
+    }
+    if let Some(value) = req.seed_time_limit {
+        limits.seed_time_limit = nullable_i64(value, "seed_time_limit")?;
+    }
+    if [limits.seed_idle_limit, limits.seed_time_limit]
+        .into_iter()
+        .flatten()
+        .any(|m| m < -2)
+        || limits
+            .seed_ratio_limit
+            .is_some_and(|v| v < 0.0 && v != -1.0 && v != -2.0)
+    {
+        return Err("Share limits must be non-negative, -1 or -2.".to_owned());
     }
     if let Some(value) = req.sequential_download {
         limits.sequential_download = value;
@@ -9775,7 +9792,7 @@ async fn apply_ratio_group_action(
             return outcome;
         }
     };
-    let seed_idle_limit = match seeding_time_group_limit(rule) {
+    let seed_time_limit = match seeding_time_group_limit(rule) {
         Ok(limit) => limit,
         Err(error) => {
             outcome.record_error(None, &error);
@@ -9785,8 +9802,12 @@ async fn apply_ratio_group_action(
     for hash in hashes {
         let result = async {
             let mut limits = engine.torrent_limits(hash.clone()).await?;
-            limits.seed_ratio_limit = ratio_limit;
-            limits.seed_idle_limit = seed_idle_limit;
+            if rule.get("ratio_limit").is_some() {
+                limits.seed_ratio_limit = ratio_limit;
+            }
+            if rule.get("seeding_time_limit").is_some() {
+                limits.seed_time_limit = seed_time_limit;
+            }
             engine.update_torrent_limits(hash.clone(), limits).await
         }
         .await;

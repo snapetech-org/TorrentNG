@@ -3118,6 +3118,7 @@ pub struct TorrentTask {
     seed_ratio_limit: Option<f64>,
     seed_idle_limit: Option<Duration>,
     seeding_started_at: Option<Instant>,
+    seed_clock: crate::seed_clock::SeedClock,
     last_upload_at: Instant,
     /// Earliest scheduler deadline for a block request that could not yet be
     /// admitted. Nothing else restarts a peer whose request window drained.
@@ -3517,6 +3518,7 @@ impl TorrentTask {
             seed_ratio_limit: None,
             seed_idle_limit: None,
             seeding_started_at: None,
+            seed_clock: Default::default(),
             last_upload_at: Instant::now(),
             download_rate_wake: None,
             torrent_download_limit_bytes_per_sec: None,
@@ -4184,6 +4186,7 @@ impl TorrentTask {
 
                 _ = tracker_tick.tick() => {
                     self.evict_banned_peers().await;
+                    self.checkpoint_seed_clock(false).await;
                     self.enforce_seed_limits().await;
                     if self.transfer_stats_dirty {
                         self.persist_progress().await;
@@ -5049,12 +5052,16 @@ impl TorrentTask {
 
     async fn apply_torrent_limits_from_db(&mut self) -> Result<(), String> {
         let info_hash = self.info_hash_hex.clone();
-        let limits = self
+        let (limits, clock) = self
             .db
             .run("load_torrent_limits", move |db| {
-                Self::torrent_limits_from_db(db, &info_hash)
+                Ok::<_, String>((
+                    Self::torrent_limits_from_db(db, &info_hash)?,
+                    crate::seed_clock::SeedClock::load(db, &info_hash)?,
+                ))
             })
             .await?;
+        self.seed_clock = clock;
         self.apply_torrent_limits(&limits).await
     }
 
@@ -5071,6 +5078,7 @@ impl TorrentTask {
         self.seed_ratio_limit = limits
             .seed_ratio_limit
             .filter(|value| value.is_finite() && *value >= 0.0);
+        self.seed_clock.set_limit(limits.seed_time_limit);
         self.seed_idle_limit = limits
             .seed_idle_limit
             .and_then(|minutes| u64::try_from(minutes).ok())
@@ -5176,6 +5184,7 @@ impl TorrentTask {
                 max_connections: row.max_connections,
                 seed_ratio_limit: row.seed_ratio_limit,
                 seed_idle_limit: row.seed_idle_limit,
+                seed_time_limit: row.seed_time_limit,
                 sequential_download: row.sequential_download,
                 sequential_download_from_piece: row.sequential_download_from_piece,
                 first_last_piece_prio: row.first_last_piece_prio,
@@ -6494,7 +6503,8 @@ impl TorrentTask {
                 self.seeding_started_at.get_or_insert_with(Instant::now);
                 self.compact_idle_download_owners();
             } else {
-                self.seeding_started_at = None;
+                self.seed_clock.finish(self.seeding_started_at.take());
+                self.checkpoint_seed_clock(true).await;
             }
             self.transfer_stats_dirty = false;
         }
@@ -7205,7 +7215,26 @@ impl TorrentTask {
     /// durability mode: the run marker will call a clean exit "clean", and a
     /// clean exit must mean the data is on disk, not merely in the page cache
     /// of a machine that might lose power a moment later.
+    async fn checkpoint_seed_clock(&mut self, force: bool) {
+        let Some(ms) = self.seed_clock.checkpoint(self.seeding_started_at, force) else {
+            return;
+        };
+        let hash = self.info_hash_hex.clone();
+        if let Err(error) = self
+            .db
+            .run("save_seed_clock", move |db| {
+                crate::seed_clock::save(db, &hash, ms)
+            })
+            .await
+        {
+            tracing::warn!(%error,"could not save seeding duration");
+        } else {
+            self.seed_clock.saved(ms);
+        }
+    }
+
     async fn save_fastresume_for_exit(&mut self) -> SaveOutcome {
+        self.checkpoint_seed_clock(true).await;
         self.save_fastresume_with(false, true).await
     }
 
@@ -16417,6 +16446,7 @@ mod tests {
                 max_connections: None,
                 seed_ratio_limit: None,
                 seed_idle_limit: None,
+                seed_time_limit: None,
                 sequential_download: false,
                 sequential_download_from_piece: None,
                 first_last_piece_prio: false,
@@ -16536,6 +16566,7 @@ mod tests {
                 max_connections: None,
                 seed_ratio_limit: None,
                 seed_idle_limit: None,
+                seed_time_limit: None,
                 sequential_download: false,
                 sequential_download_from_piece: None,
                 first_last_piece_prio: false,
@@ -16640,6 +16671,7 @@ mod tests {
                 max_connections: None,
                 seed_ratio_limit: None,
                 seed_idle_limit: None,
+                seed_time_limit: None,
                 sequential_download: false,
                 sequential_download_from_piece: None,
                 first_last_piece_prio: false,

@@ -5049,8 +5049,13 @@ impl Engine {
             max_connections: limits.max_connections.filter(|value| *value > 0),
             seed_ratio_limit: limits
                 .seed_ratio_limit
-                .filter(|value| value.is_finite() && *value >= 0.0),
-            seed_idle_limit: limits.seed_idle_limit.filter(|value| *value >= 0),
+                .filter(|value| value.is_finite() && (*value >= 0.0 || *value == -2.0)),
+            seed_idle_limit: limits
+                .seed_idle_limit
+                .filter(|value| *value >= 0 || *value == -2),
+            seed_time_limit: limits
+                .seed_time_limit
+                .filter(|value| *value >= 0 || *value == -2),
             sequential_download: limits.sequential_download,
             sequential_download_from_piece: limits
                 .sequential_download_from_piece
@@ -5071,6 +5076,7 @@ impl Engine {
                 "max_connections": row.max_connections,
                 "seed_ratio_limit": row.seed_ratio_limit,
                 "seed_idle_limit": row.seed_idle_limit,
+                "seed_time_limit": row.seed_time_limit,
                 "sequential_download": row.sequential_download,
                 "sequential_download_from_piece": row.sequential_download_from_piece,
                 "first_last_piece_prio": row.first_last_piece_prio,
@@ -11557,6 +11563,7 @@ fn engine_limits_from_row(row: rt_db::TorrentLimitRow) -> EngineTorrentLimits {
         max_connections: row.max_connections,
         seed_ratio_limit: row.seed_ratio_limit,
         seed_idle_limit: row.seed_idle_limit,
+        seed_time_limit: row.seed_time_limit,
         sequential_download: row.sequential_download,
         sequential_download_from_piece: row.sequential_download_from_piece,
         first_last_piece_prio: row.first_last_piece_prio,

@@ -6,6 +6,17 @@ describe('authentication API', () => {
     vi.unstubAllGlobals()
   })
 
+  it('writes only edited seeding limits and verifies the stored values', async () => {
+    const stub = vi.fn().mockImplementation(async (_: string, init?: RequestInit) => init?.method === 'PUT'
+      ? new Response(null, {status: 204})
+      : Response.json({seed_time_limit: 20, seed_idle_limit: 45, seed_ratio_limit: -2}))
+    vi.stubGlobal('fetch', stub)
+    await api.torrents.setShareLimits(['a'], -2, undefined, 20)
+    expect(JSON.parse(stub.mock.calls[0][1].body)).toEqual({seed_ratio_limit: -2, seed_time_limit: 20})
+    await expect(api.torrents.setShareLimits(['a'], undefined, 4.5)).rejects.toThrow('Invalid')
+    await expect(api.torrents.setShareLimits(['a'], undefined, -1)).rejects.toThrow('did not confirm')
+  })
+
   it('shows the login retry delay when the server throttles attempts', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Fails.', {
       status: 429,

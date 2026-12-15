@@ -373,6 +373,7 @@ export interface TorrentLimits {
   sequential_download: boolean
   seed_ratio_limit: number | null
   seed_idle_limit: number | null
+  seed_time_limit?: number | null
   download_limit: number | null
   upload_limit: number | null
 }
@@ -1101,15 +1102,25 @@ export const api = {
       for (const id of result?.pending_jobs ?? []) await waitForStorageJob(id)
     },
 
-    setShareLimits: async (hashes: string[], ratioLimit?: number, idleMinutes?: number) => {
-      if (ratioLimit !== undefined && (!Number.isFinite(ratioLimit) || (ratioLimit < 0 && ratioLimit !== -1))) throw new Error('Invalid ratio limit')
-      if (idleMinutes !== undefined && (!Number.isSafeInteger(idleMinutes) || idleMinutes < -1)) throw new Error('Invalid idle minutes')
-      if (ratioLimit === undefined && idleMinutes === undefined) throw new Error('Enter a limit to change')
-      const changes = {
-        ...(ratioLimit === undefined ? {} : { seed_ratio_limit: ratioLimit < 0 ? null : ratioLimit }),
-        ...(idleMinutes === undefined ? {} : { seed_idle_limit: idleMinutes < 0 ? null : idleMinutes }),
+    setShareLimits: async (hashes: string[], ratioLimit?: number, idleMinutes?: number, activeMinutes?: number) => {
+      if (ratioLimit !== undefined && (!Number.isFinite(ratioLimit) || (ratioLimit < 0 && ratioLimit !== -1 && ratioLimit !== -2))) throw new Error('Invalid ratio limit')
+      for (const minutes of [idleMinutes, activeMinutes]) {
+        if (minutes !== undefined && (!Number.isSafeInteger(minutes) || minutes < -2)) throw new Error('Invalid seeding minutes')
       }
-      for (const hash of hashes) await put(`/torrents/${hash}/limits`, changes)
+      if (ratioLimit === undefined && idleMinutes === undefined && activeMinutes === undefined) throw new Error('Enter a limit to change')
+      const changes = {
+        ...(ratioLimit === undefined ? {} : { seed_ratio_limit: ratioLimit === -1 ? null : ratioLimit }),
+        ...(idleMinutes === undefined ? {} : { seed_idle_limit: idleMinutes === -1 ? null : idleMinutes }),
+        ...(activeMinutes === undefined ? {} : { seed_time_limit: activeMinutes === -1 ? null : activeMinutes }),
+      }
+      for (const hash of hashes) {
+        const path = `/torrents/${hash}/limits`
+        await put(path, changes)
+        const actual = await get<TorrentLimits>(path)
+        if (Object.entries(changes).some(([key, expected]) => actual[key as keyof TorrentLimits] !== expected)) {
+          throw new Error('The server did not confirm all share limits.')
+        }
+      }
     },
 
     setSequential: async (hashes: string[], enabled?: boolean) => {

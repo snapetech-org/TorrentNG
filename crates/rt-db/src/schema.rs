@@ -65,7 +65,12 @@ pub fn migrate(conn: &Connection) -> Result<(), DbError> {
             CHECK (phase != 'stable' OR owner_kind = target_kind)
         );
         CREATE INDEX IF NOT EXISTS idx_transfer_cutovers_phase
-            ON transfer_cutovers(phase, updated_at);",
+            ON transfer_cutovers(phase, updated_at);
+        CREATE TABLE IF NOT EXISTS torrent_seed_clock (
+            info_hash TEXT PRIMARY KEY NOT NULL REFERENCES torrents(info_hash) ON DELETE CASCADE,
+            limit_minutes INTEGER,
+            active_ms INTEGER NOT NULL DEFAULT 0 CHECK(active_ms >= 0)
+        );",
     )
     .map_err(|error| DbError::Migration {
         version: CURRENT_SCHEMA_VERSION,

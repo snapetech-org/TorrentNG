@@ -29,6 +29,7 @@ export function TorrentPropertiesDialog({ torrent, onClose }: Props) {
   const [category, setCategory] = useState(torrent.category)
   const [tagsText, setTagsText] = useState(torrent.tags)
   const [ratioLimit, setRatioLimit] = useState<string>()
+  const [activeMinutes, setActiveMinutes] = useState<string>()
   const [seedMinutes, setSeedMinutes] = useState<string>()
   const { data: limits } = useQuery({
     queryKey: ['torrent-limits', torrent.hash],
@@ -302,6 +303,10 @@ export function TorrentPropertiesDialog({ torrent, onClose }: Props) {
                 <Field label={t("Ratio limit")}>
                   <input aria-label={t("Ratio limit")} value={ratioLimit ?? limits?.seed_ratio_limit ?? ''} onChange={e => setRatioLimit(e.target.value)} disabled={busy} placeholder={t("Blank keeps current, -1 clears")} style={INPUT} {...textProps("Ratio limit")} />
                 </Field>
+                <Field label={t("Total seeding time in minutes")}>
+                  <input aria-label={t("Total seeding time in minutes")} value={activeMinutes ?? limits?.seed_time_limit ?? ''} onChange={e => setActiveMinutes(e.target.value)} disabled={busy} placeholder={t("Blank keeps current, -1 clears")} style={INPUT} {...textProps("Total seeding time in minutes")} />
+                </Field>
+                <div style={{color: 'var(--muted)', fontSize: 12}}><LocalizedText source="Total time counts while seeding. Idle time resets after an upload. Use −1 for unlimited or −2 for the server default." /></div>
                 <Field label={t("Idle seeding limit in minutes")}>
                   <input aria-label={t("Idle seeding limit in minutes")} value={seedMinutes ?? limits?.seed_idle_limit ?? ''} onChange={e => setSeedMinutes(e.target.value)} disabled={busy} placeholder={t("Blank keeps current, -1 clears")} style={INPUT} {...textProps("Idle seeding limit in minutes")} />
                 </Field>
@@ -310,9 +315,11 @@ export function TorrentPropertiesDialog({ torrent, onClose }: Props) {
                     [torrent.hash],
                     ratioLimit?.trim() ? Number(ratioLimit) : undefined,
                     seedMinutes?.trim() ? Number(seedMinutes) : undefined,
+                    activeMinutes?.trim() ? Number(activeMinutes) : undefined,
                   )
                   setRatioLimit(undefined)
                   setSeedMinutes(undefined)
+                  setActiveMinutes(undefined)
                 })} style={{ ...smallButton('#93c5fd', busy), width: 'fit-content' }}><LocalizedText source="Apply share limits" /></button>
                 {limits && <div role="status"><LocalizedText source={limits.sequential_download ? 'Sequential download is on' : 'Sequential download is off'} /></div>}
                 <button type="button" aria-pressed={limits?.sequential_download} disabled={busy || !limits} onClick={() => apply('Sequential toggled', () => api.torrents.setSequential([torrent.hash], !limits?.sequential_download))} style={{ ...smallButton('#f59e0b', busy), color: 'var(--text)', width: 'fit-content' }}><LocalizedText source="Toggle sequential download" /></button>

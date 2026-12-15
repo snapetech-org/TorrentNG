@@ -1559,6 +1559,7 @@ pub async fn torrents_add(
     let mut auto_tmm: Option<bool> = None;
     let mut ratio_limit: Option<f64> = None;
     let mut seeding_time_limit: Option<i64> = None;
+    let mut inactive_limit: Option<i64> = None;
     let mut field_count = 0usize;
     let mut seen_fields = HashSet::new();
 
@@ -1730,8 +1731,13 @@ pub async fn torrents_add(
                     }
                 });
             }
-            Some("seedingTimeLimit") => {
-                seeding_time_limit = Some(match bounded_multipart_text(field).await {
+            Some("seedingTimeLimit" | "inactiveSeedingTimeLimit") => {
+                let setting = if name.as_deref() == Some("seedingTimeLimit") {
+                    &mut seeding_time_limit
+                } else {
+                    &mut inactive_limit
+                };
+                *setting = Some(match bounded_multipart_text(field).await {
                     Ok(value) => match value.parse::<i64>() {
                         Ok(value) if value >= 0 || value == -1 || value == -2 => value,
                         _ => return StatusCode::BAD_REQUEST.into_response(),
@@ -1880,8 +1886,14 @@ pub async fn torrents_add(
                     return (StatusCode::BAD_REQUEST, "Fails.").into_response();
                 }
             };
-            if let Err(error) =
-                apply_qbit_add_limits(engine, &hash, ratio_limit, seeding_time_limit).await
+            if let Err(error) = apply_qbit_add_limits(
+                engine,
+                &hash,
+                ratio_limit,
+                seeding_time_limit,
+                inactive_limit,
+            )
+            .await
             {
                 rollback_qbit_added_torrents(engine, &added_hashes).await;
                 let _ = engine.remove_torrent(hash, false).await;
@@ -1928,8 +1940,14 @@ pub async fn torrents_add(
                 return (StatusCode::BAD_REQUEST, "Fails.").into_response();
             }
         };
-        if let Err(error) =
-            apply_qbit_add_limits(engine, &hash, ratio_limit, seeding_time_limit).await
+        if let Err(error) = apply_qbit_add_limits(
+            engine,
+            &hash,
+            ratio_limit,
+            seeding_time_limit,
+            inactive_limit,
+        )
+        .await
         {
             rollback_qbit_added_torrents(engine, &added_hashes).await;
             let _ = engine.remove_torrent(hash, false).await;
@@ -1969,8 +1987,14 @@ pub async fn torrents_add(
                 return (StatusCode::BAD_REQUEST, "Fails.").into_response();
             }
         };
-        if let Err(error) =
-            apply_qbit_add_limits(engine, &hash, ratio_limit, seeding_time_limit).await
+        if let Err(error) = apply_qbit_add_limits(
+            engine,
+            &hash,
+            ratio_limit,
+            seeding_time_limit,
+            inactive_limit,
+        )
+        .await
         {
             rollback_qbit_added_torrents(engine, &added_hashes).await;
             let _ = engine.remove_torrent(hash, false).await;
@@ -1987,18 +2011,20 @@ async fn apply_qbit_add_limits(
     hash: &str,
     ratio_limit: Option<f64>,
     seeding_time_limit: Option<i64>,
+    inactive_limit: Option<i64>,
 ) -> Result<(), String> {
-    if ratio_limit.is_none_or(|value| value < 0.0)
-        && seeding_time_limit.is_none_or(|value| value < 0)
-    {
+    if ratio_limit.is_none() && seeding_time_limit.is_none() && inactive_limit.is_none() {
         return Ok(());
     }
     let mut limits = engine.torrent_limits(hash.to_owned()).await?;
     if let Some(value) = ratio_limit {
-        limits.seed_ratio_limit = (value >= 0.0).then_some(value);
+        limits.seed_ratio_limit = (value != -1.0).then_some(value);
     }
     if let Some(value) = seeding_time_limit {
-        limits.seed_idle_limit = (value >= 0).then_some(value);
+        limits.seed_time_limit = (value != -1).then_some(value);
+    }
+    if let Some(value) = inactive_limit {
+        limits.seed_idle_limit = (value != -1).then_some(value);
     }
     engine.update_torrent_limits(hash.to_owned(), limits).await
 }
@@ -3500,21 +3526,32 @@ pub async fn torrents_set_share_limits(
     let ratio = match params.get("ratioLimit") {
         Some(value) => match value.parse::<f64>() {
             Ok(value) if value.is_finite() && (value >= 0.0 || value == -1.0 || value == -2.0) => {
-                (value >= 0.0).then_some(value)
+                Some((value != -1.0).then_some(value))
             }
             _ => return StatusCode::BAD_REQUEST,
         },
         None => None,
     };
-    let seeding_time = match params.get("seedingTimeLimit") {
-        Some(value) => match value.parse::<i64>() {
-            Ok(value) if value >= 0 => Some(value),
-            Ok(-1 | -2) => None,
-            _ => return StatusCode::BAD_REQUEST,
-        },
-        None => None,
+    // Outer None means omitted. Inner None is an explicit unlimited value.
+    let minutes = |key: &str| {
+        params
+            .get(key)
+            .map(|v| {
+                v.parse::<i64>()
+                    .ok()
+                    .filter(|&m| m >= -2)
+                    .map(|m| (m != -1).then_some(m))
+                    .ok_or(())
+            })
+            .transpose()
     };
-    if !params.contains_key("ratioLimit") && !params.contains_key("seedingTimeLimit") {
+    let (Ok(total), Ok(idle)) = (
+        minutes("seedingTimeLimit"),
+        minutes("inactiveSeedingTimeLimit"),
+    ) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    if ratio.is_none() && total.is_none() && idle.is_none() {
         return StatusCode::BAD_REQUEST;
     }
     for hash in hashes {
@@ -3522,8 +3559,15 @@ pub async fn torrents_set_share_limits(
             Ok(limits) => limits,
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
         };
-        limits.seed_ratio_limit = ratio;
-        limits.seed_idle_limit = seeding_time;
+        if let Some(value) = ratio {
+            limits.seed_ratio_limit = value;
+        }
+        if let Some(value) = total {
+            limits.seed_time_limit = value;
+        }
+        if let Some(value) = idle {
+            limits.seed_idle_limit = value;
+        }
         let status = update_torrent_limits(&state, &hash, limits).await;
         if status != StatusCode::OK {
             return status;
@@ -4722,6 +4766,7 @@ fn qbit_single_multipart_field(name: &str) -> Option<&'static str> {
         "autoTMM" | "useAutoTMM" => "autoTMM",
         "ratioLimit" => "ratioLimit",
         "seedingTimeLimit" => "seedingTimeLimit",
+        "inactiveSeedingTimeLimit" => "inactiveSeedingTimeLimit",
         "torrents" => return None,
         _ => return None,
     })
@@ -5818,7 +5863,8 @@ async fn qbit_torrent_info(
         force_start: limits.force_start,
         super_seeding: limits.super_seeding,
         ratio_limit: limits.seed_ratio_limit.unwrap_or(-1.0),
-        seeding_time_limit: limits.seed_idle_limit.unwrap_or(-1),
+        seeding_time_limit: limits.seed_time_limit.unwrap_or(-1),
+        inactive_seeding_time_limit: limits.seed_idle_limit.unwrap_or(-1),
         tracker,
         trackers_count,
         magnet_uri: qbit_magnet_uri(&e.info_hash),
@@ -6062,6 +6108,7 @@ impl QbitFormParams {
         }
     }
 
+    #[cfg(test)]
     fn contains_key(&self, key: &str) -> bool {
         !self.overflowed && self.values.contains_key(key)
     }
@@ -6568,6 +6615,7 @@ mod tests {
             super_seeding: false,
             ratio_limit: -1.0,
             seeding_time_limit: -1,
+            inactive_seeding_time_limit: -1,
             tracker: tracker.to_owned(),
             trackers_count,
             magnet_uri: qbit_magnet_uri(hash),
@@ -7640,6 +7688,7 @@ mod tests {
                 "super_seeding",
                 "ratio_limit",
                 "seeding_time_limit",
+                "inactive_seeding_time_limit",
                 "tracker",
                 "trackers_count",
                 "magnet_uri",
@@ -7783,6 +7832,7 @@ mod tests {
                 "super_seeding",
                 "ratio_limit",
                 "seeding_time_limit",
+                "inactive_seeding_time_limit",
                 "magnet_uri",
                 "infohash_v1",
                 "infohash_v2",

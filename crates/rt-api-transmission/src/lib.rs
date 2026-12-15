@@ -2191,28 +2191,30 @@ async fn torrent_get(state: &AppState, args: &Value) -> Result<Value, String> {
                         json!(recheck_jobs.get(&entry.info_hash).copied().unwrap_or(0.0))
                     }
                     "seedRatioLimit" | "seed-ratio-limit" => json!(limits
-                        .and_then(|limits| limits.seed_ratio_limit)
+                        .and_then(|limits| limits.seed_ratio_limit.filter(|v| *v >= 0.0))
                         .unwrap_or(-1.0)),
                     "seedRatioMode" | "seed-ratio-mode" => {
-                        json!(
-                            if limits.and_then(|limits| limits.seed_ratio_limit).is_some() {
-                                1
-                            } else {
-                                0
-                            }
-                        )
+                        json!(if limits
+                            .and_then(|limits| limits.seed_ratio_limit.filter(|v| *v >= 0.0))
+                            .is_some()
+                        {
+                            1
+                        } else {
+                            0
+                        })
                     }
                     "seedIdleLimit" | "seed-idle-limit" => json!(limits
-                        .and_then(|limits| limits.seed_idle_limit)
+                        .and_then(|limits| limits.seed_idle_limit.filter(|v| *v >= 0))
                         .unwrap_or(0)),
                     "seedIdleMode" | "seed-idle-mode" => {
-                        json!(
-                            if limits.and_then(|limits| limits.seed_idle_limit).is_some() {
-                                1
-                            } else {
-                                0
-                            }
-                        )
+                        json!(if limits
+                            .and_then(|limits| limits.seed_idle_limit.filter(|v| *v >= 0))
+                            .is_some()
+                        {
+                            1
+                        } else {
+                            0
+                        })
                     }
                     "addedDate" | "added-date" => json!(entry.added_at),
                     "activityDate" | "activity-date" => json!(entry.added_at),
