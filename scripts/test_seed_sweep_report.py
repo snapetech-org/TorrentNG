@@ -1,4 +1,6 @@
 import copy
+from pathlib import Path
+import tempfile
 import unittest
 
 import native_seed_sweep as probe
@@ -15,6 +17,26 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_peer_cache_treatment_and_post_transfer_gauges(self):
+        clients = [("seed", "torrentngd", "x"), ("rt", "rtorrent", "y")]
+        self.assertEqual(probe.seed.peer_cache_line(None), "")
+        self.assertEqual(probe.seed.peer_cache_line(1), "peer_read_cache_bytes = 1048576\n")
+        self.assertEqual(probe.cache_limits(["seed=0"], clients), {"seed": 0})
+        for options in (["seed=1", "seed=2"], ["seed=65"], ["rt=8"], ["seed=-1"], ["bad=1"]):
+            with self.assertRaises(ValueError):
+                probe.cache_limits(options, clients)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data"
+            path.write_text("torrentng_storage_peer_read_cache_bytes 100\n"
+                            "torrentng_storage_peer_read_cache_hits_total 2\n"
+                            "torrentng_storage_frame_bytes_retained 2048\n")
+            self.assertEqual(probe.storage_gauges(path), {"peer_read_cache_bytes": 100,
+                                                        "frame_bytes_retained": 2048})
+        rows = sample()
+        rows[0]["peer_cache_mib"] = 0
+        with self.assertRaisesRegex(ValueError, "changed"):
+            sweep.report(rows, "new", ["new", "old"], 10, [1])
+
     def test_allocator_choice_is_pinned_per_client(self):
         rows = sample()
         for row in rows:

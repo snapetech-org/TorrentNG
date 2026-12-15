@@ -121,7 +121,10 @@ def report(rows, candidate, labels, repeats, cases):
         allocator = (row.get("two_arenas", False), row.get("vector", False))
         if any(type(flag) is not bool for flag in allocator) or (any(allocator) and identity[1] != "torrentngd"):
             raise ValueError("Invalid allocator treatment")
-        identity += (scatter, *allocator)
+        cache = row.get("peer_cache_mib")
+        if cache is not None and (type(cache) is not int or not 0 <= cache <= 64 or identity[1] != "torrentngd"):
+            raise ValueError("Invalid peer cache budget")
+        identity += (scatter, *allocator, cache)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]

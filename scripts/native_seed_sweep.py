@@ -121,6 +121,26 @@ def storage_delta(item):
     return jobs
 
 
+def storage_gauges(path):
+    """Values at the post-transfer metrics refresh, independent of peak PSS."""
+    return {key: int(value) for key, value in re.findall(
+        r"^torrentng_storage_(frame_bytes_(?:in_use|retained|cap)|"
+        r"peer_read_cache_(?:bytes|entries|global_backing_bytes|global_budget_bytes)) +([0-9]+)$",
+        path.read_text(), re.M)}
+
+
+def cache_limits(options, clients):
+    allowed = {name for name, kind, _ in clients if kind == "torrentngd"}
+    result = {}
+    for option in options:
+        name, sep, value = option.partition("=")
+        if not sep or name not in allowed or name in result or not re.fullmatch(r"[0-9]{1,2}", value):
+            raise ValueError("Use --peer-cache-mib LABEL=MiB once per named TorrentNG client")
+        seed.peer_cache_line(int(value))
+        result[name] = int(value)
+    return result
+
+
 def scatter_limits(options, clients):
     """Keep omitted (compiled default) distinct from an explicit disable."""
     allowed = {name for name, kind, _ in clients if kind == "torrentngd"}
@@ -159,7 +179,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         env["TNG_UPLOAD_PACED_BATCH"] = "fair"
     item = seed.start_client(client, folder, fixture, torrent, ih, 30,
         env_overrides=env, client_cpus=args.client_cpus, max_peers=max(8, peers + 4),
-        upload_limit=case.get("upload_limit", 0))
+        upload_limit=case.get("upload_limit", 0), peer_cache_mib=args.peer_cache_mib.get(label))
     proc, pid = item["process"], item["proc_pid"]
     samples, stop = [], threading.Event()
 
@@ -207,7 +227,10 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         if elapsed <= 0 or cpu_ns <= 0:
             raise RuntimeError("Invalid measurement interval")
         jobs = storage_delta(item) if kind == "torrentngd" else {}
+        gauges = (storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
+                  if kind == "torrentngd" else {})
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
+                    storage_after=gauges, peer_cache_mib=args.peer_cache_mib.get(label),
                     scatter=args.scatter.get(label), two_arenas=label in args.two_arenas,
                     vector=label in args.vector,
                     wide=label in args.wide, shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
@@ -277,6 +300,8 @@ def run_order(indices, client_count, repeats, seed):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--client", action="append", type=seed.parse_client, required=True)
+    p.add_argument("--peer-cache-mib", action="append", default=[],
+                   help="Set a TorrentNG scheduler cache budget with LABEL=MiB (0–64)")
     p.add_argument("--vector", action="append", default=[], help="Disable anonymous frames for LABEL")
     p.add_argument("--two-arenas", action="append", default=[],
                    help="Set MALLOC_ARENA_MAX=2 for a named TorrentNG client on glibc")
@@ -309,6 +334,7 @@ def main():
     args = p.parse_args()
     try:
         args.scatter = scatter_limits(args.scatter, args.client)
+        args.peer_cache_mib = cache_limits(args.peer_cache_mib, args.client)
     except ValueError as error:
         p.error(str(error))
     labels = {label for label, _, _ in args.client}

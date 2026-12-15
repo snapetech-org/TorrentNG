@@ -919,6 +919,14 @@ def storage_io_worker_threads_line(worker_threads):
     return f"io_worker_threads = {worker_threads}\n"
 
 
+def peer_cache_line(mib):
+    if mib is None:
+        return ""
+    if type(mib) is not int or not 0 <= mib <= 64:
+        raise ValueError("Peer cache must be an integer between 0 and 64 MiB")
+    return f"peer_read_cache_bytes = {mib * 2**20}\n"
+
+
 def cleanup_run_payloads(run_dir, client_name):
     """Remove generated payload copies, refusing paths that escape this run directory."""
     root = Path(run_dir).resolve(strict=True)
@@ -941,7 +949,7 @@ def cleanup_run_payloads(run_dir, client_name):
 def start_client(client, run_dir, fixture_dir, torrent, ih, ready_timeout, env_overrides=None,
                  profile_preload=None, profile_path=None, pgo_profile_path=None,
                  storage_io_queue_depth=None, storage_io_worker_threads=None, client_cpus=None, max_peers=8, upload_limit=0,
-                 phase_observer=None):
+                 phase_observer=None, peer_cache_mib=None):
     name, kind, binary = client
     work = run_dir / name; work.mkdir()
     download = work / "download"; download.mkdir()
@@ -980,7 +988,7 @@ def start_client(client, run_dir, fixture_dir, torrent, ih, ready_timeout, env_o
         token_file = work / "api-token"; token_file.write_text(TOKEN + "\n"); token_file.chmod(0o600)
         storage_queue_depth = storage_io_queue_depth_line(storage_io_queue_depth)
         storage_worker_threads = storage_io_worker_threads_line(storage_io_worker_threads)
-        config.write_text(f'''[daemon]\napi_bind = "127.0.0.1:{api_port}"\nsession_dir = "{work}/session"\nlog_level = "warn"\n\n[network]\nlisten_port = {peer_port}\nmax_peers = {max_peers}\nupload_rate_limit = {upload_limit}\nmax_incoming_handshakes = 32\n\n[storage]\ndownload_dir = "{download}"\n{storage_queue_depth}{storage_worker_threads}\n[dht]\nenabled = false\n\n[auth]\napi_tokens_file = "{token_file}"\n''')
+        config.write_text(f'''[daemon]\napi_bind = "127.0.0.1:{api_port}"\nsession_dir = "{work}/session"\nlog_level = "warn"\n\n[network]\nlisten_port = {peer_port}\nmax_peers = {max_peers}\nupload_rate_limit = {upload_limit}\nmax_incoming_handshakes = 32\n\n[storage]\ndownload_dir = "{download}"\n{storage_queue_depth}{storage_worker_threads}{peer_cache_line(peer_cache_mib)}\n[dht]\nenabled = false\n\n[auth]\napi_tokens_file = "{token_file}"\n''')
         env["TORRENTNGD_CONFIG"] = str(config)
         if pgo_profile_path is None:
             command = [binary]
