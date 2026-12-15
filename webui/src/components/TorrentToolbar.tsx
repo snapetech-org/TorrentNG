@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { getRegionalLocale } from '../lib/localeFormat'
 import { selectedTorrentCountSource, useInterfaceLanguage } from '../lib/interfaceLocale'
 interface Props {
@@ -31,6 +32,7 @@ export function TorrentToolbar({
   const localized = (source: string, parameters?: Record<string, string | number>) => (
     <span {...textProps(source)}>{t(source, parameters)}</span>
   )
+  const [expanded, setExpanded] = useState(false)
   const disabled = selectedCount === 0 || busy
   const handlers: Record<string, () => void> = {
     start: onStart,
@@ -40,13 +42,13 @@ export function TorrentToolbar({
   }
 
   return (
-    <div className="tng-toolbar" role="toolbar" aria-label={t('Torrent actions')} aria-busy={busy} data-has-selection={selectedCount > 0 ? 'true' : 'false'} data-busy={busy ? 'true' : 'false'} style={{
+    <div className="tng-toolbar" data-expanded={expanded} role="toolbar" aria-label={t('Torrent actions')} aria-busy={busy} data-has-selection={selectedCount > 0 ? 'true' : 'false'} data-busy={busy ? 'true' : 'false'} style={{
       minHeight: 40, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8,
       padding: '0 10px', background: 'var(--surface)', borderBottom: '1px solid var(--border)',
       minWidth: 0, overflowX: 'auto', overflowY: 'hidden', scrollbarWidth: 'thin',
     }}>
-      <button type="button" className="tng-toolbar-button" onClick={onAdd} title={t('Add torrent')} aria-label={t('Add')} style={primaryButton}><span aria-hidden="true">+</span>{localized('Add')}</button>
-      {onSpeed && <button type="button" className="tng-toolbar-button" onClick={onSpeed} style={{ ...primaryButton, background: 'var(--surface)', color: 'var(--accent-text)' }}>{localized('Speed and queue')}</button>}
+      <button type="button" className="tng-toolbar-button tng-add" onClick={onAdd} title={t('Add torrent')} aria-label={t('Add')} style={primaryButton}><span aria-hidden="true">+</span>{localized('Add')}</button>
+      {onSpeed && <button type="button" className="tng-toolbar-button tng-speed-action" onClick={onSpeed} style={{ ...primaryButton, background: 'var(--surface)', color: 'var(--accent-text)' }}>{localized('Speed and queue')}</button>}
       <div className="tng-toolbar-divider" aria-hidden="true" style={{ width: 1, height: 20, background: 'var(--border)', margin: '0 2px' }} />
       <span className="tng-toolbar-label" style={groupLabel}>{localized('Transfer')}</span>
       <div className="tng-toolbar-group" role="group" aria-label={t('Transfer actions')} style={buttonGroup}>
@@ -54,6 +56,7 @@ export function TorrentToolbar({
           <button
             type="button"
             className="tng-toolbar-button"
+            data-command={action.key}
             key={action.key}
             onClick={handlers[action.key]}
             disabled={disabled}
@@ -65,7 +68,7 @@ export function TorrentToolbar({
         ))}
       </div>
       <span className="tng-toolbar-label" style={groupLabel}>{localized('Edit')}</span>
-      <div className="tng-toolbar-group" role="group" aria-label={t('Edit actions')} style={buttonGroup}>
+      <div className="tng-toolbar-group tng-edit-group" role="group" aria-label={t('Edit actions')} style={buttonGroup}>
         <button
           type="button"
           className="tng-toolbar-button"
@@ -100,7 +103,9 @@ export function TorrentToolbar({
           <span aria-hidden="true">≡</span>{localized('Sequential')}
         </button>
       </div>
-      <span className="tng-toolbar-selection" role="status" aria-live="polite" style={{
+      {selectedCount > 0 && <button type="button" className="tng-more tng-picker-open"
+        aria-label={t('More actions')} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>•••</button>}
+      <span className="tng-toolbar-selection" aria-label={selectedCount > 0 ? t(selectedTorrentCountSource(selectedCount), { count: selectedCount.toLocaleString(getRegionalLocale()) }) : undefined} role="status" aria-live="polite" style={{
         color: selectedCount > 0 ? 'var(--accent-text)' : 'var(--faint)',
         fontSize: 11, marginLeft: 2, whiteSpace: 'nowrap', flex: '0 0 auto',
         padding: '3px 7px', border: '1px solid var(--border)', borderRadius: 5,

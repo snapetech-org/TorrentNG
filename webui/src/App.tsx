@@ -380,6 +380,7 @@ export function App() {
   const [liveStats, setLiveStats] = useState<LiveStats>({ upload_speed: 0, download_speed: 0 })
   const [speedHashes, setSpeedHashes] = useState<string[] | null>(null)
   const [addOpen, setAddOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
   const [findOpen, setFindOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [toolbarBusy, setToolbarBusy] = useState(false)
@@ -988,7 +989,7 @@ export function App() {
   }
 
   return (
-    <div style={{
+    <div className="tng-shell" data-more={moreOpen} style={{
       display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw',
       overflow: 'hidden', background: 'var(--bg)', color: 'var(--text)',
     }}>
@@ -1037,10 +1038,12 @@ export function App() {
             </button>
           ))}
         </nav>
-        <button type="button" className="tng-picker-open tng-quick" aria-keyshortcuts="Control+k Meta+k"
+        <button type="button" className="tng-picker-open tng-quick" aria-label={t('Find a torrent or action')} aria-keyshortcuts="Control+k Meta+k"
           onClick={() => setFindOpen(true)} title={t('Find a torrent or action') + ' (Ctrl/⌘ K)'}>
-          {t('Search')} <kbd aria-hidden="true">Ctrl/⌘ K</kbd>
+          <span className="tng-find-symbol" aria-hidden="true">⌕</span><span className="tng-find-title">{t('Search')}</span> <kbd aria-hidden="true">Ctrl/⌘ K</kbd>
         </button>
+        <button type="button" className="tng-more tng-picker-open" aria-expanded={moreOpen}
+          aria-label={t('More controls')} onClick={() => setMoreOpen(!moreOpen)}>•••</button>
 
         {view === 'torrents' && (
           <span className="tng-topbar-pill" data-tone="neutral" role="status" aria-label={t(total === 1 ? '{count} torrent' : '{count} torrents', { count: total.toLocaleString(getRegionalLocale()) })} {...textProps(total === 1 ? '{count} torrent' : '{count} torrents')} style={{
@@ -1158,7 +1161,7 @@ export function App() {
       </header>
 
       {view === 'torrents' && (
-        <nav aria-label={t('Torrent list filters and actions')} {...textProps('Torrent list filters and actions')}>
+        <nav className="tng-list-controls" aria-label={t('Torrent list filters and actions')} {...textProps('Torrent list filters and actions')}>
           <FilterBar params={params} onChange={updateParams} />
           <SavedViewsBar params={params} onApply={applySavedView} />
           <TorrentToolbar

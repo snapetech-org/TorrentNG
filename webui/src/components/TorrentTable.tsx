@@ -146,6 +146,7 @@ function statusLabel(t: TorrentSummary): { label: string; accessibleLabel: strin
   if (t.state === 4) return { label: 'Metadata', accessibleLabel: 'Waiting for metadata', color: 'var(--muted)' }
   if (t.state === 5) return { label: 'Queued', accessibleLabel: 'Queued', color: 'var(--muted)' }
   if (t.complete && t.is_active) return { label: 'Seeding', accessibleLabel: 'Seeding', color: 'var(--success)' }
+  if (t.complete && t.is_open) return { label: 'Completed', accessibleLabel: 'Completed', color: 'var(--success)' }
   if (isFinalizing(t)) return { label: 'Sync', accessibleLabel: 'Finalizing: waiting for storage to confirm the data is on disk', color: 'var(--warning)' }
   if (!t.complete && t.is_active) return { label: 'DL', accessibleLabel: 'Downloading', color: 'var(--accent)' }
   if (t.is_open) return { label: 'Stalled', accessibleLabel: 'Stalled', color: 'var(--warning)' }
@@ -158,7 +159,7 @@ function rowAccent(t: TorrentSummary): string {
   if (t.state === 2) return 'var(--warning)'
   if (t.state === 4) return 'var(--muted)'
   if (t.state === 5) return 'var(--muted)'
-  if (t.complete && t.is_active) return 'var(--success)'
+  if (t.complete && (t.is_active || t.is_open)) return 'var(--success)'
   if (!t.complete && t.is_active) return 'var(--accent)'
   if (t.is_open) return 'var(--warning)'
   return 'transparent'

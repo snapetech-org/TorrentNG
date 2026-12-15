@@ -1833,3 +1833,39 @@ summary:hover {
 @media (max-width: 720px) {
   .tng-quick kbd { display: none; }
 }
+
+.tng-more, .tng-find-symbol { display: none; }
+.tng-quick { font-size: 12px; padding: 4px 10px; }
+@media (max-width: 720px) {
+  .tng-shell { height: 100dvh !important; }
+  .tng-shell .tng-topbar { gap: 5px !important; padding: 5px 8px !important; }
+  .tng-shell .tng-topbar nav button { padding: 4px 6px !important; min-height: 36px; }
+  .tng-shell .tng-topbar nav { flex-wrap: wrap; max-width: 100%; }
+  .tng-more, .tng-quick { display: inline-grid; place-items: center; min-width: 38px; min-height: 38px; padding: 4px; }
+  .tng-more[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
+  .tng-quick { margin-inline-start: auto; }
+  .tng-find-symbol { display: inline; font-size: 24px; line-height: 1; }
+  .tng-find-title, .tng-shell[data-more="false"] .tng-topbar .tng-more ~ *,
+  .tng-shell[data-more="false"] .tng-savedviews,
+  .tng-shell[data-more="false"] .tng-filterbar-chips:has(.tng-filter-chip-muted:only-child) { display: none !important; }
+  .tng-list-controls { display: contents; }
+  .tng-toolbar {
+    order: 3; flex-wrap: wrap; justify-content: center; overflow-x: hidden !important;
+    overflow-y: auto !important; max-height: 36dvh; border-top: 1px solid var(--border-strong);
+  }
+  .tng-toolbar .tng-toolbar-button { min-height: 38px; padding-inline: 9px !important; }
+  .tng-toolbar .tng-toolbar-group { flex-wrap: wrap; max-width: 100%; }
+  .tng-toolbar[data-has-selection="false"] :is(.tng-toolbar-group,.tng-toolbar-selection),
+  .tng-toolbar[data-has-selection="true"][data-expanded="false"] :is(.tng-edit-group,.tng-add,.tng-toolbar-help,[data-command="recheck"],[data-command="reannounce"]) { display: none !important; }
+  .tng-toolbar[data-has-selection="true"] .tng-speed-action { order: 2; }
+  .tng-statusbar { order: 4; }
+  .tng-statusbar[data-mobile-expanded="false"] .tng-statusbar-counts { display: none !important; }
+  .tng-transfer-card > span:first-child { display: grid; align-items: center; height: 100%; }
+  .tng-transfer-card > span:first-child input { width: 21px; height: 21px; margin: 0; }
+  .tng-transfer-card > div > bdi { font-size: 14px; font-weight: 600; }
+  .tng-transfer-card small { font-size: 12px; }
+}
+@media (max-width: 375px) {
+  .tng-shell .tng-topbar h1 { font-size: 12px !important; gap: 4px !important; }
+  .tng-shell .tng-topbar nav span[aria-hidden="true"] { display: none; }
+}
