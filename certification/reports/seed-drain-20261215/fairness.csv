@@ -1,0 +1,7 @@
+series,client,runs,cpu_s_gib,mib_s,worst_peer_p99_ms,median_jain,intervals,gaps,silent_intervals
+live,base,3,2.339927,16.531982,289.082222,1.0,33,0,0
+live,both,3,3.188937,16.528329,315.18786,1.0,33,0,0
+live,rt,3,1.679362,11.604876,1957.602929,0.0,39,33,33
+final-live,new,3,2.585248,16.535372,299.85792,1.0,33,0,0
+final-live,joint,3,2.623135,16.521443,297.479148,1.0,33,0,0
+final-live,rt,3,1.645352,11.168715,1944.931237,0,40,33,33

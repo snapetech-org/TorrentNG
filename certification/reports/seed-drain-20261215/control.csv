@@ -1,0 +1,11 @@
+series,client,cancels,late_replies,join_ms,lag_ms,torrent_limit,caps,delivered_mib_s,max_peer_p99_ms
+edge,both,192,0,0,0,False,,,292.743725
+edge,both,0,0,0,500,False,,,266.366728
+edge,both,0,0,0,0,False,16/4/16,22.0/4.0/16.083,767.841514
+edge,both,0,0,0,0,True,16/4/16,18.125/4.0/16.0,723.134632
+edge,both,0,0,350,0,False,,,218.210787
+final-edge,both,192,0,0,0,False,,,287.845748
+final-edge,both,0,0,0,500,False,,,368.013943
+final-edge,both,0,0,0,0,False,16/4/16,22.0/4.0/16.076,740.40156
+final-edge,both,0,0,0,0,True,16/4/16,17.75/4.0/16.007,687.840589
+final-edge,both,0,0,350,0,False,,,240.198743

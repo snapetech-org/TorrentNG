@@ -6,6 +6,14 @@ No tested configuration has established CPU and RAM parity with rTorrent.
 
 ## December transfer measurements
 
+The [upload backpressure and storage tests](seed-drain-20261215.md)
+reproduced a blocked peer delaying another upload. The fix completed
+both receivers in all eight retries. TorrentNG led rTorrent in all ten
+warm 512 MiB ext4 throughput comparisons. The median paired gain was
+50.9%, while peak PSS was 2.13 times as high. Smaller random and
+sequential comparisons still favored rTorrent on throughput.
+Ready-group writes, retained scatter reads and prefetch remain opt-in.
+
 The [seed memory and latency experiments](seed-residency-20261215.md)
 compare scoped recheck buffers, fresh linker ordering, packed relative
 relocations, glibc arenas and read-ahead budgets. The lowest-memory
