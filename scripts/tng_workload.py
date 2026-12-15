@@ -179,7 +179,7 @@ def evict(path):
         os.posix_fadvise(source.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
 
-def trial(args, root, tracker, mixed):
+def trial(args, root, tracker, mixed, *, prioritize=False):
     seed, client = Session(root / "seed"), Session(root / "client")
     require(len({seed.api_port, seed.peer, client.api_port, client.peer}) == 4, "Port collision")
     url = f"http://127.0.0.1:{tracker.server_port}/announce"
@@ -191,10 +191,26 @@ def trial(args, root, tracker, mixed):
         if args.evict_fixtures:
             evict(client.data / "existing.bin")
             evict(root / "playback.bin")
+    if prioritize:
+        require(mixed, "Playback priority requires the mixed workload")
+        marker = root / "playing"
+        client.config.write_text(
+            client.config.read_text().replace(
+                "[storage]", "[storage]\nplayback_marker=" + json.dumps(str(marker))
+            )
+        )
+        marker.touch()
     readings, poll = [], []
     result = {"mode": "mixed" if mixed else "transfer", "mib": args.mib}
     with seed.run(args.daemon) as sender, client.run(args.daemon) as receiver:
         if mixed:
+            if prioritize:
+                wait_for(
+                    lambda: client.call("/api/v1/engine")["backend"]["playback_active"],
+                    "playback scheduling",
+                    args.timeout,
+                )
+            result["playback_priority"] = prioritize
             other = "/api/v1/torrents/" + client.add(existing)
         info_hash = seed.add(transfer)
         path = "/api/v1/torrents/" + info_hash
@@ -227,6 +243,14 @@ def trial(args, root, tracker, mixed):
                     "peak_rss_kib": peak(proc.pid),
                     "cpu_seconds_per_gib": (cpu(proc.pid) - start_cpu[i]) * 1024 / args.mib,
                 }
+        if prioritize:
+            require(client.call("/api/v1/engine")["backend"]["playback_active"], "Priority dropped")
+            marker.unlink()
+            wait_for(
+                lambda: not client.call("/api/v1/engine")["backend"]["playback_active"],
+                "return to ordinary scheduling",
+                args.timeout,
+            )
         require(digest(client.data / "download.bin") == expected, "Downloaded bytes differ")
         require(not mixed or readings, "No playback reads recorded")
         result.update(
@@ -253,6 +277,11 @@ def main():
     parser.add_argument(
         "--evict-fixtures", action="store_true", help="Request cache eviction on test files only"
     )
+    parser.add_argument(
+        "--compare-playback",
+        action="store_true",
+        help="Repeat mixed trials with native playback scheduling enabled",
+    )
     args = parser.parse_args()
     args.daemon = args.daemon.resolve(strict=True)
     args.scratch = args.scratch.resolve(strict=True)
@@ -274,13 +303,16 @@ def main():
         threading.Thread(target=tracker.serve_forever, daemon=True).start()
         try:
             for iteration in range(args.repeat):
-                for mixed in [True, False] if iteration % 2 else [False, True]:
+                order = [(False, False), (True, False)]
+                if args.compare_playback:
+                    order.append((True, True))
+                for mixed, priority in reversed(order) if iteration % 2 else order:
                     require(
                         shutil.disk_usage(args.scratch).free >= (args.mib * 5 + 96) * MIB,
                         "Insufficient free space for a disposable trial",
                     )
                     with tempfile.TemporaryDirectory(prefix="tng-mixed-", dir=args.scratch) as tmp:
-                        record = trial(args, Path(tmp), tracker, mixed)
+                        record = trial(args, Path(tmp), tracker, mixed, prioritize=priority)
                     print(json.dumps({**meta, "iteration": iteration + 1, **record}), flush=True)
         finally:
             tracker.shutdown()

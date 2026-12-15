@@ -52,3 +52,22 @@ Keep measurements short enough to avoid counter rollover.
 Two alternating pairs each on tmpfs and a virtual ext4 volume completed
 with verified data in the December 2026 development run. These were functional
 checks with 8 and 16 MiB fixtures. No package energy counters were available.
+
+## Compare native playback priority
+
+Add `--compare-playback` to include a third trial in each iteration. It
+runs the mixed workload with a temporary marker on the receiver. The test
+waits for the scheduler to activate, checks it stayed active through the
+move and transfer, then removes the marker and waits for normal scheduling.
+Trial order reverses on alternate iterations. Compare only matching
+`mode=mixed` records with `playback_priority` true and false.
+
+On 15 December two 16 MiB iterations with per-file eviction requested on
+a Linux virtual disk verified all six payloads. With playback priority off,
+rechecks took 442 and 658 ms. With it on they took 419 and 717 ms.
+Four of 891 ordinary reads and three of 923 prioritized reads exceeded
+10 ms. The initial implementation waited 12 ms for every admission and
+took 2,513 and 2,385 ms on the prioritized trials. The updated scheduler
+yields between short bursts on an idle device. This development run checks
+the scheduling path and data integrity. The short virtualized workload
+cannot establish a latency improvement on a media server.

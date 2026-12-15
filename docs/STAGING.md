@@ -35,12 +35,16 @@ The supervisor admits at most one new completion move per five-second tick.
 Create the optional regular marker while playing media and remove it on stop.
 On Linux, setting playback_audio to true also watches ALSA playback. The
 daemon checks once a second. Inspect backend.playback_active in /api/v1/engine.
-During playback, new completion moves wait. In-flight copy and recheck work
-continues with a 12 ms yield before nonurgent device admission. Foreground
+Playback delays automatic completion moves for up to 30 minutes of continuous
+activity. After that the daemon may admit one move per minute. When playback
+stops it resumes normal admission. Rechecks and copies yield before taking
+device permits. They wait 12 ms when the device queue is busy or full and
+2 ms every eighth admission when there is spare capacity. Foreground
 work gets 24 of 32 weighted slots under full contention, up from 16.
 All six classes retain service and urgent requests keep priority. This policy
 does not change configured network limits. A persistent marker or marker
-access error keeps the deferral active.
+access error keeps playback priority active. The deferral clock resets on
+restart. A collision or a missing destination still blocks a move.
 
 In Desktop, open **Settings** with **This computer** selected. Set
 **Incomplete folder** to an existing absolute path. Use **Playback marker

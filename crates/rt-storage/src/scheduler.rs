@@ -2974,11 +2974,25 @@ fn playback_weight(class: IoClass) -> usize {
     }
 }
 
-async fn pace_maintenance(class: IoClass) {
-    if playback_active() && matches!(class, IoClass::Recheck | IoClass::MoveCopy) {
-        // Yield before taking any physical-device permits, even when an
-        // external player is invisible to our internal queue.
-        tokio::time::sleep(Duration::from_millis(12)).await;
+async fn pace_maintenance(
+    class: IoClass,
+    device: &DeviceQueue,
+    others: &[(String, String, Arc<DeviceQueue>)],
+) {
+    if !playback_active() || !matches!(class, IoClass::Recheck | IoClass::MoveCopy) {
+        return;
+    }
+    // Inspect all participating queues before taking any device permits.
+    // An external player does not appear in the queue, so still yield between
+    // short bursts when TorrentNG has the device to itself.
+    let mut delay = device.playback_delay();
+    for (_, _, other) in others {
+        if !std::ptr::eq(other.as_ref(), device) {
+            delay = delay.max(other.playback_delay());
+        }
+    }
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -3033,6 +3047,7 @@ struct DeviceQueue {
     key: Arc<str>,
     capacity: usize,
     active_limit: usize,
+    playback_turn: AtomicU8,
     state: Mutex<DeviceQueueState>,
 }
 
@@ -3083,6 +3098,7 @@ impl DeviceQueue {
             key,
             capacity,
             active_limit: active_limit.max(1).min(capacity),
+            playback_turn: AtomicU8::new(0),
             state: Mutex::new(DeviceQueueState {
                 active: 0,
                 pending_count: 0,
@@ -3092,6 +3108,17 @@ impl DeviceQueue {
                 next_operation_id: 1,
                 dispatch_cursor: 0,
             }),
+        }
+    }
+
+    fn playback_delay(&self) -> Duration {
+        let state = lock_recover(&self.state);
+        if state.pending_count > 0 || state.active >= self.active_limit {
+            Duration::from_millis(12)
+        } else if self.playback_turn.fetch_add(1, Ordering::Relaxed) % 8 == 7 {
+            Duration::from_millis(2)
+        } else {
+            Duration::ZERO
         }
     }
 
@@ -4522,7 +4549,7 @@ impl MountScheduler {
         T: Send + 'static,
         F: FnOnce() -> Result<T, StorageError> + Send + 'static,
     {
-        pace_maintenance(class).await;
+        pace_maintenance(class, &self.device_queue, &additional_queues).await;
         let mut queues = additional_queues;
         let mount = format!("storage-root-{}", self.storage_root.0);
         queues.push((
@@ -4657,7 +4684,7 @@ impl MountScheduler {
         priority: IoRequestPriority,
     ) -> Result<DeviceOperationPermit, StorageError> {
         if !priority.is_urgent() {
-            pace_maintenance(class).await;
+            pace_maintenance(class, &self.device_queue, &[]).await;
         }
         let device_operation = self
             .device_queue
@@ -6921,6 +6948,19 @@ fn full_preallocate(file: &File, len: u64) -> Result<(), StorageError> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn playback_yields_in_short_bursts_and_backs_off_under_contention() {
+        let device = Arc::new(DeviceQueue::new("play".into(), 2, 1));
+        for _ in 0..7 {
+            assert_eq!(device.playback_delay(), Duration::ZERO);
+        }
+        assert_eq!(device.playback_delay(), Duration::from_millis(2));
+        let busy = device.try_acquire_uncontended().unwrap();
+        assert_eq!(device.playback_delay(), Duration::from_millis(12));
+        drop(busy);
+        assert_eq!(device.playback_delay(), Duration::ZERO);
+    }
 
     #[test]
     fn playback_leaves_every_lane_a_turn() {

@@ -37,9 +37,10 @@ class Replay(unittest.TestCase):
         with HTTPServer(("127.0.0.1", 0), Tracker) as tracker:
             threading.Thread(target=tracker.serve_forever, daemon=True).start()
             try:
-                for mixed in [True, False]:
-                    with self.subTest(mixed=mixed), tempfile.TemporaryDirectory() as tmp:
-                        report = trial(args, Path(tmp), tracker, mixed)
+                for mixed, priority in [(True, False), (False, False), (True, True)]:
+                    with self.subTest(mixed=mixed, priority=priority), tempfile.TemporaryDirectory() as tmp:
+                        report = trial(args, Path(tmp), tracker, mixed, prioritize=priority)
+                        self.assertEqual(report.get("playback_priority", False), priority)
                         self.assertTrue(report["verified"])
                         self.assertEqual(report["reads"]["samples"] > 0, mixed)
                         self.assertEqual("move_ms" in report, mixed)

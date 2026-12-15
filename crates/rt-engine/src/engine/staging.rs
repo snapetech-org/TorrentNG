@@ -91,12 +91,24 @@ fn ready(entry: &TorrentEntry, config: &Config, prefix: &Path) -> Option<PathBuf
 
 #[derive(Default)]
 pub(super) struct Pending {
+    playback_deadline: Option<Instant>,
     revision: Option<u64>,
     pending: VecDeque<String>,
     queued: HashSet<String>,
     cooldown: HashMap<String, Instant>,
 }
 impl Pending {
+    fn defer_for_playback(&mut self, now: Instant, playing: bool) -> bool {
+        if !playing || self.pending.is_empty() {
+            self.playback_deadline = None;
+            return false;
+        }
+        let deadline = self
+            .playback_deadline
+            .get_or_insert_with(|| now + Duration::from_secs(30 * 60));
+        now < *deadline
+    }
+
     fn enqueue(&mut self, hash: String) {
         if self.queued.insert(hash.clone()) {
             self.pending.push_back(hash);
@@ -133,7 +145,8 @@ impl Pending {
                 }
             }
         }
-        if rt_storage::scheduler::playback_active() {
+        let playing = rt_storage::scheduler::playback_active();
+        if self.defer_for_playback(now, playing) {
             return;
         }
         for _ in 0..self.pending.len().min(64) {
@@ -164,10 +177,33 @@ impl Pending {
                     tracing::warn!("staged download could not be moved. Check storage jobs and destination space");
                 }
             });
+            // Under uninterrupted playback, make slow progress instead of
+            // leaving completed files indefinitely on the staging volume.
+            if playing {
+                self.playback_deadline = Some(now + Duration::from_secs(60));
+            }
             self.cooldown
                 .insert(hash.clone(), now + Duration::from_secs(60));
             self.enqueue(hash);
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_deferral_is_bounded_and_resets_on_stop() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        assert!(!pending.defer_for_playback(now, true));
+        pending.enqueue("x".into());
+        assert!(pending.defer_for_playback(now, true));
+        assert!(pending.defer_for_playback(now + Duration::from_secs(1799), true));
+        assert!(!pending.defer_for_playback(now + Duration::from_secs(1800), true));
+        assert!(!pending.defer_for_playback(now + Duration::from_secs(1801), false));
+        assert!(pending.defer_for_playback(now + Duration::from_secs(1802), true));
     }
 }
