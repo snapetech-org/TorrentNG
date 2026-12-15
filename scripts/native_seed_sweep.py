@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Run paired private seed workloads with payload-only process clocks on Linux.
+
+Use an output path outside the source tree. Every successful client invocation
+appends one independently verifiable row. An incomplete round stays incomplete.
+"""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+import time
+
+import native_seed_cpu_ram_probe as seed
+from seed_efficiency_tools import balanced_orders
+
+MIB = 1 << 20
+
+
+def memory(pid):
+    raw = Path(f"/proc/{pid}/smaps_rollup").read_text()
+    return {key: int(value) for key, value in re.findall(
+        r"^(Pss|Pss_File|Rss|Anonymous):\s+(\d+)", raw, re.M)}
+
+
+def counters(path):
+    return {key: int(value) for key, value in re.findall(
+        r"^torrentng_storage_((?:backend|prepared|read_|peer_read)[a-z0-9_]*_total)\s+(\d+)$",
+        path.read_text(), re.M)}
+
+
+def measure(args, client, case, folder, fixture, torrent, ih, digest):
+    label, kind, binary = client
+    size = case["mib"] * MIB
+    peers = case["peers"]
+    rate = case["mib_per_second"] * MIB
+    env = {"TNG_STORAGE_SHARE_PEER_READS": "1"} if label in args.share else {}
+    item = seed.start_client(client, folder, fixture, torrent, ih, 30,
+        env_overrides=env, client_cpus=args.client_cpus, max_peers=max(8, peers + 4),
+        upload_limit=case.get("upload_limit", 0))
+    proc, pid = item["process"], item["proc_pid"]
+    samples, stop = [], threading.Event()
+
+    def sample():
+        return {"cpu_ns": time.clock_gettime_ns((~pid << 3) | 2), "monotonic": time.monotonic()}
+
+    def monitor():
+        while not stop.is_set():
+            samples.append(memory(pid))
+            stop.wait(.125)
+
+    sampler = threading.Thread(target=monitor, daemon=True)
+    try:
+        if proc.pid != pid or Path(f"/proc/{pid}/exe").resolve() != Path(binary).resolve():
+            raise RuntimeError("Measurement requires a directly launched daemon")
+        register = None
+        if kind == "torrentngd":
+            def register(address):
+                seed.add_torrent_peer(item["api_port"], ih.hex(), address)
+        time.sleep(.35)
+        idle = memory(pid)
+        sampler.start()
+        if peers == 1:
+            result = seed.leecher(item["peer_port"], ih, size, folder / "receiver", digest,
+                args.timeout, sample, register_peer=register, rate=rate, window=case["window"],
+                request_pattern=case["pattern"], request_seed=args.seed)
+        else:
+            result = seed.concurrent_leechers(peers, item["peer_port"], ih, size, folder,
+                digest, args.timeout, sample, register, rate, case["window"], case["pattern"], args.seed)
+        stop.set()
+        sampler.join()
+        samples.append(memory(pid))
+        if not result["verified"] or result["bytes"] != peers * size or result["sha256"] != digest:
+            raise RuntimeError("Receiver verification failed")
+        first = result["first_payload_sample"]
+        last = result["payload_complete_sample"]
+        elapsed = last["monotonic"] - first["monotonic"]
+        cpu_ns = last["cpu_ns"] - first["cpu_ns"]
+        if elapsed <= 0 or cpu_ns <= 0:
+            raise RuntimeError("Invalid measurement interval")
+        jobs = {}
+        if kind == "torrentngd":
+            directory = Path(item["diagnostics_dir"])
+            report = seed.collect_diagnostics(item["api_port"], pid, directory, "after-transfer")
+            if report["metrics_freshness"]["status"] != "fresh":
+                raise RuntimeError("Storage counters did not refresh")
+            before = counters(directory / "after-seed-recheck.metrics.prom")
+            after = counters(directory / "after-transfer.metrics.prom")
+            jobs = {key: after[key] - before[key] for key in sorted(before.keys() & after.keys())}
+        return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"], shared=bool(env),
+                    bytes=result["bytes"], verified=True, fixture_sha256=digest,
+                    cpu_ns=cpu_ns, payload_s=elapsed, cpu_s_gib=cpu_ns * 1e-9 * 2**30 / result["bytes"],
+                    mib_s=peers * case["mib"] / elapsed, idle_kib=idle,
+                    peak_kib={k: max(snapshot[k] for snapshot in samples) for k in idle},
+                    first_ms=[row["first_payload_delay_seconds"] * 1000
+                              for row in result.get("peer_transfers", [result])],
+                    samples=len(samples), storage=jobs)
+    finally:
+        stop.set()
+        if sampler.ident is not None:
+            sampler.join()
+        proc.terminate()
+        try:
+            proc.wait(8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        finally:
+            item["log"].close()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--client", action="append", type=seed.parse_client, required=True)
+    p.add_argument("--client-cpus")
+    p.add_argument("--share", action="append", default=[], help="Enable pending read sharing for a named variant")
+    p.add_argument("--repeats", type=int, default=10)
+    p.add_argument("--seed", type=int, default=20261215)
+    p.add_argument("--timeout", type=int, default=90)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--case", type=int, action="append", help="1-based validation workload index")
+    args = p.parse_args()
+    labels = {label for label, _, _ in args.client}
+    if (not all(re.fullmatch("[a-zA-Z0-9_-]+", label) for label in labels)
+            or len(labels) < 2 or len(labels) != len(args.client)):
+        p.error("Specify at least two distinct safe client labels")
+    if not set(args.share) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
+        p.error("--share requires a named TorrentNG client")
+    if not (1 <= args.repeats <= 100 and 0 <= args.seed < 2**64 and 1 <= args.timeout <= 3600):
+        p.error("Invalid repeat count, seed or timeout")
+    path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"
+    cases = json.loads(path.read_text())["validation"]
+    indices = args.case or list(range(1, len(cases) + 1))
+    if len(set(indices)) != len(indices) or any(not 1 <= i <= len(cases) for i in indices):
+        p.error("Choose distinct validation cases")
+    with args.output.open("x", encoding="utf8") as output:
+        for index in indices:
+            case = cases[index - 1]
+            with tempfile.TemporaryDirectory(dir=args.output.parent) as scratch:
+                root = Path(scratch)
+                fixture = root / "fixture"
+                _, torrent, ih, digest = seed.make_fixture(fixture, case["mib"] * MIB, args.seed)
+                orders = balanced_orders(len(args.client), args.repeats, args.seed + index)
+                for pair, order in enumerate(orders, 1):
+                    for position, k in enumerate(order, 1):
+                        client = args.client[k]
+                        print(index, pair, position, client[0], flush=True)
+                        with tempfile.TemporaryDirectory(dir=root) as run:
+                            row = measure(args, client, case, Path(run), fixture, torrent, ih, digest)
+                        row.update(case=index, workload=case, round=pair, position=position,
+                                   seed=args.seed, client_cpus=args.client_cpus)
+                        print(json.dumps(row, sort_keys=True), file=output, flush=True)
+
+
+if __name__ == "__main__":
+    main()

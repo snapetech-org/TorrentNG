@@ -351,3 +351,38 @@ Use the same exact Rust release for all steps. Set `TNG_PGO_TOOLCHAIN` to
 override the default version for a controlled experiment. Preserve the
 manifest and validate the profile against the source, features and toolchain
 before linking. Keep the validation workloads out of training.
+
+### Comparing held-out workloads
+
+Run the five validation cases against directly launched executables. The
+example pins the daemons to four logical CPUs and the receivers to four
+others. Change both CPU sets to match the test machine.
+
+```sh
+taskset -c 5-8 python3 scripts/native_seed_sweep.py \
+  --client "start=torrentngd:$baseline" --client "current=torrentngd:$daemon" \
+  --client "rt=rtorrent:$rtorrent" --client-cpus 1-4 --repeats 10 \
+  --output "$scratch/paired.jsonl"
+```
+
+Each line includes the binary and fixture hashes, placement, round, workload,
+payload CPU time, elapsed time, verified bytes, per-peer first payload timing
+and memory samples. The sampler reads Linux process PSS every 125 ms. Brief
+peaks may be missed. Monitor the whole system separately when comparing
+kernel, cache, socket or desktop costs. For pending read sharing, add
+`--client "shared=torrentngd:$daemon" --share shared --case 2`. Run externally
+controlled tests with no co-located builds before drawing conclusions.
+
+For a single `--pages` trace, use
+`python3 scripts/seed_phase_symbols.py "$daemon" "$scratch/trace.json"`.
+The tool matches the binary hash, reads executable ELF load segments, resolves
+symbols through GNU binutils and attributes overlapping bytes once. It groups
+generic instantiations by the first crate path. An attribution means code
+occupies space in an observed page and is only an aid for layout experiments.
+
+The delayed download probe supports `--assembly-mib 0` for direct writes and
+`--assembly-mib 16` for an in-memory assembly comparison. Keep serving repeated
+requests after sending each distinct block until the receiver verifies the
+file. Use `--require-single-pass` on a reliable, lossless local link to fail on
+any repeated request. The probe also reports receiver CPU from start through
+the completion observation and Linux process lifetime RSS high water.

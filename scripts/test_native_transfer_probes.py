@@ -1,4 +1,5 @@
 """Deterministic tests for the diagnostic clock, identity and page collectors."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
 import socket
@@ -14,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import native_download_window_probe as download
 import native_seed_trace as trace
 import seed_phase_pages as pages
+import seed_phase_symbols as symbols
 
 
 class TransferProbes(unittest.TestCase):
@@ -85,12 +87,52 @@ class TransferProbes(unittest.TestCase):
                     self.assertEqual(row["blocks"], 64)
                     self.assertEqual(row["p99_late_ms"] is None, mode == "live")
 
+    def test_seed_serves_retries_after_last_distinct_block(self):
+        verified = threading.Event()
+        ih = b"h" * 20
+        data = b"x" * (8 * download.MIB)
+        count = len(data) // download.BLOCK
+        with socket.socket() as listen, socket.socket() as peer:
+            listen.bind(("127.0.0.1", 0))
+            listen.listen(1)
+            peer.settimeout(8)
+            peer.connect(listen.getsockname())
+            conn, _ = listen.accept()
+            with conn, ThreadPoolExecutor(max_workers=1) as pool:
+                deadline = time.monotonic() + 10
+                result = pool.submit(download.serve, conn, data, ih, 0, 32, deadline, verified.is_set)
+                peer.sendall(b"\x13BitTorrent protocol" + bytes(8) + ih + b"p" * 20)
+                self.assertEqual(download.receive_exact(peer, 68)[28:48], ih)
+                for kind in [5, 20, 1]:
+                    self.assertEqual(trace.read_message(peer, deadline)[0], kind)
+                for start in range(0, count, 8):
+                    peer.sendall(trace.burst(start, count, 0)[0])
+                    for _ in range(8):
+                        self.assertEqual(trace.read_message(peer, deadline)[0], 7)
+                peer.sendall(trace.request(0))
+                self.assertEqual(trace.read_message(peer, deadline)[9:], data[:download.BLOCK])
+                verified.set()
+                row = result.result(timeout=5)
+                self.assertEqual(row["requests_after_full_send"], 1)
+                self.assertEqual(row["requests"], count + 1)
+
     def test_present_bit_and_elf_offset(self):
         mapping = "001000-004000 r-xp 00005000 00:ff 100 /daemon"
         entries = struct.pack("=QQQ", 1 << 63, 1 << 62, (1 << 63) + 12345)
         self.assertEqual(pages.file_pages(mapping, entries, 4096), {5, 7})
         with self.assertRaises(RuntimeError):
             pages.file_pages(mapping, entries[:8], 4096)
+
+    def test_elf_load_bias_and_symbol_aliases_do_not_double_count(self):
+        headers = " LOAD 0x2000 0x3000 0x3000 0x5000 0x5000 R E 0x1000"
+        table = "3000 1a00 T top::main\n3000 1200 t other::alias\n4900 0100 t other::tail"
+        spans = list(symbols.symbol_spans(table, list(symbols.executable_segments(headers))))
+        self.assertEqual(spans, [(0x2000, 0x3a00, "top::main")])
+        result = symbols.coverage(dict(page_size=4096, distinct_pages=2,
+            file_page_runs=[[2, 1, ["start"]], [3, 1, ["end"]]],
+            samples={"start": {"new_pages": 1}, "end": {"new_pages": 1}}), spans)
+        self.assertEqual(result["start"]["symbol_bytes"], 4096)
+        self.assertEqual(result["end"]["symbol_bytes"], 0xa00)
 
     def test_ranges_merge_only_identical_contiguous_members(self):
         result = pages.PhasePages()
