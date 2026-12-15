@@ -33,7 +33,7 @@ def server_backlog(sock):
 def trial(root, args):
     size = 16 * trace.MIB
     _, torrent, ih, digest = seed.make_fixture(root / "fixture", size, args.seed)
-    env = {"RUST_LOG": "warn,torrentng::upload_drain=debug"}
+    env = {} if args.no_stats else {"RUST_LOG": "warn,torrentng::upload_drain=debug"}
     if args.drain:
         env["TNG_UPLOAD_DRAIN"] = "1"
     if args.retained:
@@ -48,6 +48,7 @@ def trial(root, args):
             slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
             order = list(range(size // seed.BLOCK))
             random.Random(args.seed).shuffle(order)
+            started = time.monotonic()
             slow.sendall(b"".join(trace.request(i) for i in order))
             time.sleep(.65)
             before = server_backlog(slow)
@@ -58,13 +59,19 @@ def trial(root, args):
                 window=32, request_pattern="random", request_seed=args.seed + 1, peer_number=1,
                 request_timings=True)
             after = server_backlog(slow)
+            paused = time.monotonic() - started
             if min(before, after) < 2 * seed.BLOCK:
                 raise RuntimeError(f"Insufficient socket backlog {before} and {after}")
             slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2 * trace.MIB)
             missing = set(order)
             with (root / "resumed").open("w+b") as output:
                 while missing:
-                    body = trace.read_message(slow, deadline)
+                    try:
+                        body = trace.read_message(slow, deadline)
+                    except (OSError, RuntimeError) as error:
+                        raise RuntimeError(f"Stalled receiver closed after {len(order) - len(missing)} frames, "
+                                           f"other receiver verified, paused {paused:.3f}s, "
+                                           f"backlog {before} to {after} bytes") from error
                     if not body or body[0] != 7:
                         continue
                     piece, offset = struct.unpack(">II", body[1:9])
@@ -80,10 +87,14 @@ def trial(root, args):
             result = dict(drain=args.drain, retained=args.retained, limit=args.limit, seed=args.seed, verified=True,
                         fixture_sha256=digest, binary_sha256=daemon["binary_sha256"], per_receiver=size,
                         queue_before=before, queue_after=after, healthy_s=fast["payload_elapsed_seconds"],
-                        healthy_p99_ms=fast["request_p99_ms"])
-        storage_delta(daemon)
-        with Path(daemon["log"].name).open(encoding="utf8", errors="replace") as log:
-            result["drain_stats"] = drain_totals(log, 2, size)
+                        healthy_p99_ms=fast["request_p99_ms"], paused_s=paused,
+                        healthy_first_ms=fast["first_payload_delay_seconds"] * 1000,
+                        healthy_total_s=fast["elapsed_seconds"])
+        result["drain_stats"] = None
+        if not args.no_stats:
+            storage_delta(daemon)
+            with Path(daemon["log"].name).open(encoding="utf8", errors="replace") as log:
+                result["drain_stats"] = drain_totals(log, 2, size)
         return result
     finally:
         child.terminate()
@@ -102,6 +113,8 @@ if __name__ == "__main__":
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--limit", type=int, choices=[0, 16], default=16)
     parser.add_argument("--seed", type=int, default=734071)
+    parser.add_argument("--no-stats", action="store_true",
+                        help="Test an older daemon without upload drain diagnostics")
     parser.add_argument("--drain", action="store_true")
     parser.add_argument("--retained", action="store_true")
     parser.add_argument("--client-cpus", default="1-4")

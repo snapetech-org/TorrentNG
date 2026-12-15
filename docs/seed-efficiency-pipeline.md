@@ -519,6 +519,66 @@ hidden backing device rotates. Use `0` to opt out when that matters.
 A fixed size can also test an otherwise unidentified device. Rate limits,
 available work and the existing admission bounds can shorten any group.
 
+### Blocked senders and ready groups
+
+A peer can have a completed upload and another read awaiting credit.
+If its write returns `Pending`, that peer cannot poll the waiting read.
+The scheduler removes the peer's unfunded upload demands from the
+fairness queue on the first pending write poll and wakes the affected
+torrent. Outstanding reservations, partial writes, virtual finish time,
+and download demand keep their owners. The suspended reads ask for
+credit again once the peer can poll them. This behavior is automatic.
+
+Three opt-in settings isolate different costs. Each is off by default.
+
+| Setting | Scope | Effect |
+| --- | --- | --- |
+| `TNG_UPLOAD_DRAIN=1` | Plain v1 TCP peer | Poll a started sibling once without waiting. Two live, fully funded groups can share one vectored write of at most eight frames. Each frame keeps its own coordinates and each group keeps its own grant. |
+| `TNG_STORAGE_PEER_READ_NOWAIT=retained` | Eligible local Linux mounts | A cache lookup can serve a group from one versioned backing, including reordered offsets. Check file identity, size, modification and change times, generation and age. A miss follows normal admission. Saving backs off with lookups. |
+| `TNG_STORAGE_SCATTER_PREFETCH=1` | Eligible Linux ext4, XFS or Btrfs scatter jobs | Hint each already admitted range with `POSIX_FADV_WILLNEED` on the worker before the first blocking read. Every range still requires an exact read. |
+
+The drain path yields to queued controls and buffered input. It excludes
+mapped and individual fallbacks. A pending sibling never delays the
+first group. A completed sibling that cannot join is kept for ordinary
+settlement. Write progress charges payload bytes across grant boundaries,
+including any partially written frame. Only whole frames retire requests.
+Retained groups share the existing cache and resource limits. A packed
+entry describes independent offsets, expires after 125 ms and never
+makes the gap between two blocks eligible.
+
+Use `--drain LABEL`, `--retained LABEL` and `--prefetch LABEL` in
+`native_seed_sweep.py`. Use `--drain-stats` in a separate run with
+instrumented TorrentNG builds. This records connection totals, without
+per-request log traffic. The report rejects those diagnostic rows.
+Cases 9–12 extend the validation corpus without changing the default set.
+
+| Case | Receiver workload | Starting state |
+| --- | --- | --- |
+| 9 | Four peers request the same shuffled sequence under 16 MiB/s | Each peer verifies 16 MiB independently. Arrival times can differ. |
+| 10 | One shuffled 512 MiB transfer | Use the natural cache state after recheck. Check process backing reads. |
+| 11 | One shuffled 96 MiB transfer | Sync and advise eviction only on the private client copy. Inspect `pages_before` before calling it cold. |
+| 12 | One shuffled 512 MiB transfer | Read the private copy and require full page residency before starting. |
+
+Use a disk-backed output directory and `--os-counters` for the storage
+cases. `mincore` checks the starting state in cases 11 and 12. Page
+residency can change during the transfer. Cache state below the guest
+is outside the measurement.
+
+The separate stall probe fills a TCP send queue, keeps its receiver
+paused through the other receiver's download and verifies both files
+after recovery. It requires the Linux IPv4 loopback socket table.
+
+```sh
+taskset -c 5-8 python3 scripts/native_seed_stall.py "$daemon" "$scratch" \
+  --client-cpus 1-4 --limit 16 --seed 734072
+```
+
+Use `--no-stats` with an older daemon that lacks drain counters.
+Repeat with `--limit 0` and add `--drain` or `--retained` to test the
+experimental policies. Compare the entire pause and first-payload wait
+alongside the interval between first and last payload. A healthy receiver
+that only starts after another connection times out fails this check.
+
 ### Comparing held-out workloads
 
 Run the five validation cases against directly launched executables. The
