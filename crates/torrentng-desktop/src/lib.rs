@@ -12,5 +12,6 @@ pub mod model;
 pub mod open;
 pub mod sync;
 pub mod theme;
+mod tools;
 pub mod ui;
 pub mod view;

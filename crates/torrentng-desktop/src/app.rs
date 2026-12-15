@@ -76,6 +76,7 @@ pub struct App {
     ev_tx: Sender<Event>,
     engine: Arc<AsyncMutex<Option<LocalEngine>>>,
 
+    pub tools: crate::tools::Toolbox,
     pub confirm_close: bool,
     pub quit: bool,
     pub view: ViewState,
@@ -150,6 +151,7 @@ impl App {
             add: None,
             rates: None,
             review: None,
+            tools: Default::default(),
             settings: None,
             remove: None,
             pending_offset: None,

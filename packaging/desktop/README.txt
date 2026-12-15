@@ -7,6 +7,12 @@ Run `torrentng-desktop` (or TorrentNG.exe / TorrentNG.app). On first launch pick
                      on loopback only and stopped when you choose Quit.
   * Another machine - enter the URL and API token of a TorrentNG server.
 
+Try a practice download at setup or in Tools. It uses two temporary libraries
+on this computer. Keep the tools folder with the binaries. These optional tasks
+need Python 3.11 or newer. Set TORRENTNG_PYTHON to an absolute interpreter path
+to use a virtual environment. See the desktop guide below for additional
+dependencies. Recurring jobs stop on Quit. Current rate limits stay in effect.
+
 Settings live in:
   Linux    ~/.config/torrentng-desktop/config.toml
   macOS    ~/Library/Application Support/TorrentNG Desktop/config.toml

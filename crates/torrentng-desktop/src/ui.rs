@@ -14,6 +14,7 @@ use crate::theme::{self, Palette, ThemeChoice};
 const ROW_HEIGHT: f32 = 36.0;
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
+    app.tools.show(ctx);
     let p = theme::palette(ctx);
     if app.conn == Conn::Setup {
         egui::CentralPanel::default()
@@ -138,6 +139,16 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                     if ui.button("⚙").on_hover_text("Settings").clicked() {
                         open_settings(app);
                     }
+                    if ui
+                        .button("Tools…")
+                        .on_hover_text("Library, server and recovery tools")
+                        .clicked()
+                    {
+                        app.tools.open(
+                            &app.cfg,
+                            app.selected.first().filter(|_| app.selected.len() == 1),
+                        );
+                    }
                     let mut d = app.cfg.show_detail;
                     if ui
                         .toggle_value(&mut d, "Details")
@@ -159,7 +170,7 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut app.search)
                             .hint_text("Search name or hash…  (Ctrl+F)")
-                            .desired_width(240.0),
+                            .desired_width(172.0),
                     );
                     if std::mem::take(&mut app.focus_search) {
                         resp.request_focus();
@@ -1218,6 +1229,9 @@ fn setup_card(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                     let mut cfg = app.cfg.clone();
                     connection_form(ui, &mut cfg, false);
+                    if ui.button("Try a practice download…").clicked(){
+                        app.tools.open(&cfg,None);
+                    }
                     app.cfg = cfg;
                     ui.add_space(12.0);
                     if ui

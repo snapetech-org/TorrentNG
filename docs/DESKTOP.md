@@ -109,6 +109,41 @@ and `TORRENTNG_DESKTOP_DATA_DIR` override both.
 The remote API token is stored in `config.toml` in plain text, protected only
 by file permissions. Use a dedicated token with the access you intend.
 
+## Try it before adding your own files
+
+Choose **Try a practice download** at setup, or open **Tools → Try a download**
+and select **Run**. Two temporary engines exchange a small two-file download
+using a local tracker. The test restarts the receiver partway through, checks the
+bytes and removes both temporary libraries on exit. Normal peer listener settings
+still apply. It does not join a public swarm. [Practice details](PRACTICE.md)
+
+## Desktop tools
+
+The packaged desktop includes the matching helper scripts. They need Python
+3.11 or later on your PATH. Set `TORRENTNG_PYTHON` to the absolute path of a
+trusted Python executable to use a virtual environment. Python is optional for
+ordinary downloads. Install additional packages in that same environment for
+the features you use. The launcher ignores `PYTHONPATH`.
+
+- [Create, migrate or find files](LIBRARY_TOOLS.md) with Python libtorrent.
+  The same bindings are required for sending to another server and publishing a media copy.
+- [Make or restore an encrypted backup](BACKUP_RESTORE.md) with pyrage.
+  Restore into a new folder, verify it and keep the old session until the new one works.
+- [Run jobs and check a server](OPERATOR_JOBS.md). Feed checks need defusedxml.
+  Use **Support report** to review and copy selected sections locally.
+
+Open **Tools** and choose a task. For tasks with a preview, review the result
+before confirming the write. A private key is created directly after confirmation.
+Jobs that use the local engine take its credentials from the local configuration.
+Server profiles use separate credentials. Check the target, especially when
+Desktop is displaying a remote library.
+
+You can repeat watch, feed and quiet-hours jobs while Desktop is running. Quitting
+stops repetition. Current rate limits stay in effect until the next schedule
+update or a manual change. If a submission was interrupted, check the receipt
+and the server before retrying. For unattended operation see the command-line
+examples in the jobs guide.
+
 ## How it stays light
 
 - **Windowed table.** Only a page of rows around the viewport is held. Sorting,
