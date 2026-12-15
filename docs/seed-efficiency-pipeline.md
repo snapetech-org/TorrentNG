@@ -215,6 +215,30 @@ worker count, allocator or storage policy is changed by this option. Every outpu
 artifact needs independent paired CPU/PSS validation and functional coverage;
 the helper does not declare a performance pass.
 
+To isolate placement on Linux x86-64, run the following experiment from a
+clean checkout with GNU nm, a C compiler driver and LLD. Use a fresh scratch
+path each time. The unique linker path also makes Cargo rerun the final link
+when only the training order changes.
+
+```sh
+experiment=$(mktemp -d)
+ln -s "$PWD/scripts/seed_layout_pair.py" "$experiment/cc"
+TNG_LAYOUT_ORDER=/absolute/path/layout-training/function-order.txt \
+TNG_LAYOUT_PAIR="$experiment/results" \
+cargo rustc --locked --release -p torrentngd --bin torrentngd -- \
+  -C linker="$experiment/cc"
+```
+
+The helper links twice while rustc still has all the same input objects.
+It checks the training manifest's order hash and count and selects exact
+text symbols defined by the regular executable. Compare `ordinary` and
+`ordered` under `results` with the same sweep. Check `comparison.json` for
+the matching fraction and binary hashes. Save the linker warnings alongside
+the results. The linker can ignore shared symbols even when they have a
+matching local name. A historical planner can be useful for a controlled
+experiment across revisions. This output is separate from release
+qualification and does not satisfy the PGO build manifest checks.
+
 Pass `--features seed-mmap` to both training commands and `seed-mmap` as the fifth
 build argument (an empty fourth argument selects no function order). Training
 then exercises mapped activation and buffered fallback in separate processes

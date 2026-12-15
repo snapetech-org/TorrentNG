@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import native_seed_function_order as layout
+import seed_layout_pair as pair
 from seed_efficiency_tools import sha256
 
 
@@ -53,6 +54,46 @@ class FunctionOrderTests(unittest.TestCase):
                 patch.object(layout, "source_digest", return_value="source"), \
                 patch.object(layout, "command", return_value=symbols):
             return layout.validate(self.order, self.root, self.root / "pgo.profdata", build_manifest, features, optimization_level)
+
+    def test_exploratory_pair_filters_only_exact_defined_text_symbols(self):
+        self.generate()
+        names, info = pair.select(self.order, "0001 T warm\n0002 D hot\n0005 t hot_extra")
+        self.assertEqual(names, ["warm"])
+        self.assertEqual((info["ranked"], info["matched"]), (2, 1))
+        with self.assertRaisesRegex(ValueError, "No ranked"):
+            pair.select(self.order, "0001 t unrelated")
+        self.order.write_text("other\n")
+        with self.assertRaisesRegex(ValueError, "training manifest"):
+            pair.select(self.order, "0001 T other")
+
+    def test_exploratory_layout_relinks_same_objects_and_keeps_original(self):
+        self.generate()
+        output = self.root / "pair"
+        normal = self.root / "bin"
+        args = ["a.o", "b.o", "-fuse-ld=lld", "-o", str(normal)]
+        calls = []
+
+        def link(argv, **kwargs):
+            Path(argv[argv.index("-o") + 1]).write_bytes(b"ordered" if calls else b"ordinary")
+            calls.append(argv)
+
+        with patch.object(pair.shutil, "which", return_value="cc"), \
+                patch.object(pair.subprocess, "check_output", return_value="0000 T warm\n0001 t hot"), \
+                patch.object(pair.subprocess, "run", side_effect=link):
+            pair.link_pair(args, self.order, output)
+            with self.assertRaises(FileExistsError):
+                pair.link_pair(args, self.order, output)
+            with self.assertRaisesRegex(ValueError, "layout options"):
+                pair.link_pair([*args, "-Wl,--symbol-ordering-file=old"], self.order, output)
+        self.assertEqual(calls[0], ["cc", *args])
+        self.assertEqual(calls[1][:-2], calls[0][:-1])
+        self.assertEqual(calls[1][-1], "-Wl,--symbol-ordering-file=" + str(output / "selected.txt"))
+        self.assertEqual((output / "selected.txt").read_text(), "hot\nwarm\n")
+        record = json.loads((output / "comparison.json").read_text())
+        self.assertEqual(record["ordinary_sha256"], sha256(normal))
+        self.assertEqual(record["ordinary_sha256"], sha256(output / "ordinary"))
+        self.assertEqual(record["ordered_sha256"], sha256(output / "ordered"))
+        self.assertNotEqual(record["ordinary_sha256"], record["ordered_sha256"])
 
     def test_feature_sets_are_canonical_and_remain_bound_to_the_build(self):
         self.build["features"] = "seed-mmap,default,full-compat,seed-mmap"
