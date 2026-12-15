@@ -14,6 +14,7 @@ use crate::theme::{self, Palette, ThemeChoice};
 const ROW_HEIGHT: f32 = 36.0;
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
+    let lang = app.cfg.language;
     app.tools.show(ctx);
     if let Some(mut editor) = app.editor.take() {
         let (keep, save) = editor.show(ctx);
@@ -27,7 +28,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if app.conn == Conn::Setup {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg))
-            .show(ctx, |ui| setup_card(app, ui, &p));
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| setup_card(app, ui, &p));
+            });
         toasts(app, ctx, &p);
         return;
     }
@@ -44,7 +47,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| match app.conn.clone() {
             Conn::Online => table(app, ui, &p),
             Conn::Starting => notice(ui, &p, "Starting the TorrentNG engine…", None, true),
-            Conn::Connecting => notice(ui, &p, "Connecting…", None, true),
+            Conn::Connecting => notice(ui, &p, lang.text("Connecting…"), None, true),
             Conn::Offline(m) => notice(ui, &p, "Server unreachable — retrying", Some(&m), true),
             Conn::AuthFailed => {
                 connection_failure(app, ui, &p, "The TorrentNG server rejected the API token.");
@@ -84,107 +87,118 @@ fn open_settings(app: &mut App) {
 // ---- toolbar ------------------------------------------------------------
 
 fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
+    let lang = app.cfg.language;
     egui::TopBottomPanel::top("toolbar")
         .frame(panel_frame(p.surface, p))
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let online = app.conn == Conn::Online;
-                if ui
-                    .add_enabled(
-                        online,
-                        egui::Button::new(RichText::new("+ Add").color(p.accent_text))
-                            .fill(p.accent_soft),
-                    )
-                    .clicked()
-                {
-                    app.add = Some(AddDialog {
-                        start: true,
-                        ..Default::default()
-                    });
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(online, egui::Button::new("Speed…"))
-                    .clicked()
-                {
-                    app.send(Command::ReadRates);
-                }
-                let has = online && !app.selected.is_empty();
-                ui.add_enabled_ui(has, |ui| {
-                    if ui.button("▶ Start").clicked() {
-                        app.act("start");
-                    }
-                    if ui.button("⏹ Stop").clicked() {
-                        app.act("stop");
-                    }
-                    ui.menu_button("Queue", |ui| {
-                        for (name, direction) in [
-                            ("Move to top", "top"),
-                            ("Move up", "up"),
-                            ("Move down", "down"),
-                            ("Move to bottom", "bottom"),
-                        ] {
-                            if ui.button(name).clicked() {
-                                app.send(Command::Order(app.selected_hashes(), direction));
-                                ui.close();
-                            }
+            egui::ScrollArea::horizontal()
+                .id_salt("actions")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let online = app.conn == Conn::Online;
+                        if ui
+                            .add_enabled(
+                                online,
+                                egui::Button::new(
+                                    RichText::new(lang.text("+ Add")).color(p.accent_text),
+                                )
+                                .fill(p.accent_soft),
+                            )
+                            .clicked()
+                        {
+                            app.add = Some(AddDialog {
+                                start: true,
+                                ..Default::default()
+                            });
                         }
-                    });
-                    if ui.button("Recheck").clicked() {
-                        app.act("recheck");
-                    }
-                    if ui.button("Reannounce").clicked() {
-                        app.act("reannounce");
-                    }
-                    if ui
-                        .button(RichText::new("Remove…").color(p.danger))
-                        .clicked()
-                    {
-                        app.ask_remove();
-                    }
+                        ui.separator();
+                        if ui
+                            .add_enabled(online, egui::Button::new(lang.text("Speed…")))
+                            .clicked()
+                        {
+                            app.send(Command::ReadRates);
+                        }
+                        let has = online && !app.selected.is_empty();
+                        ui.add_enabled_ui(has, |ui| {
+                            if ui.button(lang.text("▶ Start")).clicked() {
+                                app.act("start");
+                            }
+                            if ui.button(lang.text("⏹ Stop")).clicked() {
+                                app.act("stop");
+                            }
+                            ui.menu_button(lang.text("Queue"), |ui| {
+                                for (name, direction) in [
+                                    (lang.text("Move to top"), "top"),
+                                    (lang.text("Move up"), "up"),
+                                    (lang.text("Move down"), "down"),
+                                    (lang.text("Move to bottom"), "bottom"),
+                                ] {
+                                    if ui.button(lang.text(name)).clicked() {
+                                        app.send(Command::Order(app.selected_hashes(), direction));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            if ui.button(lang.text("Recheck")).clicked() {
+                                app.act("recheck");
+                            }
+                            if ui.button(lang.text("Reannounce")).clicked() {
+                                app.act("reannounce");
+                            }
+                            if ui
+                                .button(RichText::new(lang.text("Remove…")).color(p.danger))
+                                .clicked()
+                            {
+                                app.ask_remove();
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .button(lang.text("Settings"))
+                                .on_hover_text(lang.text("Settings"))
+                                .clicked()
+                            {
+                                open_settings(app);
+                            }
+                            if ui
+                                .button(lang.text("Tools…"))
+                                .on_hover_text("Library, server and recovery tools")
+                                .clicked()
+                            {
+                                app.tools.open(
+                                    &app.cfg,
+                                    app.selected.first().filter(|_| app.selected.len() == 1),
+                                );
+                            }
+                            let mut d = app.cfg.show_detail;
+                            if ui
+                                .toggle_value(&mut d, lang.text("Details"))
+                                .on_hover_text("Show or hide the detail dock")
+                                .changed()
+                            {
+                                app.cfg.show_detail = d;
+                                app.save_config();
+                            }
+                            let mut s = app.cfg.show_sidebar;
+                            if ui
+                                .toggle_value(&mut s, lang.text("Filters"))
+                                .on_hover_text("Show or hide the status filters")
+                                .changed()
+                            {
+                                app.cfg.show_sidebar = s;
+                                app.save_config();
+                            }
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut app.search)
+                                    .hint_text(lang.text("Search name or hash…  (Ctrl+F)"))
+                                    .desired_width(172.0),
+                            );
+                            if std::mem::take(&mut app.focus_search) {
+                                resp.request_focus();
+                            }
+                        });
+                    })
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("⚙").on_hover_text("Settings").clicked() {
-                        open_settings(app);
-                    }
-                    if ui
-                        .button("Tools…")
-                        .on_hover_text("Library, server and recovery tools")
-                        .clicked()
-                    {
-                        app.tools.open(
-                            &app.cfg,
-                            app.selected.first().filter(|_| app.selected.len() == 1),
-                        );
-                    }
-                    let mut d = app.cfg.show_detail;
-                    if ui
-                        .toggle_value(&mut d, "Details")
-                        .on_hover_text("Show or hide the detail dock")
-                        .changed()
-                    {
-                        app.cfg.show_detail = d;
-                        app.save_config();
-                    }
-                    let mut s = app.cfg.show_sidebar;
-                    if ui
-                        .toggle_value(&mut s, "Filters")
-                        .on_hover_text("Show or hide the status filters")
-                        .changed()
-                    {
-                        app.cfg.show_sidebar = s;
-                        app.save_config();
-                    }
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut app.search)
-                            .hint_text("Search name or hash…  (Ctrl+F)")
-                            .desired_width(172.0),
-                    );
-                    if std::mem::take(&mut app.focus_search) {
-                        resp.request_focus();
-                    }
-                });
-            });
         });
 }
 
@@ -203,16 +217,23 @@ const STATUS_FILTERS: [(&str, &str); 9] = [
 ];
 
 fn sidebar(app: &mut App, ctx: &egui::Context, p: &Palette) {
+    let lang = app.cfg.language;
     egui::SidePanel::left("sidebar")
         .resizable(true)
         .default_width(176.0)
         .width_range(130.0..=320.0)
         .frame(panel_frame(p.panel, p))
         .show(ctx, |ui| {
-            ui.label(RichText::new("STATUS").small().strong().color(p.faint));
+            ui.label(
+                RichText::new(lang.text("STATUS"))
+                    .small()
+                    .strong()
+                    .color(p.faint),
+            );
             ui.add_space(4.0);
             let current = app.view.spec.status.clone();
             for (label, key) in STATUS_FILTERS {
+                let label = lang.text(label);
                 let count = if key.is_empty() {
                     None
                 } else {
@@ -290,6 +311,7 @@ fn header_cell(
 }
 
 fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
+    let lang = app.cfg.language;
     if app.view.loaded && app.view.total == 0 {
         let filtered = !app.view.spec.status.is_empty() || !app.view.spec.filter.trim().is_empty();
         if filtered {
@@ -297,15 +319,18 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         } else {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() / 3.0).max(12.0));
-                ui.heading("Start your first download");
-                ui.label("Drop a torrent file here, or paste a link in Add.");
-                if ui.button("Open a torrent or paste a magnet…").clicked() {
+                ui.heading(lang.text("Start your first download"));
+                ui.label(lang.text("Drop a torrent file here, or paste a link in Add."));
+                if ui
+                    .button(lang.text("Open a torrent or paste a magnet…"))
+                    .clicked()
+                {
                     app.add = Some(AddDialog {
                         start: true,
                         ..Default::default()
                     });
                 }
-                ui.label("Finished downloads can keep sharing until you stop them.");
+                ui.label(lang.text("Finished downloads can keep sharing until you stop them."));
             });
         }
         return;
@@ -345,18 +370,27 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 h.col(|ui| {
                     header_cell(
                         ui,
-                        "Name",
+                        lang.text("Name"),
                         Some(SortKey::Name),
                         spec,
                         &mut sort_click,
                         p.accent,
                     )
                 });
-                h.col(|ui| header_cell(ui, "Status", None, spec, &mut sort_click, p.accent));
                 h.col(|ui| {
                     header_cell(
                         ui,
-                        "Size",
+                        lang.text("Status"),
+                        None,
+                        spec,
+                        &mut sort_click,
+                        p.accent,
+                    )
+                });
+                h.col(|ui| {
+                    header_cell(
+                        ui,
+                        lang.text("Size"),
                         Some(SortKey::Size),
                         spec,
                         &mut sort_click,
@@ -366,22 +400,44 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 h.col(|ui| {
                     header_cell(
                         ui,
-                        "Progress",
+                        lang.text("Progress"),
                         Some(SortKey::Progress),
                         spec,
                         &mut sort_click,
                         p.accent,
                     )
                 });
-                h.col(|ui| header_cell(ui, "Down", None, spec, &mut sort_click, p.accent));
-                h.col(|ui| header_cell(ui, "Up", None, spec, &mut sort_click, p.accent));
-                h.col(|ui| header_cell(ui, "ETA", None, spec, &mut sort_click, p.accent));
-                h.col(|ui| header_cell(ui, "Seeds", None, spec, &mut sort_click, p.accent));
-                h.col(|ui| header_cell(ui, "Peers", None, spec, &mut sort_click, p.accent));
+                h.col(|ui| {
+                    header_cell(ui, lang.text("Down"), None, spec, &mut sort_click, p.accent)
+                });
+                h.col(|ui| header_cell(ui, lang.text("Up"), None, spec, &mut sort_click, p.accent));
+                h.col(|ui| {
+                    header_cell(ui, lang.text("ETA"), None, spec, &mut sort_click, p.accent)
+                });
                 h.col(|ui| {
                     header_cell(
                         ui,
-                        "Ratio",
+                        lang.text("Seeds"),
+                        None,
+                        spec,
+                        &mut sort_click,
+                        p.accent,
+                    )
+                });
+                h.col(|ui| {
+                    header_cell(
+                        ui,
+                        lang.text("Peers"),
+                        None,
+                        spec,
+                        &mut sort_click,
+                        p.accent,
+                    )
+                });
+                h.col(|ui| {
+                    header_cell(
+                        ui,
+                        lang.text("Ratio"),
                         Some(SortKey::Ratio),
                         spec,
                         &mut sort_click,
@@ -391,7 +447,7 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 h.col(|ui| {
                     header_cell(
                         ui,
-                        "Added",
+                        lang.text("Added"),
                         Some(SortKey::Added),
                         spec,
                         &mut sort_click,
@@ -419,7 +475,7 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                         p,
                         &mut clicked,
                         idx,
-                        &mut menu,
+                        lang,
                     );
                     let resp = row.response();
                     if resp.clicked() {
@@ -430,12 +486,12 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                     }
                     resp.context_menu(|ui| {
                         for (label, act) in [
-                            ("Start", MenuAction::Start),
-                            ("Stop", MenuAction::Stop),
-                            ("Recheck", MenuAction::Recheck),
-                            ("Reannounce", MenuAction::Reannounce),
-                            ("Copy info hash", MenuAction::CopyHash),
-                            ("Remove…", MenuAction::Remove),
+                            (lang.text("Start"), MenuAction::Start),
+                            (lang.text("Stop"), MenuAction::Stop),
+                            (lang.text("Recheck"), MenuAction::Recheck),
+                            (lang.text("Reannounce"), MenuAction::Reannounce),
+                            (lang.text("Copy info hash"), MenuAction::CopyHash),
+                            (lang.text("Remove…"), MenuAction::Remove),
                         ] {
                             if ui.button(label).clicked() {
                                 menu = Some(act);
@@ -481,7 +537,7 @@ fn row_cells(
     p: &Palette,
     clicked: &mut Option<(usize, egui::Modifiers)>,
     idx: usize,
-    _menu: &mut Option<MenuAction>,
+    lang: crate::locale::Language,
 ) {
     let t = &r.t;
     let st = model::status(t);
@@ -504,7 +560,7 @@ fn row_cells(
             .on_hover_text(format!("{}\n{}", t.name, t.save_path));
     });
     row.col(|ui| {
-        let text = RichText::new(st.label()).color(status_color(st, p));
+        let text = RichText::new(lang.text(st.label())).color(status_color(st, p));
         let resp = ui.label(text);
         if let Some(m) = t
             .tracker_message
@@ -561,6 +617,7 @@ fn row_cells(
 // ---- detail dock --------------------------------------------------------
 
 fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
+    let lang = app.cfg.language;
     egui::TopBottomPanel::bottom("detail")
         .resizable(true)
         .default_height(240.0)
@@ -571,16 +628,16 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
             ui.set_min_height(200.0);
             ui.horizontal(|ui| {
                 for (tab, label) in [
-                    (DetailTab::General, "General"),
-                    (DetailTab::Files, "Files"),
-                    (DetailTab::Trackers, "Trackers"),
+                    (DetailTab::General, lang.text("General")),
+                    (DetailTab::Files, lang.text("Files")),
+                    (DetailTab::Trackers, lang.text("Trackers")),
                 ] {
                     ui.selectable_value(&mut app.detail_tab, tab, label);
                 }
                 if let Some(detail) = app.detail.as_ref().filter(|d| {
                     app.selected.len() == 1 && app.selected.contains(&d.summary.info_hash)
                 }) {
-                    if ui.button("Edit…").clicked() {
+                    if ui.button(lang.text("Edit…")).clicked() {
                         app.send(Command::OpenEditor(detail.summary.info_hash.clone()));
                     }
                 }
@@ -601,13 +658,13 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
             let Some(d) = app.detail.clone() else {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Loading…").color(p.faint));
+                    ui.label(RichText::new(lang.text("Loading…")).color(p.faint));
                 });
                 return;
             };
             match app.detail_tab {
                 DetailTab::General => {
-                    if app.is_local() && ui.button("Open download folder").clicked() {
+                    if app.is_local() && ui.button(lang.text("Open download folder")).clicked() {
                         let path = std::path::PathBuf::from(&d.summary.save_path);
                         if path.is_absolute() && path.is_dir() {
                             let opener = if cfg!(target_os = "windows") {
@@ -628,10 +685,10 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
                         }
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Copy location").clicked() {
+                        if ui.button(lang.text("Copy location")).clicked() {
                             ctx.copy_text(d.summary.save_path.clone());
                         }
-                        if !d.is_private && ui.button("Copy public magnet").clicked() {
+                        if !d.is_private && ui.button(lang.text("Copy public magnet")).clicked() {
                             let hash = &d.summary.info_hash;
                             let topic = if hash.len() == 64 {
                                 format!("btmh:1220{hash}")
@@ -640,14 +697,14 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
                             };
                             ctx.copy_text(format!("magnet:?xt=urn:{topic}"));
                         }
-                        if ui.button("Check transfer").clicked() {
+                        if ui.button(lang.text("Check transfer")).clicked() {
                             app.send(Command::Diagnose(d.summary.info_hash.clone()));
                         }
                     });
                     if let Some(message) = &app.diagnosis {
                         ui.label(message);
                     }
-                    detail_general(ui, &d, p);
+                    detail_general(ui, &d, p, lang);
                 }
                 DetailTab::Files => detail_files(ui, &d, p, app),
                 DetailTab::Trackers => detail_trackers(ui, &d, p),
@@ -661,7 +718,12 @@ fn kv(ui: &mut egui::Ui, p: &Palette, k: &str, v: impl Into<String>) {
     ui.end_row();
 }
 
-fn detail_general(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
+fn detail_general(
+    ui: &mut egui::Ui,
+    d: &model::TorrentDetail,
+    p: &Palette,
+    lang: crate::locale::Language,
+) {
     let s = &d.summary;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -670,8 +732,8 @@ fn detail_general(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
                 .num_columns(2)
                 .spacing([16.0, 4.0])
                 .show(ui, |ui| {
-                    kv(ui, p, "Name", s.name.clone());
-                    kv(ui, p, "Info hash", s.info_hash.clone());
+                    kv(ui, p, lang.text("Name"), s.name.clone());
+                    kv(ui, p, lang.text("Info hash"), s.info_hash.clone());
                     let selected = model::selection_progress(&d.files);
                     let status = model::status(s);
                     let partial = selected
@@ -680,18 +742,19 @@ fn detail_general(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
                     kv(
                         ui,
                         p,
-                        "Status",
+                        lang.text("Status"),
                         if status == model::Status::Seeding && partial {
                             "Sharing selected files"
                         } else {
-                            status.label()
+                            lang.text(status.label())
                         },
                     );
                     if let Some(files) = selected {
                         let fraction = |done: Option<i64>, size| {
                             format!(
                                 "{} of {}",
-                                done.map(fmt::size).unwrap_or_else(|| "Unknown".into()),
+                                done.map(fmt::size)
+                                    .unwrap_or_else(|| lang.text("Unknown").into()),
                                 fmt::size(size)
                             )
                         };
@@ -708,45 +771,45 @@ fn detail_general(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
                             fraction(files.verified, files.total),
                         );
                     } else {
-                        kv(ui, p, "Size", fmt::size(s.total_length));
+                        kv(ui, p, lang.text("Size"), fmt::size(s.total_length));
                         kv(
                             ui,
                             p,
-                            "Progress",
+                            lang.text("Progress"),
                             format!("{:.2}%", model::progress(s) * 100.0),
                         );
                     }
-                    kv(ui, p, "Remaining", fmt::size(s.amount_left));
-                    kv(ui, p, "Uploaded", fmt::size(s.uploaded));
-                    kv(ui, p, "Ratio", format!("{:.3}", s.ratio));
+                    kv(ui, p, lang.text("Remaining"), fmt::size(s.amount_left));
+                    kv(ui, p, lang.text("Uploaded"), fmt::size(s.uploaded));
+                    kv(ui, p, lang.text("Ratio"), format!("{:.3}", s.ratio));
                     kv(
                         ui,
                         p,
-                        "Peers / seeds",
+                        lang.text("Peers / seeds"),
                         format!("{} / {}", s.num_peers, s.num_seeds),
                     );
-                    kv(ui, p, "Save path", s.save_path.clone());
+                    kv(ui, p, lang.text("Save path"), s.save_path.clone());
                     kv(
                         ui,
                         p,
-                        "Category",
+                        lang.text("Category"),
                         s.category.clone().unwrap_or_else(|| "—".into()),
                     );
                     kv(
                         ui,
                         p,
-                        "Tags",
+                        lang.text("Tags"),
                         if s.tags.is_empty() {
                             "—".into()
                         } else {
                             s.tags.join(", ")
                         },
                     );
-                    kv(ui, p, "Added", fmt::date(s.added_at));
+                    kv(ui, p, lang.text("Added"), fmt::date(s.added_at));
                     kv(
                         ui,
                         p,
-                        "Completed",
+                        lang.text("Completed"),
                         s.completed_at.map_or("—".into(), fmt::date),
                     );
                     kv(
@@ -767,7 +830,7 @@ fn detail_general(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
                         kv(
                             ui,
                             p,
-                            "Finalizing",
+                            lang.text("Finalizing"),
                             "Waiting for storage to confirm the data is on disk",
                         );
                     }
@@ -776,6 +839,7 @@ fn detail_general(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
 }
 
 fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette, app: &App) {
+    let lang = app.cfg.language;
     TableBuilder::new(ui)
         .striped(true)
         .column(Column::remainder().at_least(160.0).clip(true))
@@ -784,16 +848,16 @@ fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette, app: &
         .column(Column::exact(100.0))
         .header(22.0, |mut h| {
             h.col(|ui| {
-                ui.label(RichText::new("Path").strong());
+                ui.label(RichText::new(lang.text("Path")).strong());
             });
             h.col(|ui| {
-                ui.label(RichText::new("Size").strong());
+                ui.label(RichText::new(lang.text("Size")).strong());
             });
             h.col(|ui| {
-                ui.label(RichText::new("Verified").strong());
+                ui.label(RichText::new(lang.text("Verified")).strong());
             });
             h.col(|ui| {
-                ui.label(RichText::new("Priority").strong());
+                ui.label(RichText::new(lang.text("Priority")).strong());
             });
         })
         .body(|body| {
@@ -828,7 +892,7 @@ fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette, app: &
                         })
                         .show_ui(ui, |ui| {
                             for (value, label) in [(0, "Skip"), (1, "Normal"), (2, "High")] {
-                                ui.selectable_value(&mut priority, value, label);
+                                ui.selectable_value(&mut priority, value, lang.text(label));
                             }
                         });
                     if priority != f.priority {
@@ -866,6 +930,7 @@ fn detail_trackers(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
 // ---- status bar ---------------------------------------------------------
 
 fn status_bar(app: &mut App, ctx: &egui::Context, p: &Palette) {
+    let lang = app.cfg.language;
     egui::TopBottomPanel::bottom("status")
         .frame(panel_frame(p.surface, p))
         .show(ctx, |ui| {
@@ -874,23 +939,27 @@ fn status_bar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                     Conn::Online => (
                         p.success,
                         if app.is_local() {
-                            "Local engine"
+                            lang.text("Local engine")
                         } else {
                             "TorrentNG server authenticated"
                         }
                         .to_owned(),
                     ),
-                    Conn::Starting | Conn::Connecting => (p.warning, "Connecting…".to_owned()),
+                    Conn::Starting | Conn::Connecting => {
+                        (p.warning, lang.text("Connecting…").to_owned())
+                    }
                     Conn::Offline(_) => (p.warning, "Offline — retrying".to_owned()),
-                    Conn::AuthFailed => (p.danger, "Authentication failed".to_owned()),
-                    Conn::Failed(_) | Conn::Setup => (p.danger, "Not connected".to_owned()),
+                    Conn::AuthFailed => (p.danger, lang.text("Authentication failed").to_owned()),
+                    Conn::Failed(_) | Conn::Setup => {
+                        (p.danger, lang.text("Not connected").to_owned())
+                    }
                 };
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.0, color);
                 ui.label(RichText::new(text).color(p.muted));
                 if app.conn == Conn::Online
                     && app.is_local()
-                    && ui.small_button("Stop engine").clicked()
+                    && ui.small_button(lang.text("Stop engine")).clicked()
                 {
                     app.stop_engine();
                 }
@@ -947,17 +1016,18 @@ enum Flow {
 }
 
 fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
+    let lang = app.cfg.language;
     let Some(mut dlg) = app.add.take() else {
         return;
     };
     let mut flow = Flow::Keep;
-    egui::Window::new("Add torrent")
+    egui::Window::new(lang.text("Add torrent"))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(460.0)
         .show(ctx, |ui| {
-            ui.label("Magnet links or torrent URLs (one per line)");
+            ui.label(lang.text("Magnet links or torrent URLs (one per line)"));
             ui.add(
                 egui::TextEdit::multiline(&mut dlg.text)
                     .desired_rows(4)
@@ -966,7 +1036,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
             );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("Choose .torrent files…").clicked() {
+                if ui.button(lang.text("Choose .torrent files…")).clicked() {
                     app.open_add_file_picker(ctx);
                 }
                 ui.label(format!("{} files staged", dlg.files.len()));
@@ -976,7 +1046,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 .show(ui, |ui| {
                     dlg.files.retain(|(name, bytes)| {
                         !ui.horizontal(|ui| {
-                            let remove = ui.small_button("Remove").clicked();
+                            let remove = ui.small_button(lang.text("Remove")).clicked();
                             ui.label(
                                 RichText::new(format!(
                                     "{name} ({})",
@@ -991,30 +1061,33 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label("Save to (on the engine's machine)");
-                if app.is_local() && ui.button("Browse…").clicked() {
+                ui.label(lang.text("Save to (on the engine's machine)"));
+                if app.is_local() && ui.button(lang.text("Browse…")).clicked() {
                     app.choose_folder(ctx);
                 }
             });
             ui.add(
                 egui::TextEdit::singleline(&mut dlg.save_path)
                     .desired_width(f32::INFINITY)
-                    .hint_text("engine default"),
+                    .hint_text(lang.text("engine default")),
             );
-            ui.checkbox(&mut dlg.start, "Start immediately");
+            ui.checkbox(&mut dlg.start, lang.text("Start immediately"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let can = app.conn == Conn::Online
                     && (!dlg.text.trim().is_empty() || !dlg.files.is_empty());
                 if ui
-                    .add_enabled(can, egui::Button::new("Add").fill(p.accent_soft))
+                    .add_enabled(can, egui::Button::new(lang.text("Add")).fill(p.accent_soft))
                     .clicked()
                 {
                     flow = Flow::Submit;
                 }
                 let count =
                     dlg.files.len() + dlg.text.lines().filter(|s| !s.trim().is_empty()).count();
-                if can && count == 1 && app.review.is_none() && ui.button("Choose files…").clicked()
+                if can
+                    && count == 1
+                    && app.review.is_none()
+                    && ui.button(lang.text("Choose files…")).clicked()
                 {
                     let source = match dlg.files.pop() {
                         Some((name, bytes)) => crate::api::AddSource::File { name, bytes },
@@ -1023,7 +1096,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
                     app.send(Command::Stage(source, dlg.save_path.clone(), dlg.start));
                     flow = Flow::Cancel;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(lang.text("Cancel")).clicked() {
                     flow = Flow::Cancel;
                 }
             });
@@ -1040,47 +1113,45 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
 }
 
 fn remove_dialog(app: &mut App, ctx: &egui::Context) {
+    let lang = app.cfg.language;
     let Some(mut dlg) = app.remove.take() else {
         return;
     };
     let mut flow = Flow::Keep;
-    egui::Window::new("Remove torrents")
+    egui::Window::new(lang.text("Remove torrents")).vscroll(true)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.label(format!(
-                "Remove {} torrent(s) from the engine?",
-                dlg.hashes.len()
-            ));
+            ui.label(lang.text("Remove {} torrent(s) from the engine?").replace("{}",&dlg.hashes.len().to_string()));
             egui::ScrollArea::vertical().max_height(110.0).show(ui,|ui|{
                 for name in &dlg.names{ ui.add(egui::Label::new(name).wrap()); }
             });
             if let Some(deadline)=dlg.deadline{
                 let left=deadline.saturating_duration_since(std::time::Instant::now());
-                ui.label(format!("Keeping files. Removing entries in {} s.",left.as_secs_f32().ceil()));
-                if ui.button("Undo").clicked() || app.conn!=Conn::Online {flow=Flow::Cancel;}
+                ui.label(lang.text("Keeping files. Removing entries in {} s.").replace("{}",&left.as_secs_f32().ceil().to_string()));
+                if ui.button(lang.text("Undo")).clicked() || app.conn!=Conn::Online {flow=Flow::Cancel;}
                 else if left.is_zero(){flow=Flow::Submit;}
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 return;
             }
             let allowed=dlg.impact.as_ref().is_some_and(|i|i.can_delete());
-            if dlg.checking {ui.label("Checking file ownership…");}
+            if dlg.checking {ui.label(lang.text("Checking file ownership…"));}
             else if let Some(impact)=&dlg.impact{
-                if !allowed {ui.label("Shared files protected. Only the library entries can be removed.");}
+                if !allowed {ui.label(lang.text("Shared files protected. Only the library entries can be removed."));}
                 else if let Some(bytes)=impact.estimated_reclaim_bytes{
-                    ui.label(format!("Estimated space recovered if deleted: {}",fmt::size(bytes.min(i64::MAX as u64) as i64)));
-                    ui.small(format!("Excludes {} hardlinked and {} unmeasured files. Snapshots may reduce savings.",impact.linked_files,impact.unmeasured_files));
-                }else{ui.label("Space recovered is unknown on this file system.");}
-            }else{ui.label("Ownership check unavailable. Files will stay on disk.");}
-            ui.add_enabled(allowed,egui::Checkbox::new(&mut dlg.delete_files,"Also permanently delete downloaded files"));
+                    ui.label(lang.text("Estimated space recovered if deleted: {}").replace("{}",&fmt::size(bytes.min(i64::MAX as u64) as i64)));
+                    ui.small(lang.text("Excludes {} hardlinked and {} unmeasured files. Snapshots may reduce savings.").replacen("{}",&impact.linked_files.to_string(),1).replace("{}",&impact.unmeasured_files.to_string()));
+                }else{ui.label(lang.text("Space recovered is unknown on this file system."));}
+            }else{ui.label(lang.text("Ownership check unavailable. Files will stay on disk."));}
+            ui.add_enabled(allowed,egui::Checkbox::new(&mut dlg.delete_files,lang.text("Also permanently delete downloaded files")));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(app.conn==Conn::Online,egui::Button::new(if dlg.delete_files{"Delete files permanently"}else{"Remove and keep files"})).clicked(){
+                if ui.add_enabled(app.conn==Conn::Online,egui::Button::new(if dlg.delete_files{lang.text("Delete files permanently")}else{lang.text("Remove and keep files")})).clicked(){
                     if dlg.delete_files&&allowed{flow=Flow::Submit;}
                     else {dlg.delete_files=false;dlg.deadline=Some(std::time::Instant::now()+std::time::Duration::from_secs(8));}
                 }
-                if ui.button("Cancel").clicked() {flow=Flow::Cancel;}
+                if ui.button(lang.text("Cancel")).clicked() {flow=Flow::Cancel;}
             });
         });
     match flow {
@@ -1098,11 +1169,13 @@ fn remove_dialog(app: &mut App, ctx: &egui::Context) {
 }
 
 fn settings_dialog(app: &mut App, ctx: &egui::Context) {
+    let lang = app.cfg.language;
     let Some(mut draft) = app.settings.take() else {
         return;
     };
     let mut flow = Flow::Keep;
-    egui::Window::new("Settings")
+    egui::Window::new(lang.text("Settings"))
+        .vscroll(true)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -1110,9 +1183,20 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.label(format!("TorrentNG Desktop {}", rt_api_model::BUILD_VERSION));
             connection_form(ui, &mut draft.cfg, true);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(lang.text("Interface size"));
+                ui.selectable_value(&mut draft.cfg.zoom_percent, None, lang.text("Default"));
+                for scale in [100, 125, 150, 175, 200] {
+                    ui.selectable_value(
+                        &mut draft.cfg.zoom_percent,
+                        Some(scale),
+                        format!("{scale}%"),
+                    );
+                }
+            });
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("Theme");
+                ui.label(lang.text("Theme"));
                 for c in ThemeChoice::ALL {
                     if ui
                         .selectable_value(&mut draft.cfg.theme, c, c.label())
@@ -1124,10 +1208,10 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Apply").clicked() {
+                if ui.button(lang.text("Apply")).clicked() {
                     flow = Flow::Submit;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(lang.text("Cancel")).clicked() {
                     flow = Flow::Cancel;
                 }
             });
@@ -1138,6 +1222,11 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
             let reconnect = draft.cfg.mode != app.cfg.mode
                 || draft.cfg.local != app.cfg.local
                 || draft.cfg.remote != app.cfg.remote;
+            if app.cfg.zoom_percent != draft.cfg.zoom_percent {
+                ctx.set_zoom_factor(
+                    f32::from(draft.cfg.zoom_percent.unwrap_or(100).clamp(80, 200)) / 100.,
+                );
+            }
             app.cfg = draft.cfg;
             app.cfg.setup_done = true;
             app.save_config();
@@ -1152,24 +1241,31 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
 
 /// Connection fields shared by first-run setup and Settings.
 fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced: bool) {
-    ui.label(RichText::new("Backend").strong());
+    egui::ComboBox::from_label(cfg.language.text("Language"))
+        .selected_text(cfg.language.name())
+        .show_ui(ui, |ui| {
+            for language in crate::locale::Language::ALL {
+                ui.selectable_value(&mut cfg.language, language, language.name());
+            }
+        });
+    let lang = cfg.language;
+    ui.label(RichText::new(lang.text("Backend")).strong());
     ui.radio_value(
         &mut cfg.mode,
         BackendMode::Local,
-        "This computer — run the bundled TorrentNG engine",
+        lang.text("This computer — run the bundled TorrentNG engine"),
     );
     ui.radio_value(
         &mut cfg.mode,
         BackendMode::Remote,
-        "Another machine — connect to a TorrentNG server",
+        lang.text("Another machine — connect to a TorrentNG server"),
     );
     ui.add_space(6.0);
     match cfg.mode {
         BackendMode::Local => {
             if !advanced {
                 ui.label(
-                    RichText::new(format!(
-                        "Finished downloads stay on this computer. The local engine will save them to {}.",
+                    RichText::new(lang.text("Finished downloads stay on this computer. The local engine will save them to {}.").replace("{}", &
                         if cfg.local.download_dir.trim().is_empty() {
                             crate::config::default_download_dir().display().to_string()
                         } else {
@@ -1183,7 +1279,7 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Download folder");
+                    ui.label(lang.text("Download folder"));
                     ui.add(
                         egui::TextEdit::singleline(&mut cfg.local.download_dir)
                             .hint_text(crate::config::default_download_dir().display().to_string())
@@ -1191,18 +1287,18 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                     );
                     ui.end_row();
                     if advanced {
-                        ui.label("Peer port");
+                        ui.label(lang.text("Peer port"));
                         ui.add(egui::DragValue::new(&mut cfg.local.listen_port).range(1..=65535));
                         ui.end_row();
-                        ui.label("Engine memory cap (MB)");
+                        ui.label(lang.text("Engine memory cap (MB)"));
                         ui.add(
                             egui::DragValue::new(&mut cfg.local.memory_cap_mb).range(64..=16384),
                         );
                         ui.end_row();
-                        ui.label("Engine binary");
+                        ui.label(lang.text("Engine binary"));
                         ui.add(
                             egui::TextEdit::singleline(&mut cfg.local.binary)
-                                .hint_text("auto-detect")
+                                .hint_text(lang.text("auto-detect"))
                                 .desired_width(280.0),
                         );
                         ui.end_row();
@@ -1211,16 +1307,16 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
             if advanced {
                 ui.checkbox(
                     &mut cfg.local.autostart,
-                    "Start the engine when the app opens",
+                    lang.text("Start the engine when the app opens"),
                 );
             } else {
-                ui.label(RichText::new("Port, memory, engine detection, and autostart use their defaults. You can change them later in Settings.").small());
+                ui.label(RichText::new(lang.text("Port, memory, engine detection, and autostart use their defaults. You can change them later in Settings.")).small());
             }
         }
         BackendMode::Remote => {
             if !advanced {
                 ui.label(
-                    RichText::new("The remote TorrentNG server owns its transfers, storage, and files. Use its reachable HTTPS address and API token.")
+                    RichText::new(lang.text("The remote TorrentNG server owns its transfers, storage, and files. Use its reachable HTTPS address and API token."))
                         .color(ui.visuals().weak_text_color()),
                 );
             }
@@ -1228,14 +1324,14 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Server URL");
+                    ui.label(lang.text("Server URL"));
                     ui.add(
                         egui::TextEdit::singleline(&mut cfg.remote.url)
                             .hint_text("https://nas:8080")
                             .desired_width(280.0),
                     );
                     ui.end_row();
-                    ui.label("API token");
+                    ui.label(lang.text("API token"));
                     ui.add(
                         egui::TextEdit::singleline(&mut cfg.remote.token)
                             .password(true)
@@ -1248,6 +1344,7 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
 }
 
 fn setup_card(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
+    let lang = app.cfg.language;
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() * 0.12);
         Frame::new()
@@ -1258,23 +1355,23 @@ fn setup_card(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
             .show(ui, |ui| {
                 ui.set_max_width(520.0);
                 ui.label(
-                    RichText::new("Welcome to TorrentNG")
+                    RichText::new(lang.text("Welcome to TorrentNG"))
                         .heading()
                         .color(p.text),
                 );
-                ui.label(RichText::new("Choose whether this app runs its bundled engine or connects to a TorrentNG server.").color(p.faint));
+                ui.label(RichText::new(lang.text("Choose whether this app runs its bundled engine or connects to a TorrentNG server.")).color(p.faint));
                 ui.add_space(12.0);
                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                     let mut cfg = app.cfg.clone();
                     connection_form(ui, &mut cfg, false);
-                    if ui.button("Try a practice download…").clicked(){
+                    if ui.button(lang.text("Try a practice download…")).clicked(){
                         app.tools.open(&cfg,None);
                     }
                     app.cfg = cfg;
                     ui.add_space(12.0);
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Continue").color(p.accent_text))
+                            egui::Button::new(RichText::new(lang.text("Continue")).color(p.accent_text))
                                 .fill(p.accent_soft),
                         )
                         .clicked()
@@ -1350,20 +1447,21 @@ fn toasts(app: &mut App, ctx: &egui::Context, p: &Palette) {
 }
 
 fn rates_dialog(app: &mut App, ctx: &egui::Context) {
+    let lang = app.cfg.language;
     let Some(mut rates) = app.rates.take() else {
         return;
     };
     let mut close = false;
-    egui::Window::new("Speed limits")
+    egui::Window::new(lang.text("Speed limits"))
         .collapsible(false)
         .show(ctx, |ui| {
             ui.checkbox(
                 &mut rates.speed_limits_mode,
-                "Use custom limits for all transfers",
+                lang.text("Use custom limits for all transfers"),
             );
             for (label, rate) in [
-                ("Download", &mut rates.download_limit),
-                ("Upload", &mut rates.upload_limit),
+                (lang.text("Download"), &mut rates.download_limit),
+                (lang.text("Upload"), &mut rates.upload_limit),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(label);
@@ -1384,11 +1482,11 @@ fn rates_dialog(app: &mut App, ctx: &egui::Context) {
             }
             ui.label("Zero follows server defaults. Individual limits still apply.");
             ui.horizontal(|ui| {
-                if ui.button("Save limits").clicked() {
+                if ui.button(lang.text("Save limits")).clicked() {
                     app.send(Command::SetRates(rates));
                     close = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(lang.text("Cancel")).clicked() {
                     close = true;
                 }
             });
@@ -1399,18 +1497,21 @@ fn rates_dialog(app: &mut App, ctx: &egui::Context) {
 }
 
 fn review_dialog(app: &mut App, ctx: &egui::Context) {
+    let lang = app.cfg.language;
     let Some(mut review) = app.review.take() else {
         return;
     };
     let mut close = false;
     let mut save = false;
-    egui::Window::new("Choose files")
+    egui::Window::new(lang.text("Choose files"))
         .collapsible(false)
         .default_width(510.0)
         .show(ctx, |ui| {
-            ui.label("Added paused. Closing this dialog leaves the torrent in your library.");
+            ui.label(
+                lang.text("Added paused. Closing this dialog leaves the torrent in your library."),
+            );
             if review.files.is_empty() {
-                ui.label("Waiting for file names. No payload will start automatically.");
+                ui.label(lang.text("Waiting for file names. No payload will start automatically."));
                 if std::time::Instant::now() >= review.next_poll && app.conn == Conn::Online {
                     app.send(Command::Review(review.hash.clone()));
                     review.next_poll =
@@ -1418,7 +1519,10 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
                 }
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             } else {
-                ui.add(egui::TextEdit::singleline(&mut review.filter).hint_text("Filter files"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut review.filter)
+                        .hint_text(lang.text("Filter files")),
+                );
                 let filter = review.filter.to_lowercase();
                 let visible = review
                     .files
@@ -1430,7 +1534,10 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
                     .map(|(i, _)| i)
                     .collect::<Vec<_>>();
                 ui.horizontal(|ui| {
-                    for (label, priority) in [("Select matches", 1), ("Skip matches", 0)] {
+                    for (label, priority) in [
+                        (lang.text("Select matches"), 1),
+                        (lang.text("Skip matches"), 0),
+                    ] {
                         if ui.button(label).clicked() {
                             for &idx in &visible {
                                 review.files[idx].priority = priority;
@@ -1471,9 +1578,9 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
                     .add_enabled(
                         count > 0 && app.conn == Conn::Online,
                         egui::Button::new(if review.start {
-                            "Start selected"
+                            lang.text("Start selected")
                         } else {
-                            "Save selection"
+                            lang.text("Save selection")
                         }),
                     )
                     .clicked()
@@ -1481,7 +1588,7 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
                     save = true;
                 }
             }
-            if ui.button("Leave paused").clicked() {
+            if ui.button(lang.text("Leave paused")).clicked() {
                 close = true;
             }
         });
@@ -1493,5 +1600,41 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
         ));
     } else if !close {
         app.review = Some(review);
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    #[test]
+    fn connection_form_renders_at_large_scale_in_every_language() {
+        for language in crate::locale::Language::ALL {
+            for mode in [BackendMode::Local, BackendMode::Remote] {
+                let ctx = egui::Context::default();
+                ctx.set_zoom_factor(2.0);
+                let mut config = crate::config::Config {
+                    language,
+                    mode,
+                    ..Default::default()
+                };
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(640., 480.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            egui::ScrollArea::vertical()
+                                .show(ui, |ui| connection_form(ui, &mut config, true));
+                        });
+                    },
+                );
+                assert_eq!(config.mode, mode);
+            }
+        }
     }
 }

@@ -116,6 +116,10 @@ impl App {
         let cfg_path = config::config_path();
         let cfg = Config::load(&cfg_path);
         theme::apply(&cc.egui_ctx, cfg.theme);
+        if let Some(zoom) = cfg.zoom_percent {
+            cc.egui_ctx
+                .set_zoom_factor(f32::from(zoom.clamp(80, 200)) / 100.);
+        }
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("tng-net")

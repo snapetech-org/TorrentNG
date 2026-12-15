@@ -95,6 +95,20 @@ Change the connection in **Settings**. The close button offers **Minimize**
 to keep the local engine running or **Quit** to stop it. A remote daemon
 continues running when the app exits.
 
+## Language and accessibility
+
+Select English, French, German or Spanish during setup or under **Settings**.
+The choice applies to common controls, setup, transfer states and file selection.
+Some messages, advanced tools and server responses remain in English. Names,
+paths and API values are unchanged. Increase **Interface size** up to 200%
+in **Settings**. Scroll horizontally for toolbar actions on narrow screens.
+
+Linux builders with a working AT-SPI desktop session can add
+`--features linux-accessibility` to the Desktop Cargo command. Native accessibility
+integration is already enabled for Windows and macOS. The standard Linux build
+works without an accessibility bus. Screen reader behaviour still needs
+verification in a live session.
+
 ## Your first download
 
 1. Use **Add**, paste a magnet or HTTP torrent link, or drop one or more

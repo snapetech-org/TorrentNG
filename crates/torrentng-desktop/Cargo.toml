@@ -19,6 +19,10 @@ path = "src/lib.rs"
 name = "torrentng-desktop"
 path = "src/main.rs"
 
+[features]
+# Linux machines with a working AT-SPI session can opt in.
+linux-accessibility = ["eframe/accesskit"]
+
 [dependencies]
 rt-api-model = { path = "../rt-api-model" }
 eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }

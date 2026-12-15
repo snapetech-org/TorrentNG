@@ -67,6 +67,8 @@ impl Default for LocalConfig {
 #[serde(default)]
 pub struct Config {
     pub mode: BackendMode,
+    pub zoom_percent: Option<u16>,
+    pub language: crate::locale::Language,
     pub theme: ThemeChoice,
     pub local: LocalConfig,
     pub remote: RemoteConfig,

@@ -213,7 +213,7 @@ fn run(tool: &Tool, args: Vec<String>, mut output: impl FnMut(String)) -> Result
     let mut cmd = Command::new(python);
     // Disallow imports from the calling directory or PYTHONPATH. Trust only
     // installed packages and the matching desktop bundle's helpers.
-    cmd.args(["-E","-P","-u","-c","import sys,runpy,os;sys.argv=sys.argv[1:];sys.path.insert(0,os.path.dirname(sys.argv[0]));runpy.run_path(sys.argv[0],run_name='__main__')"])
+    cmd.args(["-E","-P","-B","-u","-c","import sys,runpy,os;sys.argv=sys.argv[1:];sys.path.insert(0,os.path.dirname(sys.argv[0]));runpy.run_path(sys.argv[0],run_name='__main__')"])
        .arg(path).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
