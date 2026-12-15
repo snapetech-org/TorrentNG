@@ -118,7 +118,10 @@ def report(rows, candidate, labels, repeats, cases):
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
                                     or identity[1] != "torrentngd"):
             raise ValueError("Invalid scattered read setting")
-        identity += (scatter,)
+        allocator = (row.get("two_arenas", False), row.get("vector", False))
+        if any(type(flag) is not bool for flag in allocator) or (any(allocator) and identity[1] != "torrentngd"):
+            raise ValueError("Invalid allocator treatment")
+        identity += (scatter, *allocator)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]

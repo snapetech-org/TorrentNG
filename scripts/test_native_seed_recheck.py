@@ -22,6 +22,9 @@ class RecheckProbeTests(unittest.TestCase):
     def test_memory_only_comparison_accepts_rtorrent(self):
         clients = [("rt", "rtorrent", "r"), ("tng", "torrentngd", "t")]
         probe.validate(clients, [], 0)
+        probe.validate(clients, [], 0, ["tng"])
+        with self.assertRaises(ValueError):
+            probe.validate(clients, [], 0, ["rt"])
         for controls, cycles in ((["rt"], 0), (["unknown"], 0), ([], 1)):
             with self.assertRaises(ValueError):
                 probe.validate(clients, controls, cycles)

@@ -15,6 +15,22 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_allocator_choice_is_pinned_per_client(self):
+        rows = sample()
+        for row in rows:
+            row["two_arenas"] = row["client"] == "new"
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for value in (False, 1, "true", None):
+            rows[0]["two_arenas"] = value
+            with self.assertRaises(ValueError):
+                sweep.report(rows, "new", ["new", "old"], 10, [1])
+        rows[0].update(two_arenas=True, vector=True)
+        with self.assertRaises(ValueError):
+            sweep.report(rows, "new", ["new", "old"], 10, [1])
+        rows[0].update(two_arenas=True, kind="rtorrent")
+        with self.assertRaisesRegex(ValueError, "allocator"):
+            sweep.report(rows, "new", ["new", "old"], 10, [1])
+
     def test_storage_bytes_require_consistent_process_counters(self):
         rows = sample()
         def report():

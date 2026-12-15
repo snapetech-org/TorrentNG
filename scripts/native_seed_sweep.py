@@ -139,6 +139,10 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
     peers = case["peers"]
     rate = case["mib_per_second"] * MIB
     env = {"TNG_STORAGE_SHARE_PEER_READS": "1"} if label in args.share else {}
+    if label in args.vector:
+        env["TNG_STORAGE_ANON_LARGE_FRAMES"] = "0"
+    if label in args.two_arenas:
+        env["MALLOC_ARENA_MAX"] = "2"
     if label in args.scatter:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter[label])
     if label in args.pace:
@@ -204,7 +208,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
             raise RuntimeError("Invalid measurement interval")
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
-                    scatter=args.scatter.get(label),
+                    scatter=args.scatter.get(label), two_arenas=label in args.two_arenas,
+                    vector=label in args.vector,
                     wide=label in args.wide, shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
                     nowait=label in args.nowait, resident=label in args.resident, recent=label in args.recent,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
@@ -272,6 +277,9 @@ def run_order(indices, client_count, repeats, seed):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--client", action="append", type=seed.parse_client, required=True)
+    p.add_argument("--vector", action="append", default=[], help="Disable anonymous frames for LABEL")
+    p.add_argument("--two-arenas", action="append", default=[],
+                   help="Set MALLOC_ARENA_MAX=2 for a named TorrentNG client on glibc")
     p.add_argument("--client-cpus")
     p.add_argument("--request-timings", action="store_true",
                    help="Collect each peer's request-to-full-response p99, including receiver pacing")
@@ -311,8 +319,10 @@ def main():
         p.error("--recent, --resident and --nowait are mutually exclusive for the same client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
-    if not set(args.share + args.pace + args.wide + args.fair + args.nowait + args.resident + args.recent) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
-        p.error("--share, --fair, --wide, --nowait, --resident, --recent and --pace require a named TorrentNG client")
+    controlled = (args.share + args.pace + args.wide + args.fair + args.nowait
+                  + args.resident + args.recent + args.two_arenas + args.vector)
+    if not set(controlled) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
+        p.error("Experimental storage, pacing and allocator settings require a named TorrentNG client")
     if not (1 <= args.repeats <= 100 and 0 <= args.seed < 2**64 and 1 <= args.timeout <= 3600):
         p.error("Invalid repeat count, seed or timeout")
     path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"
