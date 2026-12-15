@@ -52,21 +52,28 @@ async function sampleSpeech(multiple) {
     set samples to ""
     tell application "VoiceOver"
       repeat ${multiple ? 12 : 1} times
-        with transaction
-          set phraseText to content of last phrase
-        end transaction
+        with timeout of 3 seconds
+          with transaction
+            set phraseText to content of last phrase
+          end transaction
+        end timeout
         if phraseText is not missing value then set samples to samples & (phraseText as text) & linefeed
         ${multiple ? 'delay 0.09' : ''}
       end repeat
     end tell
     return samples`;
   try {
-    const { stdout } = await run('/usr/bin/osascript', ['-e', script], { timeout: 8000 });
+    const { stdout } = await run('/usr/bin/osascript', ['-e', script], { timeout: multiple ? 45000 : 5000 });
     return stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   } catch (error) {
-    stage = /-1743|not authorized/i.test(error.stderr ?? '')
-      ? 'VoiceOver automation permission denied'
-      : error.killed ? 'VoiceOver speech read timed out' : 'reading VoiceOver speech';
+    const diagnostic = error.stderr ?? '';
+    const operation = multiple ? 'post-input VoiceOver speech' : 'baseline VoiceOver speech';
+    if (/-1743|not authorized/i.test(diagnostic))
+      stage = operation + ': automation permission denied';
+    else if (error.killed || /-1712|timed out/i.test(diagnostic))
+      stage = operation + ': read timed out';
+    else
+      stage = operation + ': read failed';
     throw Error('speech unavailable');
   }
 }
@@ -77,7 +84,8 @@ async function main() {
   const dir = await mkdtemp(join(tmpdir(), 'tng-reader-'));
   try {
     stage = 'starting the reader';
-    await reader.start({ timeout: 45000 });
+    // The Mac adapter samples speech itself, including the pre-input baseline.
+    await reader.start(mac ? { timeout: 45000, capture: false } : { timeout: 45000 });
     try {
       stage = 'starting the app';
       const app = spawn(binary, [], {
