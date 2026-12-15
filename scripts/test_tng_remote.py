@@ -1,6 +1,7 @@
 """Exercise both auth gates through an isolated daemon and persistent session."""
 
 import copy
+import io
 import json
 import os
 import sqlite3
@@ -12,10 +13,37 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from practice_download import Session, wait_for
+from tng_remote import bridge_check
+
+
+class BridgeCheck(unittest.TestCase):
+    def test_diagnoses_disconnected_client_separately_from_auth(self):
+        health = {"backend": {"type": "deluge", "status": "connected"}, "cache": "ok"}
+        good = Mock(
+            side_effect=[health, {"total": 1, "torrents": [{"name": "private title"}]}]
+        )
+        report = bridge_check(good)
+        self.assertTrue(report["ok"])
+        self.assertNotIn("private title", json.dumps(report))
+        denied = bridge_check(
+            Mock(side_effect=[health, HTTPError("", 403, "", {}, None)])
+        )
+        self.assertFalse(denied["catalogue_read"])
+        self.assertTrue(denied["connected"])
+        offline = dict(health, backend={"type": "deluge", "status": "unreachable"})
+        unavailable = HTTPError(
+            "", 503, "", {}, io.BytesIO(json.dumps(offline).encode())
+        )
+        report = bridge_check(
+            Mock(side_effect=[unavailable, {"total": 0, "torrents": []}])
+        )
+        self.assertTrue(report["catalogue_read"])
+        self.assertFalse(report["connected"])
+        self.assertFalse(report["ok"])
 
 
 @unittest.skipUnless(os.environ.get("TORRENTNGD_BIN"), "build torrentngd first")

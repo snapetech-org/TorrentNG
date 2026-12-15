@@ -39,6 +39,42 @@ def private_json(path):
     return json.loads(path.read_text(encoding="utf8"))
 
 
+def bridge_check(api):
+    # Do not report torrent names, status details from upstreams or raw errors.
+    try:
+        health = api("/health")
+    except HTTPError as exc:
+        if exc.code != 503:
+            raise
+        with exc:
+            health = json.loads(exc.read(8192))
+    backend = health["backend"]
+    kind = backend["type"]
+    if kind not in ("rtorrent", "qbittorrent", "transmission", "deluge", "torrentng"):
+        raise ValueError("Unknown Bridge")
+    connected = backend["status"] == "connected"
+    cache = health["cache"] == "ok"
+    read = False
+    try:
+        catalogue = api(V1 + "/torrents?limit=1")
+        read = (
+            type(catalogue.get("total")) is int
+            and isinstance(catalogue.get("torrents"), list)
+            and len(catalogue["torrents"]) <= 1
+        )
+    except HTTPError as exc:
+        if exc.code not in (401, 403, 503):
+            raise
+        exc.close()
+    return {
+        "backend": kind,
+        "connected": connected,
+        "cache_ok": cache,
+        "catalogue_read": read,
+        "ok": bool(connected and cache and read),
+    }
+
+
 def execute(args):
     if args.desktop_config:
         if args.action != "rotate" or args.token_file:
@@ -67,6 +103,8 @@ def execute(args):
             server,
             profile_token(Path.cwd(), {"url": server, "token_file": args.token_file}),
         )
+    if args.action == "bridge":
+        return bridge_check(api)
     if args.action == "rotate":
         body = private_json(args.input)
         if body.pop("server") != server or set(body) != {"from", "to", "hashes"}:
@@ -150,6 +188,7 @@ def main():
     claim = sub.add_parser("claim")
     claim.add_argument("input", type=Path)
     claim.add_argument("output", type=Path)
+    sub.add_parser("bridge")
     sub.add_parser("devices")
     sub.add_parser("revoke").add_argument("name")
     sub.add_parser("pull").add_argument("output", type=Path)
@@ -159,7 +198,11 @@ def main():
     inbox.add_argument("--query", default="")
     inbox.add_argument("--before", type=int)
     sub.add_parser("retry").add_argument("name")
-    print(json.dumps(execute(p.parse_args()), indent=2))
+    args = p.parse_args()
+    result = execute(args)
+    print(json.dumps(result, indent=2))
+    if args.action == "bridge" and not result["ok"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

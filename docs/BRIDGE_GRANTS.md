@@ -32,3 +32,16 @@ read tracker URLs, open the event stream or use compatibility routes.
 When grants are configured, an invalid Authorization header takes precedence
 over proxy and cookie sessions. Existing cookie clients should omit that
 header. Native daemon grants are managed separately.
+
+To diagnose a connection, open **Library tools → Check WebUI Bridge** or
+run the same check from the command line.
+
+```sh
+python3 scripts/tng_remote.py --url https://bridge.example --token-file viewer.token bridge
+```
+
+The check reads health and one catalogue page. It reports upstream type,
+connectivity, cache health and catalogue access without displaying rows
+or tracker details. An unavailable upstream can leave a readable cache.
+A working health endpoint alone cannot confirm the token. The command
+returns a nonzero exit status if any required check fails.
