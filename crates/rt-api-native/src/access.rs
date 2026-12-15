@@ -33,6 +33,15 @@ pub struct Grant {
 }
 
 impl Grant {
+    pub(crate) fn role_name(&self) -> &'static str {
+        match self.role {
+            Role::Viewer => "viewer",
+            Role::Operator => "operator",
+            Role::Inbox => "inbox",
+            Role::Playback => "playback",
+        }
+    }
+
     pub(crate) fn writable(&self) -> bool {
         self.role != Role::Viewer
     }
@@ -361,6 +370,10 @@ mod tests {
         let start = format!("/api/v1/torrents/{hash}/start");
         let remove = format!("/api/v1/torrents/{hash}");
         for (who, method, path, allowed) in [
+            ("a", "GET", "/api/v1/transfer/info", true),
+            ("b", "GET", "/api/v1/transfer/info", true),
+            ("a", "GET", &remove, false),
+            ("b", "GET", &remove, false),
             ("a", "GET", "/api/v1/torrents", true),
             ("a", "GET", "/api/v1/auth/settings", false),
             ("a", "POST", &start, false),
@@ -383,6 +396,12 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            if path == "/api/v1/transfer/info" {
+                assert_eq!(
+                    response.headers()["x-torrentng-role"],
+                    if who == "a" { "viewer" } else { "operator" }
+                );
+            }
             if allowed {
                 assert!(!matches!(
                     response.status(),

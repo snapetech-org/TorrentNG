@@ -132,74 +132,94 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 .id_salt("actions")
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        let access = app.transfer.access;
+                        if !access.full() {
+                            ui.strong(lang.text(if access.controls() {
+                                "Operator access"
+                            } else {
+                                "View only"
+                            }));
+                        }
                         let online = app.conn == Conn::Online;
-                        if ui
-                            .add_enabled(
-                                online,
-                                egui::Button::new(
-                                    RichText::new(lang.text("+ Add")).color(p.accent_text),
-                                )
-                                .fill(p.accent_soft),
-                            )
-                            .clicked()
-                        {
-                            app.add = Some(AddDialog {
-                                start: true,
-                                ..Default::default()
-                            });
-                        }
-                        ui.separator();
-                        if ui
-                            .add_enabled(online, egui::Button::new(lang.text("Speed…")))
-                            .clicked()
-                        {
-                            app.send(Command::ReadRates);
-                        }
-                        let has = online && !app.selected.is_empty();
-                        ui.add_enabled_ui(has, |ui| {
-                            if ui.button(lang.text("▶ Start")).clicked() {
-                                app.act("start");
-                            }
-                            if ui.button(lang.text("⏹ Stop")).clicked() {
-                                app.act("stop");
-                            }
-                            ui.menu_button(lang.text("Queue"), |ui| {
-                                for (name, direction) in [
-                                    (lang.text("Move to top"), "top"),
-                                    (lang.text("Move up"), "up"),
-                                    (lang.text("Move down"), "down"),
-                                    (lang.text("Move to bottom"), "bottom"),
-                                ] {
-                                    if ui.button(lang.text(name)).clicked() {
-                                        app.send(Command::Order(app.selected_hashes(), direction));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            if ui.button(lang.text("Recheck")).clicked() {
-                                app.act("recheck");
-                            }
-                            if ui.button(lang.text("Reannounce")).clicked() {
-                                app.act("reannounce");
-                            }
+                        if access.full() {
                             if ui
                                 .add_enabled(
-                                    app.selected.len() <= 256,
-                                    egui::Button::new(lang.text("Private trackers")),
+                                    online,
+                                    egui::Button::new(
+                                        RichText::new(lang.text("+ Add")).color(p.accent_text),
+                                    )
+                                    .fill(p.accent_soft),
                                 )
-                                .on_disabled_hover_text(lang.text("Select up to 256 torrents."))
                                 .clicked()
                             {
-                                app.rotation =
-                                    Some(crate::rotation::Dialog::new(app.selected_hashes()));
+                                app.add = Some(AddDialog {
+                                    start: true,
+                                    ..Default::default()
+                                });
                             }
+                            ui.separator();
                             if ui
-                                .button(RichText::new(lang.text("Remove…")).color(p.danger))
+                                .add_enabled(online, egui::Button::new(lang.text("Speed…")))
                                 .clicked()
                             {
-                                app.ask_remove();
+                                app.send(Command::ReadRates);
                             }
-                        });
+                        }
+                        let has = online && !app.selected.is_empty();
+                        if access.controls() {
+                            ui.add_enabled_ui(has, |ui| {
+                                if ui.button(lang.text("▶ Start")).clicked() {
+                                    app.act("start");
+                                }
+                                if ui.button(lang.text("⏹ Stop")).clicked() {
+                                    app.act("stop");
+                                }
+                                if access.full() {
+                                    ui.menu_button(lang.text("Queue"), |ui| {
+                                        for (name, direction) in [
+                                            (lang.text("Move to top"), "top"),
+                                            (lang.text("Move up"), "up"),
+                                            (lang.text("Move down"), "down"),
+                                            (lang.text("Move to bottom"), "bottom"),
+                                        ] {
+                                            if ui.button(lang.text(name)).clicked() {
+                                                app.send(Command::Order(
+                                                    app.selected_hashes(),
+                                                    direction,
+                                                ));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                }
+                                if ui.button(lang.text("Recheck")).clicked() {
+                                    app.act("recheck");
+                                }
+                                if ui.button(lang.text("Reannounce")).clicked() {
+                                    app.act("reannounce");
+                                }
+                                if !access.full() {
+                                    return;
+                                }
+                                if ui
+                                    .add_enabled(
+                                        app.selected.len() <= 256,
+                                        egui::Button::new(lang.text("Private trackers")),
+                                    )
+                                    .on_disabled_hover_text(lang.text("Select up to 256 torrents."))
+                                    .clicked()
+                                {
+                                    app.rotation =
+                                        Some(crate::rotation::Dialog::new(app.selected_hashes()));
+                                }
+                                if ui
+                                    .button(RichText::new(lang.text("Remove…")).color(p.danger))
+                                    .clicked()
+                                {
+                                    app.ask_remove();
+                                }
+                            });
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .button(lang.text("Settings"))
@@ -218,23 +238,25 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                                     app.selected.first().filter(|_| app.selected.len() == 1),
                                 );
                             }
-                            if ui
-                                .add_enabled(
-                                    online,
-                                    egui::Button::new(lang.text("Recent completions")),
-                                )
-                                .clicked()
-                            {
-                                app.send(Command::History);
-                            }
-                            if ui
-                                .add_enabled(online, egui::Button::new("Reviews & jobs"))
-                                .clicked()
-                            {
-                                app.activity = true;
-                            }
-                            if app.is_local() && ui.button("Automation").clicked() {
-                                app.schedule.open(&app.cfg.local);
+                            if access.full() {
+                                if ui
+                                    .add_enabled(
+                                        online,
+                                        egui::Button::new(lang.text("Recent completions")),
+                                    )
+                                    .clicked()
+                                {
+                                    app.send(Command::History);
+                                }
+                                if ui
+                                    .add_enabled(online, egui::Button::new("Reviews & jobs"))
+                                    .clicked()
+                                {
+                                    app.activity = true;
+                                }
+                                if app.is_local() && ui.button("Automation").clicked() {
+                                    app.schedule.open(&app.cfg.local);
+                                }
                             }
                             let mut d = app.cfg.show_detail;
                             if ui
@@ -383,7 +405,9 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
     let lang = app.cfg.language;
     if app.view.loaded && app.view.total == 0 {
         let filtered = !app.view.spec.status.is_empty() || !app.view.spec.filter.trim().is_empty();
-        if filtered {
+        if !filtered && !app.transfer.access.full() {
+            notice(ui, p, lang.text("This library is empty."), None, false);
+        } else if filtered {
             notice(ui, p, "No torrents match the current filters.", None, false);
         } else {
             ui.vertical_centered(|ui| {
@@ -562,6 +586,13 @@ fn table(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                             (lang.text("Copy info hash"), MenuAction::CopyHash),
                             (lang.text("Remove…"), MenuAction::Remove),
                         ] {
+                            if match act {
+                                MenuAction::CopyHash => false,
+                                MenuAction::Remove => !app.transfer.access.full(),
+                                _ => !app.transfer.access.controls(),
+                            } {
+                                continue;
+                            }
                             if ui.button(label).clicked() {
                                 menu = Some(act);
                                 ui.close();
@@ -695,6 +726,28 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
         .show(ctx, |ui| {
             // Panels size to content; keep the dock usable when it only says "select a torrent".
             ui.set_min_height(200.0);
+            if !app.transfer.access.full() {
+                if let Some(hash) = app.selected.first().filter(|_| app.selected.len() == 1) {
+                    ui.horizontal(|ui| {
+                        ui.strong(lang.text("Files"));
+                        if ui.button(lang.text("Refresh")).clicked() {
+                            app.send(Command::Detail(hash.clone()));
+                        }
+                    });
+                    match &app.scoped_files {
+                        Some(Ok(files)) => detail_files(ui, hash, files, p, app),
+                        Some(Err(message)) => {
+                            ui.label(lang.text(message));
+                        }
+                        None => {
+                            ui.label(lang.text("Loading…"));
+                        }
+                    }
+                } else {
+                    ui.label(lang.text("Select a torrent to see its files."));
+                }
+                return;
+            }
             ui.horizontal(|ui| {
                 for (tab, label) in [
                     (DetailTab::General, lang.text("General")),
@@ -788,7 +841,7 @@ fn detail_dock(app: &mut App, ctx: &egui::Context, p: &Palette) {
                     }
                     detail_general(ui, &d, p, lang);
                 }
-                DetailTab::Files => detail_files(ui, &d, p, app),
+                DetailTab::Files => detail_files(ui, &d.summary.info_hash, &d.files, p, app),
                 DetailTab::Trackers => detail_trackers(ui, &d, p),
             }
         });
@@ -920,7 +973,7 @@ fn detail_general(
         });
 }
 
-fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette, app: &App) {
+fn detail_files(ui: &mut egui::Ui, hash: &str, files: &[model::FileInfo], p: &Palette, app: &App) {
     let lang = app.cfg.language;
     TableBuilder::new(ui)
         .striped(true)
@@ -943,8 +996,8 @@ fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette, app: &
             });
         })
         .body(|body| {
-            body.rows(20.0, d.files.len(), |mut row| {
-                let f = &d.files[row.index()];
+            body.rows(20.0, files.len(), |mut row| {
+                let f = &files[row.index()];
                 row.col(|ui| {
                     ui.add(egui::Label::new(&f.path).truncate());
                 });
@@ -964,8 +1017,16 @@ fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette, app: &
                     ));
                 });
                 row.col(|ui| {
+                    if !app.transfer.access.full() {
+                        ui.label(lang.text(match f.priority {
+                            0 => "Skip",
+                            2 => "High",
+                            _ => "Normal",
+                        }));
+                        return;
+                    }
                     let mut priority = f.priority;
-                    egui::ComboBox::from_id_salt((&d.summary.info_hash, f.file_index))
+                    egui::ComboBox::from_id_salt((hash, f.file_index))
                         .width(88.0)
                         .selected_text(match priority {
                             0 => "Skip",
@@ -979,7 +1040,7 @@ fn detail_files(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette, app: &
                         });
                     if priority != f.priority {
                         app.send(Command::FilePriority {
-                            hash: d.summary.info_hash.clone(),
+                            hash: hash.to_owned(),
                             index: f.file_index,
                             priority,
                         });

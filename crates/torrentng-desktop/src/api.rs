@@ -16,6 +16,8 @@ use crate::model::{
 pub enum ApiError {
     #[error("authentication failed (check the API token)")]
     Unauthorized,
+    #[error("This device does not have permission for that action.")]
+    Forbidden,
     #[error("server returned {status}: {message}")]
     Http { status: u16, message: String },
     #[error("cannot reach the server: {0}")]
@@ -229,8 +231,11 @@ impl Client {
         if status.is_success() {
             return Ok(resp);
         }
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        if status == StatusCode::UNAUTHORIZED {
             return Err(ApiError::Unauthorized);
+        }
+        if status == StatusCode::FORBIDDEN {
+            return Err(ApiError::Forbidden);
         }
         let body = resp.text().await.unwrap_or_default();
         let message = serde_json::from_str::<serde_json::Value>(&body)
@@ -291,7 +296,35 @@ impl Client {
     }
 
     pub async fn transfer_info(&self) -> Result<TransferInfo, ApiError> {
-        Self::json(self.req(Method::GET, "/api/v1/transfer/info")).await
+        use crate::model::Access;
+        let response = Self::check(
+            self.req(Method::GET, "/api/v1/transfer/info")
+                .send()
+                .await?,
+        )
+        .await?;
+        let access = match response
+            .headers()
+            .get("x-torrentng-role")
+            .map(|v| v.as_bytes())
+        {
+            None => Access::Full,
+            Some(b"operator") => Access::Operator,
+            Some(_) => Access::Viewer,
+        };
+        let mut info = response.json::<TransferInfo>().await?;
+        info.access = access;
+        Ok(info)
+    }
+
+    pub(crate) async fn scoped_files(
+        &self,
+        hash: &str,
+    ) -> Result<Vec<crate::model::FileInfo>, ApiError> {
+        let mut files: Vec<crate::model::FileInfo> =
+            Self::json(self.req(Method::GET, &format!("/api/v1/torrents/{hash}/files"))).await?;
+        files.retain(|file| !file.padding);
+        Ok(files)
     }
 
     pub async fn storage_status(&self, id: &str) -> Result<String, ApiError> {

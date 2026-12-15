@@ -43,6 +43,33 @@ Revocation applies to subsequent requests. Disabling pairing disables all
 paired credentials until enabled again. Keep backups of the pairing database
 private. Restoring old backups can re-enable revoked credentials.
 
+### Use the paired library in Desktop
+
+Under **Server profiles**, select the paired token file for the exact server.
+**View only** shows progress and read-only files with a refresh button.
+**Operator access** also allows start, stop, recheck and reannounce. The
+server continues to enforce permissions for every call. Both roles use
+periodic catalogue updates. They cannot read full detail with tracker
+passkeys, subscribe to the administrator event stream or alter file
+priorities. Inbox and playback credentials cannot open a library.
+
+A proxy should preserve the `X-TorrentNG-Role` response header on
+`GET /api/v1/transfer/info`. If an older server or proxy omits it,
+Desktop switches to read-only files when full details are forbidden.
+Reconnect after upgrading to restore the operator buttons. Revocation
+ends the connection when the next authenticated request is rejected.
+
+To reproduce the paired client test on Linux, build the current daemon and
+run the following from the repository root. The test creates a temporary
+session, uses a paused private torrent, and revokes both devices.
+
+```sh
+cargo build --locked -p torrentngd
+TORRENTNG_PAIRING=1 TORRENTNGD_BIN="$PWD/target/debug/torrentngd" \
+  cargo test --locked --manifest-path crates/torrentng-desktop/Cargo.toml \
+  --lib sync::tests::paired_catalogue_roles_see_files_and_respect_revocation -- --ignored --exact
+```
+
 ## Change a schedule or rotate feed credentials
 
 Set `TORRENTNG_REMOTE_AUTOMATION=1`, `TORRENTNG_AUTOMATION_RELOAD=1` and

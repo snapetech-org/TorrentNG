@@ -95,6 +95,7 @@ pub enum Event {
     Offline(String),
     /// The token was rejected; the controller stops until reconfigured.
     AuthFailed,
+    CatalogueDenied,
     Page {
         epoch: u64,
         offset: usize,
@@ -107,6 +108,7 @@ pub enum Event {
     Transfer(TransferInfo),
     Facets(Facets),
     Detail(Box<TorrentDetail>),
+    ScopedFiles(String, Result<Vec<crate::model::FileInfo>, String>),
     Rates(crate::api::Rates),
     EditReady(Box<crate::editor::Editor>),
     Diagnosis(String, Result<Box<crate::api::Advice>, String>),
@@ -181,7 +183,7 @@ fn spawn_sse(client: Client, revision: u64, tx: UnboundedSender<SseMsg>) -> Join
                         }
                     }
                 }
-                Err(ApiError::Unauthorized) => {
+                Err(ApiError::Unauthorized | ApiError::Forbidden) => {
                     let _ = tx.send(SseMsg::Down);
                     return;
                 }
@@ -236,6 +238,13 @@ struct Controller {
 }
 
 impl Controller {
+    fn scoped(&self) -> bool {
+        self.seen
+            .transfer
+            .as_ref()
+            .is_some_and(|t| !t.access.full())
+    }
+
     fn request_refetch(&mut self, delay: Duration) {
         let at = Instant::now() + delay;
         self.refetch_at = Some(self.refetch_at.map_or(at, |cur| cur.min(at)));
@@ -285,7 +294,7 @@ impl Controller {
                     .iter()
                     .map(|t| (t.info_hash.clone(), t.clone()))
                     .collect();
-                if self.sse.is_none() {
+                if self.sse.is_none() && !self.scoped() {
                     let (tx, rx) = unbounded_channel();
                     self.sse = Some(spawn_sse(self.client.clone(), r.snapshot, tx));
                     self.sse_rx = Some(rx);
@@ -322,7 +331,13 @@ impl Controller {
         }
     }
 
-    fn send_transfer(&mut self, t: TransferInfo) {
+    fn send_transfer(&mut self, mut t: TransferInfo) {
+        // Never elevate a restricted session when a proxy strips a header.
+        if t.access.full() {
+            if let Some(previous) = &self.seen.transfer {
+                t.access = previous.access;
+            }
+        }
         if self.seen.transfer.as_ref() != Some(&t) {
             self.seen.transfer = Some(t.clone());
             self.out.send(Event::Transfer(t));
@@ -605,10 +620,32 @@ impl Controller {
                 }
                 Err(e) => self.out.send(Event::Notice(format!("Add failed: {e}"))),
             },
-            Command::Detail(hash) => match self.client.detail(&hash).await {
-                Ok(d) => self.out.send(Event::Detail(Box::new(d))),
-                Err(e) => self.handle_err(e),
-            },
+            Command::Detail(hash) => {
+                // Full metadata includes private tracker URLs. The narrower
+                // file list is explicitly available to both catalogue roles.
+                if !self.scoped() {
+                    match self.client.detail(&hash).await {
+                        Ok(d) => {
+                            self.out.send(Event::Detail(Box::new(d)));
+                            return true;
+                        }
+                        Err(ApiError::Forbidden) => {
+                            // Older daemons and proxies may omit the role header.
+                            // Restrict the UI for this connection only.
+                            let mut info = self.seen.transfer.clone().unwrap_or_default();
+                            info.access = crate::model::Access::Viewer;
+                            self.send_transfer(info);
+                        }
+                        Err(e) => return self.finish_err(e),
+                    }
+                }
+                let files = match self.client.scoped_files(&hash).await {
+                    Ok(files) => Ok(files),
+                    Err(ApiError::Unauthorized) => return self.finish_err(ApiError::Unauthorized),
+                    Err(_) => Err("File list unavailable.".to_owned()),
+                };
+                self.out.send(Event::ScopedFiles(hash, files));
+            }
             Command::Refresh => {
                 self.fetch_page().await;
                 self.fetch_side().await;
@@ -664,8 +701,16 @@ impl Controller {
 
     async fn on_tick(&mut self) {
         if !self.online {
-            match self.client.verify().await {
-                Ok(()) => self.go_online().await,
+            match self.client.transfer_info().await {
+                Ok(info) => {
+                    self.send_transfer(info);
+                    self.go_online().await;
+                }
+                // A playback or inbox device cannot open a catalogue.
+                Err(ApiError::Forbidden) => {
+                    self.dead = true;
+                    self.out.send(Event::CatalogueDenied);
+                }
                 Err(e) => self.handle_err(e),
             }
             return;
@@ -736,7 +781,7 @@ pub async fn run(client: Client, mut cmds: UnboundedReceiver<Command>, out: Out)
                 Some(SseMsg::Delta(d)) => c.on_delta(d),
                 None => { c.sse_rx = None; c.sse = None; c.sse_up = false; }
             },
-            _=alerts.tick(),if c.alerts.is_some() && c.online=>{
+            _=alerts.tick(),if c.alerts.is_some() && c.online && !c.scoped()=>{
                 if let Ok(events)=c.client.alert_events().await{
                     if crate::history::gap(c.cursor,&events){
                         c.out.send(Event::Notice("Some activity since your last visit is outside the available history.".into()));
@@ -802,6 +847,124 @@ mod tests {
             seen: Seen::default(),
         };
         (c, rx)
+    }
+
+    #[test]
+    fn scope_denial_is_not_an_authentication_failure() {
+        use crate::model::Access;
+        let (mut c, rx) = controller();
+        c.send_transfer(TransferInfo {
+            access: Access::Operator,
+            ..Default::default()
+        });
+        c.send_transfer(TransferInfo::default());
+        assert!(c.scoped());
+        assert_eq!(c.seen.transfer.as_ref().unwrap().access, Access::Operator);
+        c.handle_err(ApiError::Forbidden);
+        assert!(!c.dead);
+        assert!(!rx.try_iter().any(|e| matches!(e, Event::AuthFailed)));
+        c.handle_err(ApiError::Unauthorized);
+        assert!(c.dead);
+        assert!(matches!(rx.try_recv(), Ok(Event::AuthFailed)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TORRENTNG_PAIRING=1 and TORRENTNGD_BIN in a disposable test environment"]
+    async fn paired_catalogue_roles_see_files_and_respect_revocation() {
+        use crate::{backend, config::LocalConfig, model::Access};
+        use reqwest::Method;
+        use serde_json::{json, Value};
+        assert_eq!(std::env::var("TORRENTNG_PAIRING").as_deref(), Ok("1"));
+        let tmp = tempfile::tempdir().unwrap();
+        let local = LocalConfig {
+            binary: std::env::var("TORRENTNGD_BIN").unwrap(),
+            data_dir: tmp.path().join("state").display().to_string(),
+            download_dir: tmp.path().join("downloads").display().to_string(),
+            listen_port: 0,
+            ..Default::default()
+        };
+        let daemon = backend::launch(&local, true).await.unwrap();
+        let admin = Client::new(&daemon.url, &daemon.token).unwrap();
+        assert!(admin.transfer_info().await.unwrap().access.full());
+        let tracker = "https://tracker.invalid/secret/announce";
+        let bytes=format!("d8:announce{}:{}4:infod6:lengthi16e4:name3:one12:piece lengthi16384e6:pieces20:abcdefghijklmnopqrst7:privatei1eee",tracker.len(),tracker).into_bytes();
+        let hash = admin
+            .stage(
+                AddSource::File {
+                    name: "one.torrent".into(),
+                    bytes,
+                },
+                &local.download_dir,
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+        let devices = "/api/v1/devices";
+        for (name, access) in [("viewer", Access::Viewer), ("operator", Access::Operator)] {
+            let invite = admin
+                .req(Method::POST, devices)
+                .json(&json!({"actor":name,"role":name}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            let guest = Client::new(&daemon.url, invite["invitation"].as_str().unwrap()).unwrap();
+            let device = guest
+                .req(Method::POST, &format!("{devices}/claim"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            let (mut c, rx) = controller();
+            c.client = Client::new(&daemon.url, device["token"].as_str().unwrap()).unwrap();
+            c.online = false;
+            c.on_tick().await;
+            assert!(c.online && c.scoped() && c.sse.is_none());
+            assert_eq!(c.seen.transfer.as_ref().unwrap().access, access);
+            assert!(matches!(
+                c.client.detail(&hash).await,
+                Err(ApiError::Forbidden)
+            ));
+            assert!(c.on_command(Command::Detail(hash.clone())).await);
+            assert!(rx.try_iter().any(|ev|matches!(ev,Event::ScopedFiles(h,Ok(files)) if h==hash && files.len()==1 && files[0].path=="one")));
+            assert!(!c.dead);
+            let action = c.client.action(&hash, "stop").await;
+            if access.controls() {
+                action.unwrap();
+            } else {
+                assert_eq!(action, Err(ApiError::Forbidden));
+            }
+            assert!(c.client.verify().await.is_ok());
+            // Exercise the compatibility path for a proxy or daemon that
+            // omits the role header before opening a detail panel.
+            c.seen.transfer.as_mut().unwrap().access = Access::Full;
+            assert!(c.on_command(Command::Detail(hash.clone())).await);
+            assert!(rx
+                .try_iter()
+                .any(|ev| matches!(ev, Event::ScopedFiles(_, Ok(_)))));
+            assert_eq!(c.seen.transfer.as_ref().unwrap().access, Access::Viewer);
+            assert!(!c.dead);
+            admin
+                .req(Method::DELETE, &format!("{devices}/{name}"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            assert!(!c.on_command(Command::Detail(hash.clone())).await);
+            assert!(c.dead);
+            assert!(rx.try_iter().any(|ev| matches!(ev, Event::AuthFailed)));
+        }
+        daemon.stop().await;
     }
 
     fn delta(torrents: Vec<TorrentSummary>, removed: Vec<String>) -> Delta {

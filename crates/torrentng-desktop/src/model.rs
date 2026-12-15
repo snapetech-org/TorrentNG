@@ -53,9 +53,29 @@ pub struct LiveResponse {
     pub torrents: Vec<LiveRow>,
 }
 
+/// Controls presentation only. The daemon authorizes every request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Access {
+    #[default]
+    Full,
+    Viewer,
+    Operator,
+}
+
+impl Access {
+    pub fn full(self) -> bool {
+        self == Self::Full
+    }
+    pub fn controls(self) -> bool {
+        self != Self::Viewer
+    }
+}
+
 /// `GET /api/v1/transfer/info`.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct TransferInfo {
+    #[serde(skip)]
+    pub access: Access,
     #[serde(default)]
     pub dl_info_speed: i64,
     #[serde(default)]

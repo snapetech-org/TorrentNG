@@ -450,7 +450,16 @@ async fn torrentng_auth_guard(
                 .get::<axum::extract::MatchedPath>()
                 .map(|m| m.as_str().to_owned())
                 .unwrap_or_default();
-            let result = next.run(req).await;
+            // A presentation hint for scoped desktop clients. No new endpoint
+            // is granted and every operation still checks the current role.
+            let show_role = path == "/api/v1/transfer/info";
+            let mut result = next.run(req).await;
+            if show_role {
+                result.headers_mut().insert(
+                    "x-torrentng-role",
+                    axum::http::HeaderValue::from_static(grant.role_name()),
+                );
+            }
             tracing::info!(actor=%grant.actor,route=%route,status=result.status().as_u16(),"scoped native API request");
             return result;
         }

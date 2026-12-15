@@ -90,6 +90,7 @@ pub struct App {
 
     pub history: Option<Vec<crate::history::Transition>>,
     pub(crate) rotation: Option<crate::rotation::Dialog>,
+    pub(crate) scoped_files: Option<Result<Vec<crate::model::FileInfo>, String>>,
     pub editor: Option<Box<crate::editor::Editor>>,
     pub tools: crate::tools::Toolbox,
     pub confirm_close: bool,
@@ -179,6 +180,7 @@ impl App {
             review: None,
             history: None,
             rotation: None,
+            scoped_files: None,
             editor: None,
             tools: Default::default(),
             settings: None,
@@ -254,6 +256,8 @@ impl App {
         self.schedule.open = false;
         self.history = None;
         self.remove = None;
+        self.transfer = Default::default();
+        self.scoped_files = None;
         self.rotation = None;
         self.editor = None;
         self.review = None;
@@ -424,6 +428,7 @@ impl App {
     }
 
     fn selection_changed(&mut self) {
+        self.scoped_files = None;
         self.editor = None;
         self.diagnosis = None;
         self.detail = None;
@@ -494,6 +499,7 @@ impl App {
                 }
                 Event::Offline(m) => self.conn = Conn::Offline(m),
                 Event::AuthFailed => self.conn = Conn::AuthFailed,
+                Event::CatalogueDenied => self.conn=Conn::Failed(self.cfg.language.text("This device cannot open the library. Use a viewer or operator profile.").into()),
                 Event::Page {
                     epoch,
                     offset,
@@ -512,7 +518,11 @@ impl App {
                                 .iter()
                                 .map(|r| r.t.info_hash.as_str())
                                 .collect();
+                            let before=self.selected.len();
                             self.selected.retain(|h| present.contains(h.as_str()));
+                            if self.selected.len()!=before {
+                                self.selection_changed();
+                            }
                         }
                     }
                 }
@@ -545,7 +555,25 @@ impl App {
                     }
                 }
                 Event::Live(l) => self.view.apply_live(&l),
-                Event::Transfer(t) => self.transfer = t,
+                Event::Transfer(t) => {
+                    if !t.access.full() && self.transfer.access.full() {
+                        self.rotation = None;
+                        self.editor = None;
+                        self.add = None;
+                        self.review = None;
+                        self.history = None;
+                        self.rates = None;
+                        self.remove = None;
+                        self.detail = None;
+                        self.activity = false;
+                    }
+                    self.transfer = t;
+                }
+                Event::ScopedFiles(hash, files) => {
+                    if self.selected.len() == 1 && self.selected.contains(&hash) {
+                        self.scoped_files = Some(files);
+                    }
+                }
                 Event::Facets(f) => self.facets = f.status,
                 Event::Detail(d) => {
                     if self.selected.len() == 1 && self.selected.contains(&d.summary.info_hash) {
@@ -672,6 +700,9 @@ impl App {
     }
 
     pub fn stage_inputs(&mut self, inputs: Vec<String>) {
+        if !self.transfer.access.full() {
+            return;
+        }
         for value in inputs {
             let add = self.add.get_or_insert_with(|| AddDialog {
                 start: true,
@@ -732,10 +763,10 @@ impl App {
                 i.consume_key(Modifiers::COMMAND, Key::A),
             )
         });
-        if del {
+        if del && self.transfer.access.full() {
             self.ask_remove();
         }
-        if new {
+        if new && self.transfer.access.full() {
             self.add = Some(AddDialog {
                 start: true,
                 ..Default::default()
