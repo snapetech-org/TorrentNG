@@ -41,6 +41,7 @@ and verify against `SHA256SUMS-<tag>.txt`.
 | macOS (Apple silicon, signed releases) | `torrentng-desktop-<tag>-macos-aarch64.pkg` | Check the publisher and open the installer. |
 | Windows | `torrentng-desktop-<tag>-windows-x86_64-install.exe` | Check the publisher and install for your account. |
 | Windows portable | `torrentng-desktop-<tag>-windows-x86_64.zip` | Extract and run `TorrentNG.exe`. |
+| Windows x64 (Chocolatey) | `torrentng` | After community approval, run `choco install torrentng` in an elevated shell. Launch `TorrentNG` and upgrade with `choco upgrade torrentng`. |
 
 Every bundle contains the matching `torrentngd`, so Local mode works with no
 extra setup. Linux needs a working OpenGL/EGL driver (`libgl1`/`libegl1`) and

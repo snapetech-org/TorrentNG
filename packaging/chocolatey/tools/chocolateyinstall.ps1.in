@@ -1,0 +1,16 @@
+$ErrorActionPreference = 'Stop'
+if (-not [Environment]::Is64BitOperatingSystem) {
+    throw 'TorrentNG Desktop requires a 64-bit version of Windows.'
+}
+$tools = Split-Path -Parent $MyInvocation.MyCommand.Definition
+Install-ChocolateyZipPackage -PackageName 'torrentng' -Url64bit '__ASSET_URL__' `
+    -Checksum64 '__ASSET_SHA256__' -ChecksumType64 'sha256' -UnzipLocation $tools
+
+foreach ($name in @('TorrentNG.exe', 'torrentngd.exe')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $tools $name) -PathType Leaf)) {
+        throw "The TorrentNG Desktop release is missing $name."
+    }
+}
+# The desktop launcher starts its bundled engine from the same directory.
+New-Item -ItemType File -Force -Path (Join-Path $tools 'TorrentNG.exe.gui') | Out-Null
+New-Item -ItemType File -Force -Path (Join-Path $tools 'torrentngd.exe.ignore') | Out-Null

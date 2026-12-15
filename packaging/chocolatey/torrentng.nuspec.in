@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>torrentng</id>
+    <version>__PACKAGE_VERSION__</version>
+    <title>TorrentNG Desktop</title>
+    <authors>TorrentNG contributors</authors>
+    <owners>SnapeTech</owners>
+    <copyright>Copyright (c) TorrentNG contributors</copyright>
+    <projectUrl>https://github.com/snapetech-org/TorrentNG</projectUrl>
+    <projectSourceUrl>https://github.com/snapetech-org/TorrentNG/tree/main</projectSourceUrl>
+    <packageSourceUrl>https://github.com/snapetech-org/TorrentNG/tree/main/packaging/chocolatey</packageSourceUrl>
+    <iconUrl>https://cdn.jsdelivr.net/gh/snapetech-org/TorrentNG@be8b07c1c5ecb9099c27586ba1a1173b590df537/icon.png</iconUrl>
+    <licenseUrl>https://github.com/snapetech-org/TorrentNG/blob/main/LICENSE</licenseUrl>
+    <docsUrl>https://github.com/snapetech-org/TorrentNG/blob/main/docs/DESKTOP.md</docsUrl>
+    <bugTrackerUrl>https://github.com/snapetech-org/TorrentNG/issues</bugTrackerUrl>
+    <releaseNotes>__RELEASE_NOTES__</releaseNotes>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <tags>torrent bittorrent desktop portable</tags>
+    <summary>Native TorrentNG desktop client with a bundled engine</summary>
+    <description>TorrentNG Desktop is a native BitTorrent client for Windows x64. Run TorrentNG from the Chocolatey shim to use the bundled local engine or connect to a remote TorrentNG server. Settings are stored under %APPDATA%\TorrentNG Desktop. Uninstall removes the package binaries and preserves user settings and downloads.</description>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

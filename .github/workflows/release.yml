@@ -1297,3 +1297,13 @@ jobs:
                 ]
               }]
             }' | python3 .discord-release-tools/scripts/discord_release_route.py TorrentNG "$RELEASE_TAG" -
+
+  publish-chocolatey:
+    name: Publish the Windows desktop package to Chocolatey
+    needs: [validate-release-tag, publish]
+    uses: ./.github/workflows/publish-chocolatey.yml
+    with:
+      tag: ${{ needs.validate-release-tag.outputs.tag }}
+      publish: true
+    secrets:
+      CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}

@@ -1,0 +1,77 @@
+# ng-runner-policy: hosted-compatible-v1
+name: Publish Chocolatey
+run-name: Chocolatey torrentng ${{ inputs.tag || github.event.release.tag_name }}
+
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
+    secrets:
+      CHOCOLATEY_API_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact published stable GitHub release tag
+        type: string
+        required: true
+      publish:
+        description: Submit the tested package to the Chocolatey Community Repository
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chocolatey-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: >-
+      github.repository_id == '1240130059' &&
+      (github.ref == 'refs/heads/main' ||
+       (github.event_name == 'release' && !github.event.release.prerelease))
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'release' && 'main' || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pack and verify install and uninstall
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: ./packaging/chocolatey/pack-and-test.ps1 -ReleaseTag $env:RELEASE_TAG -OutputDirectory "$env:RUNNER_TEMP/chocolatey"
+      - name: Retain the tested nupkg
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: torrentng-chocolatey-${{ inputs.tag || github.event.release.tag_name }}
+          path: ${{ runner.temp }}/chocolatey/*.nupkg
+          if-no-files-found: error
+          retention-days: 14
+      - name: Submit to Chocolatey moderation
+        if: inputs.publish || github.event_name == 'release'
+        shell: pwsh
+        env:
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:CHOCOLATEY_API_KEY)) {
+            throw 'The CHOCOLATEY_API_KEY repository secret is required to publish.'
+          }
+          $packages = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/chocolatey" -Filter '*.nupkg' -File)
+          if ($packages.Count -ne 1) { throw 'Expected exactly one tested Chocolatey package.' }
+          choco push $packages[0].FullName --source https://push.chocolatey.org/ --api-key $env:CHOCOLATEY_API_KEY --execution-timeout 300
+          if ($LASTEXITCODE -ne 0) { throw 'Chocolatey did not accept the package submission.' }
