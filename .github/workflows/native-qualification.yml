@@ -9,6 +9,10 @@ on:
         required: true
         type: choice
         options: [github]
+      macos_15_only:
+        description: Run only the native Arm64 Mac lane on macOS 15
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: [.github/workflows/native-qualification.yml]
@@ -23,15 +27,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-2022
-            platform: windows
-            suffix: windows-x86_64
-            ext: .exe
-          - runner: macos-26
-            platform: macos
-            suffix: macos-aarch64
-            ext: ''
+        include: ${{ fromJSON(inputs.macos_15_only
+          && '[{"runner":"macos-15","platform":"macos","suffix":"macos-aarch64","ext":""}]'
+          || '[{"runner":"windows-2022","platform":"windows","suffix":"windows-x86_64","ext":".exe"},{"runner":"macos-26","platform":"macos","suffix":"macos-aarch64","ext":""}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 65
     env:
