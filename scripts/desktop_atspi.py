@@ -1,8 +1,9 @@
 """Exercise native first-run controls through AT-SPI in an isolated desktop session."""
 
+import argparse
 import os
+import re
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -26,7 +27,10 @@ def children(node):
         yield from children(child)
 
 
-def exercise(binary):
+TOKEN_FIXTURE = "tngprivate438"
+
+
+def exercise(binary, screen_reader=False):
     for prop in ("IsEnabled", "ScreenReaderEnabled"):
         subprocess.run(
             [
@@ -103,7 +107,9 @@ def exercise(binary):
 
             def press(key):
                 subprocess.run(["xdotool", "key", "--clearmodifiers", key], check=True)
-                time.sleep(0.25)
+                # Give a screen reader time to handle focus events between
+                # controls even on a slow software-rendered test machine.
+                time.sleep(2.4 if screen_reader else 0.25)
 
             def focus():
                 return next(
@@ -115,18 +121,39 @@ def exercise(binary):
                     None,
                 )
 
-            for _ in range(12):
-                before = focus()
-                if before == target:
-                    break
-                press("Tab")
-                wait_for(lambda prev=before: focus() != prev, "a keyboard focus transition", 12)
-            else:
-                raise RuntimeError("Remote option unreachable by Tab")
+            def tab_to(label):
+                for _ in range(12):
+                    before = focus()
+                    if before == label:
+                        return
+                    press("Tab")
+                    wait_for(lambda prev=before: focus() != prev, "a keyboard focus transition", 12)
+                raise RuntimeError(f"{label} unreachable by Tab")
+
+            if screen_reader:
+                # Leave time for window activation on software-rendered displays.
+                time.sleep(6)
+            tab_to(target)
             press("space")
             wait_for(lambda: find("entry", "Server URL"), "server address")
             wait_for(lambda: find("password text", "API token"), "protected token")
             print("PASS keyboard navigation, remote server and password roles", flush=True)
+            tab_to("Server URL")
+            tab_to("API token")
+            fixture = TOKEN_FIXTURE
+            subprocess.run(
+                ["xdotool", "type", "--clearmodifiers", "--delay", "90", fixture],
+                check=True,
+                timeout=15,
+            )
+            field = find("password text", "API token")
+            text = field.queryText()
+            wait_for(lambda: text.characterCount == len(fixture), "masked token entry", 20)
+            if fixture in text.getText(0, -1) or fixture in field.name:
+                raise RuntimeError("Token exposed by accessibility bridge")
+            print("PASS masked token entry through the keyboard", flush=True)
+            if screen_reader:
+                time.sleep(3)
         finally:
             process.terminate()
             try:
@@ -136,5 +163,57 @@ def exercise(binary):
                 process.wait()
 
 
+def run_orca(binary):
+    # Use only on an isolated Xvfb and D-Bus session. Orca logs UI activity.
+    with tempfile.TemporaryDirectory() as profile:
+        log = Path(profile) / "speech.log"
+        env = {**os.environ, "HOME": profile, "LANG": "C.UTF-8", "GSETTINGS_BACKEND": "memory"}
+        for key in ("CONFIG", "DATA", "STATE"):
+            env[f"XDG_{key}_HOME"] = str(Path(profile) / key.lower())
+        reader = subprocess.Popen(["orca", f"--debug-file={log}"], env=env)
+
+        def ready():
+            if reader.poll() is not None:
+                raise RuntimeError("Orca exited during startup")
+            return log.is_file() and "SPEECH OUTPUT:" in log.read_text(errors="replace")
+
+        try:
+            wait_for(ready, "Orca speech startup", 60)
+            exercise(binary, screen_reader=True)
+            if reader.poll() is not None:
+                raise RuntimeError("Orca exited during the setup check")
+        finally:
+            reader.terminate()
+            try:
+                reader.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                reader.kill()
+                reader.wait()
+                raise
+
+        # Orca buffers its debug stream. Check the complete utterances after
+        # shutdown so a late flush cannot hide an announcement or token echo.
+        speech = [
+            line.split("SPEECH OUTPUT:", 1)[1].strip().lower()
+            for line in log.read_text(errors="replace").splitlines()
+            if "SPEECH OUTPUT:" in line
+        ]
+        for name in ("another machine", "server url", "api token password"):
+            if not any(name in msg for msg in speech):
+                raise RuntimeError(f"Orca did not announce {name}")
+        utterances = [msg.split("'")[1] for msg in speech if msg.startswith("'")]
+        if TOKEN_FIXTURE in re.sub("[^a-z0-9]", "", "".join(utterances)):
+            raise RuntimeError("Token appeared in screen reader speech")
+        print("PASS Orca announcements for remote mode and both fields", flush=True)
+
+
 if __name__ == "__main__":
-    exercise(Path(sys.argv[1]).resolve(strict=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--orca", action="store_true", help="run Orca in this isolated test session")
+    args = parser.parse_args()
+    program = args.binary.resolve(strict=True)
+    if args.orca:
+        run_orca(program)
+    else:
+        exercise(program)

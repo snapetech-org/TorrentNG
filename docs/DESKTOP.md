@@ -111,8 +111,24 @@ uses Tab and Space to select a remote server and checks for the URL and
 protected token controls. Use a fresh session because the test sets the
 desktop accessibility flags. The Rust tests also check all four setup
 languages and ensure the token value never enters the accessibility tree.
-These checks cover setup. VoiceOver, NVDA, Orca speech output and
-end-to-end navigation still need separate qualification.
+
+The optional Orca run uses a fresh profile and a synthetic token. It pauses
+at each control and checks Orca’s English speech log after shutdown. Use a
+disposable graphical test host with Orca 48, Xvfb, D-Bus, xdotool, AT-SPI
+and Python pyatspi. The debug log can contain window activity. Run the test
+only in an isolated session.
+
+```sh
+cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
+xvfb-run -a -s '-screen 0 1280x960x24' dbus-run-session -- \
+  /usr/bin/python3 scripts/desktop_atspi.py \
+  crates/torrentng-desktop/target/debug/torrentng-desktop --orca
+```
+
+In the Linux guest, Orca announced the remote option, server address and
+protected token field at a measured pace. Rapid tabbing skipped intermediate
+announcements. These checks cover text sent for speech. Listening tests,
+VoiceOver, NVDA and navigation through a complete download remain open.
 
 ## Your first download
 
