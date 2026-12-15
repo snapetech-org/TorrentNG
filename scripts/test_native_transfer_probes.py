@@ -1,5 +1,6 @@
 """Deterministic tests for the diagnostic clock, identity and page collectors."""
 from concurrent.futures import ThreadPoolExecutor
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -10,17 +11,83 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import native_download_window_probe as download
 import native_seed_trace as trace
 import native_seed_sweep as sweep
+import seed_trace_report as live
 import seed_phase_pages as pages
 import seed_phase_symbols as symbols
 
 
 class TransferProbes(unittest.TestCase):
+    def test_global_cap_requires_active_mode_even_when_stored_value_matches(self):
+        item = {"api_port": 1234}
+        with patch.object(trace.urllib.request, "urlopen") as put, patch.object(trace.seed, "api_json") as read:
+            read.return_value = dict(upload_limit=4096, speed_limits_mode=False)
+            with self.assertRaisesRegex(RuntimeError, "not enabled"):
+                trace.set_limit(item, 4096, None)
+            self.assertEqual(json.loads(put.call_args.args[0].data),
+                             dict(upload_limit=4096, speed_limits_mode=True))
+            read.return_value["speed_limits_mode"] = True
+            trace.set_limit(item, 4096, None)
+            read.return_value = dict(upload_limit=4096)
+            trace.set_limit(item, 4096, "ab" * 20)
+            self.assertEqual(json.loads(put.call_args.args[0].data), dict(upload_limit=4096))
+
+    def test_observed_rates_drop_partial_and_transition_intervals(self):
+        rows = [dict(seconds=1.26, quarter_blocks=[32, 10, 128, 77, 32, 1])] * 2
+        changes = [dict(at_s=.25, confirmed_s=.26, mib_s=16), dict(at_s=.875, confirmed_s=.90, mib_s=4)]
+        phases = trace.observed_rates(rows, changes, 4)
+        self.assertEqual([p["delivered_mib_s"] for p in phases], [4, 16, 4])
+        self.assertEqual([p["complete_intervals"] for p in phases], [1, 1, 1])
+        changes[0]["confirmed_s"] = .55
+        self.assertIsNone(trace.observed_rates(rows, changes, 4)[1]["delivered_mib_s"])
+
+    def test_live_summary_preserves_idle_quarters_and_checks_rounds(self):
+        peers = [dict(verified=True, blocks=64, seconds=.56, quarter_blocks=[31, 32, 1], p99_ms=9),
+                 dict(verified=True, blocks=64, seconds=.75, quarter_blocks=[0, 24, 35, 5], p99_ms=15)]
+        rows = [dict(client=label, kind="torrentngd", binary_sha256=label, fixture_sha256="test",
+                     ready_together=True, mode="live", limit=4, mib=1, join_ms=0, cancel_every=0,
+                     changes=[], anon=False, share=False, paced=False, fair=False, client_cpus="1-4",
+                     verified=True, peers=copy.deepcopy(peers), common_service=trace.common_service(peers),
+                     session_cpu_ns=125000000, session_cpu_s_gib=64)
+                for label in ("old", "new", "new", "old")]
+        labels = ["old", "new"]
+        found = live.report(rows, labels, 2)["clients"]["new"]
+        self.assertEqual((found["gaps"], found["intervals"], found["worst_peer_p99_ms"]), (2, 4, 15))
+        for patch in (dict(join_ms=1), dict(limit=16), dict(client="new"), dict(fair=True),
+                      dict(verified=False), dict(common_service=[]), dict(session_cpu_ns=1),
+                      dict(fixture_sha256="changed"), dict(client_cpus="0"), dict(mode="clock")):
+            broken = copy.deepcopy(rows)
+            broken[0].update(patch)
+            with self.assertRaises(ValueError):
+                live.report(broken, labels, 2)
+        rows[0]["peers"][0]["quarter_blocks"][1] = 30
+        with self.assertRaises(ValueError):
+            live.report(rows, labels, 2)
+
+    def test_thread_delta_excludes_reused_ids_and_keeps_signed_residual(self):
+        def task(cpu):
+            return dict(cpu_ns=cpu, runqueue_ns=cpu, voluntary=cpu, involuntary=0)
+        before = {("1", 12, "disk"): task(12), ("2", 20, "disk"): task(30),
+                  ("3", 42, "other"): task(1000)}
+        after = {("1", 12, "disk"): task(14), ("2", 20, "disk"): task(35),
+                 ("3", 48, "other"): task(3)}
+        observed = sweep.thread_delta((before, 1, 4), (after, 0, 5), 6)
+        self.assertEqual(observed, dict(groups={"disk": dict(count=2, **task(7))},
+                                        residual_ns=-1, sample_ns=9, unmatched=3))
+        self.assertEqual(sweep.thread_class("tng-disk-11"), "disk")
+        self.assertEqual(sweep.thread_class("user supplied)"), "other")
+        with self.assertRaises(ValueError):
+            sweep.thread_delta((before, 0, 0), ({}, 0, 0), 1)
+        after["1", 12, "disk"] = task(10)
+        with self.assertRaises(ValueError):
+            sweep.thread_delta((before, 0, 0), (after, 0, 0), 1)
+
     def test_counters_are_process_deltas_and_reject_disappearing_or_reversed_data(self):
         self.assertEqual(sweep.process_delta({"syscw": 40}, {"syscw": 42}), {"syscw": 2})
         for after in ({}, {"syscw": 39}, {"syscw": 41, "syscr": 1}):

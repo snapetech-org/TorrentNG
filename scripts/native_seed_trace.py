@@ -11,6 +11,7 @@ from contextlib import closing, ExitStack
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 import select
 import socket
@@ -22,6 +23,7 @@ import urllib.request
 
 import native_seed_cpu_ram_probe as seed
 from seed_phase_pages import PhasePages
+from native_seed_sweep import thread_sample, thread_delta
 
 MIB = 1 << 20
 BURST = 8
@@ -157,6 +159,24 @@ def common_service(rows):
     return result
 
 
+def observed_rates(rows, changes, initial):
+    """Use whole synchronous quarters outside the API update intervals."""
+    bins = common_service(rows)
+    phases = []
+    begin = 0
+    cap = initial
+    for change in [*changes, None]:
+        end = change["at_s"] if change else len(bins) / 4
+        selected = [b for b in bins if b["start_ms"] >= begin * 1000
+                    and b["start_ms"] + 250 <= end * 1000]
+        speed = (sum(b["total_blocks"] for b in selected) * 4 * seed.BLOCK / (MIB * len(selected))
+                 if selected else None)
+        phases.append(dict(limit_mib_s=cap, complete_intervals=len(selected), delivered_mib_s=speed))
+        if change:
+            begin, cap = change["confirmed_s"], change["mib_s"]
+    return phases
+
+
 def set_limit(item, value, torrent_hash):
     if item["api_port"] is None:
         seed.scgi(item["scgi_endpoint"], "throttle.global_up.max_rate.set_kb", "", value // 1024)
@@ -164,13 +184,21 @@ def set_limit(item, value, torrent_hash):
     else:
         route = f"/api/v1/torrents/{torrent_hash}/limits" if torrent_hash else "/api/v1/transfer/limits"
         port = item["api_port"]
+        # Global limits are persisted independently of the mode that activates
+        # them. Matching the numeric setting alone can hide an unchanged cap.
+        payload = {"upload_limit": value}
+        if not torrent_hash:
+            payload["speed_limits_mode"] = True
         req = urllib.request.Request(f"http://127.0.0.1:{port}{route}", method="PUT",
             headers={"Authorization": "Bearer " + seed.TOKEN, "Content-Type": "application/json"},
-            data=json.dumps({"upload_limit": value}).encode())
+            data=json.dumps(payload).encode())
         # The only target is the private test daemon on its generated loopback port.
         with urllib.request.urlopen(req, timeout=5) as response:
             response.read()
-        actual = seed.api_json(port, route)["upload_limit"]
+        settings = seed.api_json(port, route)
+        if not torrent_hash and settings.get("speed_limits_mode") is not True:
+            raise RuntimeError("Global speed limits are not enabled")
+        actual = settings["upload_limit"]
     if actual != value:
         raise RuntimeError(f"Cap readback mismatch, expected {value}, got {actual}")
 
@@ -230,16 +258,22 @@ def trial(args, root):
     env = {k: "1" for k, enable in (("TNG_STORAGE_SHARE_PEER_READS", args.share),
                                     ("TNG_STORAGE_ANON_LARGE_FRAMES", args.anon),
                                     ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable}
+    if args.fair:
+        env["TNG_UPLOAD_PACED_BATCH"] = "fair"
     if args.batches:
         env["RUST_LOG"] = "off,torrentng::upload_batches=debug"
     item = seed.start_client(("client", kind, str(args.daemon)), root, fixture, torrent, ih, 30,
         phase_observer=phases.observe if phases else None,
         env_overrides=env,
-        client_cpus=args.client_cpus, max_peers=max(8, args.peers + 4), upload_limit=args.limit * MIB)
+        client_cpus=args.client_cpus, max_peers=max(8, args.peers + 4), upload_limit=0 if args.torrent_limit else args.limit * MIB)
     process = item["process"]
     try:
         if args.rtorrent:
             item["api_port"] = None
+        # An initial global ceiling would also constrain every later local
+        # increase, even if the per-torrent value was applied correctly.
+        if args.torrent_limit:
+            set_limit(item, args.limit * MIB, ih.hex())
         deadline = CLOCK() + args.timeout
         with ExitStack() as stack, ThreadPoolExecutor(max_workers=args.peers) as pool:
             # Without this barrier only peer zero is pre-connected. That is
@@ -247,6 +281,8 @@ def trial(args, root):
             count = args.peers if args.ready_together else 1
             connected = [stack.enter_context(closing(connect(item, ih, args.mib, i, deadline)))
                          for i in range(count)]
+            if args.thread_costs:
+                thread_start = thread_sample(item["proc_pid"])
             origin = CLOCK() + .025
 
             def run(peer):
@@ -270,17 +306,23 @@ def trial(args, root):
                     set_limit(item, limit * MIB, ih.hex() if args.torrent_limit else None)
                     changes.append(dict(at_s=offset, confirmed_s=CLOCK() - origin, mib_s=limit))
             rows = [job.result() for job in work]
-            used = (time.clock_gettime_ns(clock) - cpu) * 1e-9
+            elapsed_cpu_ns = time.clock_gettime_ns(clock) - cpu
+            threads = (thread_delta(thread_start, thread_sample(item["proc_pid"]), elapsed_cpu_ns)
+                       if args.thread_costs else None)
         if phases:
             phases.observe("after_transfer", item["proc_pid"])
-        result = dict(pages=phases.summary() if phases else None, anon=args.anon,
+        result = dict(client=args.label, client_cpus=args.client_cpus, kind=kind,
+                    pages=phases.summary() if phases else None, anon=args.anon,
                     binary_sha256=item["binary_sha256"], fixture_sha256=digest, verified=True,
                     mode=args.mode, mib=args.mib, rate=args.rate, limit=args.limit,
                     ready_together=args.ready_together,
                     common_service=common_service(rows) if args.ready_together else None,
                     join_ms=args.join_ms, torrent_limit=args.torrent_limit, changes=changes,
-                    share=args.share, paced=args.pace, cancel_every=args.cancel_every, peers=rows,
-                    session_cpu_s_gib=used * 1024 / (args.mib * args.peers))
+                    observed_rates=(observed_rates(rows, changes, args.limit)
+                                    if args.ready_together and changes else None),
+                    share=args.share, paced=args.pace, fair=args.fair, cancel_every=args.cancel_every, peers=rows,
+                    session_cpu_ns=elapsed_cpu_ns, threads=threads,
+                    session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
     finally:
         process.terminate()
         try:
@@ -300,6 +342,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("daemon", type=Path)
     p.add_argument("scratch", type=Path)
+    p.add_argument("--label", help="Client label for comparing interleaved live rounds")
     p.add_argument("--rtorrent", action="store_true")
     p.add_argument("--mode", choices=["clock", "live"], default="clock")
     p.add_argument("--mib", type=int, default=32)
@@ -312,19 +355,25 @@ def main():
     p.add_argument("--change", type=int, default=0, help="Temporary MiB/s from 250 to 875 ms")
     p.add_argument("--torrent-limit", action="store_true")
     p.add_argument("--client-cpus")
+    p.add_argument("--thread-costs", action="store_true",
+                   help="Sample Linux task CPU and context switches around the session clock")
     p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
     p.add_argument("--anon", action="store_true", help="Use Linux anonymous verification frames")
     p.add_argument("--share", action="store_true")
     p.add_argument("--batches", action="store_true", help="Diagnostic JSON batch events, requires seed-diagnostics")
-    p.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
+    pacing = p.add_mutually_exclusive_group()
+    pacing.add_argument("--fair", action="store_true", help="Enable shared funded upload turns")
+    pacing.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
     p.add_argument("--timeout", type=int, default=60)
     a = p.parse_args()
+    if a.label is not None and not re.fullmatch(r"[a-zA-Z0-9_-]+", a.label):
+        p.error("Use a short alphanumeric client label, optionally with dashes or underscores")
     if not (1 <= a.mib <= 1024 and 1 <= a.peers <= 16 and 1 <= a.rate <= 4096
             and 0 <= a.limit <= 1024 and 0 <= a.change <= 1024 and 0 <= a.cancel_every <= 65536
             and 0 <= a.join_ms <= 10000 and 1 <= a.timeout <= 3600):
         p.error("Invalid workload size, concurrency, timing or rate")
-    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.pace or a.batches)) or (a.torrent_limit and not a.change):
-        p.error("Only TorrentNG supports --batches, --pace, --share, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.pace or a.fair or a.batches)) or (a.torrent_limit and not a.change):
+        p.error("Only TorrentNG supports --batches, --pace, --fair, --share, --anon and --torrent-limit. Use --torrent-limit with --change")
     if a.join_ms and a.ready_together:
         p.error("Staggered joins and a synchronized start are mutually exclusive")
     if a.change and not a.limit:

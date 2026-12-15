@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Compare uninterrupted, simultaneous private seed sessions in interleaved rounds."""
+import argparse
+import json
+import math
+from pathlib import Path
+from statistics import median
+
+from native_seed_trace import common_service
+from seed_sweep_report import validate_threads
+
+
+def live_metrics(row):
+    peers = row["peers"]
+    if (row["mode"] != "live" or row["ready_together"] is not True or row["join_ms"]
+            or row["changes"] or row["cancel_every"] or row["verified"] is not True
+            or len(peers) < 2 or row["mib"] <= 0):
+        raise ValueError("Require simultaneous verified live sessions with fixed limits")
+    for peer in peers:
+        counts = peer["quarter_blocks"]
+        if (peer["verified"] is not True or peer["blocks"] != row["mib"] * 64
+                or any(type(value) is not int or value < 0 for value in counts)
+                or sum(counts) != peer["blocks"]
+                or any(not math.isfinite(peer[k]) or peer[k] <= 0 for k in ("seconds", "p99_ms"))
+                or len(counts) != int(4 * peer["seconds"]) + 1):
+            raise ValueError("Invalid peer delivery or clock")
+    bins = common_service(peers)
+    if not bins or bins != row["common_service"]:
+        raise ValueError("Missing or inconsistent shared intervals")
+    size = row["mib"] * len(peers)
+    cpu = row["session_cpu_ns"]
+    if type(cpu) is not int or cpu <= 0 or not math.isclose(
+            row["session_cpu_s_gib"], cpu * 1e-9 * 1024 / size):
+        raise ValueError("Inconsistent session CPU")
+    if row.get("threads") is not None:
+        validate_threads(row["threads"], cpu)
+    return dict(cpu_s_gib=row["session_cpu_s_gib"], mib_s=size / max(p["seconds"] for p in peers),
+                worst_peer_p99_ms=max(p["p99_ms"] for p in peers),
+                median_jain=median(b["jain"] or 0 for b in bins),
+                intervals=len(bins), gaps=sum(b["idle_peers"] > 0 for b in bins))
+
+
+def report(rows, labels, repeats):
+    if (repeats <= 0 or len(set(labels)) != len(labels) or len(labels) < 2
+            or len(rows) != repeats * len(labels)):
+        raise ValueError("Declare complete rounds and distinct clients")
+    identities, samples, context = {}, {label: [] for label in labels}, None
+    for start in range(0, len(rows), len(labels)):
+        group = rows[start:start + len(labels)]
+        if {r["client"] for r in group} != set(labels):
+            raise ValueError("Every round must include each client once")
+        for row in group:
+            label = row["client"]
+            identity = tuple(row[k] for k in ("kind", "binary_sha256", "anon", "share", "paced", "fair"))
+            if (not identity[1] or identity != identities.setdefault(label, identity)
+                    or (row["paced"] and row["fair"])
+                    or (row["kind"] == "rtorrent" and any(identity[2:]))):
+                raise ValueError("Invalid or changing client treatment")
+            case = (row["fixture_sha256"], row["mib"], len(row["peers"]), row["limit"],
+                    row["client_cpus"], row.get("threads") is not None, row.get("pages") is not None)
+            if not case[0] or (context is not None and case != context):
+                raise ValueError("Transfer workload, CPU placement or instrumentation changed")
+            context = case
+            samples[label].append(live_metrics(row))
+    result = {}
+    for label, series in samples.items():
+        result[label] = {k: (sum if k in ("intervals", "gaps") else median)(r[k] for r in series)
+                         for k in series[0]}
+    return dict(rounds=repeats, clients=result)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path)
+    parser.add_argument("--clients", nargs="+", required=True)
+    parser.add_argument("--repeats", type=int, required=True)
+    args = parser.parse_args()
+    with args.input.open() as source:
+        print(json.dumps(report(list(map(json.loads, source)), args.clients, args.repeats),
+                         indent=2, allow_nan=False))

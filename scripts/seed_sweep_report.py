@@ -26,6 +26,21 @@ def interval(values, family):
     return found
 
 
+def validate_threads(threads, cpu_ns):
+    keys = {"count", "cpu_ns", "runqueue_ns", "voluntary", "involuntary"}
+    if (not isinstance(threads, dict) or set(threads) != {"groups", "sample_ns", "residual_ns", "unmatched"}
+            or not isinstance(threads["groups"], dict) or not threads["groups"]
+            or any(type(threads[k]) is not int for k in ("sample_ns", "unmatched", "residual_ns"))
+            or min(threads["sample_ns"], threads["unmatched"]) < 0):
+        raise ValueError("Invalid thread snapshot")
+    for group in threads["groups"].values():
+        if (not isinstance(group, dict) or set(group) != keys or not group["count"]
+                or any(type(v) is not int or v < 0 for v in group.values())):
+            raise ValueError("Invalid thread counters")
+    if sum(g["cpu_ns"] for g in threads["groups"].values()) + threads["residual_ns"] != cpu_ns:
+        raise ValueError("Thread CPU does not reconcile with process clock")
+
+
 def report(rows, candidate, labels, repeats, cases):
     if len(labels) != len(set(labels)) or len(labels) < 2 or candidate not in labels:
         raise ValueError("Declare all distinct clients including the candidate")
@@ -39,7 +54,11 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Unexpected treatment, case or round")
         if row["verified"] is not True or label in groups.setdefault(key, {}):
             raise ValueError("Unverified or duplicate observation")
-        identity = row["binary_sha256"], row["kind"], row["shared"], row.get("paced", False)
+        identity = (row["binary_sha256"], row["kind"], row["shared"], row.get("paced", False),
+                    row.get("fair", False), row.get("nowait", False))
+        if ((identity[3] and identity[4]) or (identity[1] != "torrentngd" and any(identity[2:]))
+                or any(type(flag) is not bool for flag in identity[2:])):
+            raise ValueError("Invalid experimental treatment")
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]
@@ -51,9 +70,12 @@ def report(rows, candidate, labels, repeats, cases):
                     or any(type(v) is not int or v < 0 for v in counters.values())
                     or not counters["ticks_per_second"]):
                 raise ValueError("Invalid process counters")
-        context = (spec, row["fixture_sha256"], row["seed"], row["client_cpus"],
+        threads = row.get("threads")
+        if threads is not None:
+            validate_threads(threads, row["cpu_ns"])
+        context = (threads is not None, spec, row["fixture_sha256"], row["seed"], row["client_cpus"],
                    counters["ticks_per_second"] if counters is not None else None)
-        if not context[1] or context != config.setdefault(case, context):
+        if not row["fixture_sha256"] or context != config.setdefault(case, context):
             raise ValueError("Different fixture or workload in the same case")
         if row["bytes"] != spec["mib"] * 2**20 * spec["peers"]:
             raise ValueError("Wrong verified byte count")

@@ -24,12 +24,28 @@ class SweepReport(unittest.TestCase):
         result = sweep.report(sample(), "new", ["old", "new"], 10, [1])
         self.assertEqual(result["cases"][1]["cpu_s_gib"]["candidate_over"]["old"]["median_ratio"], .5)
 
+    def test_thread_attribution_requires_matching_probes_and_reconciled_clocks(self):
+        rows = sample()
+        for r in rows:
+            counters = dict(count=1, cpu_ns=r["cpu_ns"] + 2, runqueue_ns=0, voluntary=3, involuntary=1)
+            r["threads"] = dict(groups={"other": counters}, residual_ns=-2, sample_ns=200, unmatched=0)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for patch in ({"residual_ns": 1}, {"groups": {}}, {"sample_ns": -1}, {"unmatched": 0.5}):
+            broken = copy.deepcopy(rows)
+            broken[0]["threads"].update(patch)
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+        rows[0].pop("threads")
+        with self.assertRaises(ValueError):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_missing_repeated_or_unmatched_evidence_fails(self):
         rows = sample()
         for broken in (rows[:-1], rows[:-2], rows + rows[:1], []):
             with self.assertRaises(ValueError):
                 sweep.report(broken, "new", ["old", "new"], 10, [1])
-        for update in (dict(verified=False), dict(position=2), dict(shared=True), dict(paced=True), dict(process={}),
+        for update in (dict(verified=False), dict(position=2), dict(shared=True), dict(paced=True), dict(fair=True),
+                       dict(nowait=True), dict(process={}),
                        dict(binary_sha256="x"),
                        dict(fixture_sha256="x"), dict(bytes=1), dict(seed=2), dict(cpu_ns=0),
                        dict(payload_s=100), dict(mib_s=float("nan")), dict(client_cpus="2")):

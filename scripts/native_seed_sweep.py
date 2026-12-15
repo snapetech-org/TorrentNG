@@ -43,6 +43,61 @@ def process_delta(before, after):
     return {k: after[k] - v for k, v in before.items()}
 
 
+def thread_class(name):
+    # Do not persist arbitrary thread names or task IDs.
+    if name.startswith("tng-disk-"):
+        return "disk"
+    if name.startswith("rt-storage-"):
+        return "storage"
+    if name in ("tokio-rt-worker", "rtorrent-main", "rtorrent-net", "rtorrent-disk"):
+        return name
+    return "other"
+
+
+def thread_sample(pid):
+    """Linux task counters at one payload boundary. Identities stay in memory."""
+    start = time.monotonic_ns()
+    tasks = {}
+    skipped = 0
+    for task in Path(f"/proc/{pid}/task").iterdir():
+        try:
+            stat = (task / "stat").read_text()
+            name, fields = stat.rsplit(")", 1)
+            # starttime is field 22, fields[0] is the state (field 3).
+            identity = (task.name, int(fields.split()[19]), thread_class(name.split("(", 1)[1]))
+            cpu, queued, _ = map(int, (task / "schedstat").read_text().split())
+            switches = dict(re.findall(
+                r"^(voluntary|nonvoluntary)_ctxt_switches:\s+(\d+)", (task / "status").read_text(), re.M))
+            tasks[identity] = dict(cpu_ns=cpu, runqueue_ns=queued,
+                                   voluntary=int(switches["voluntary"]),
+                                   involuntary=int(switches["nonvoluntary"]))
+        except (FileNotFoundError, ProcessLookupError):
+            if task.exists():
+                raise
+            skipped += 1
+    return tasks, skipped, time.monotonic_ns() - start
+
+
+def thread_delta(before, after, cpu_ns):
+    left, gone, start_cost = before
+    right, new, end_cost = after
+    common = left.keys() & right.keys()
+    if not common:
+        raise ValueError("No stable threads for payload measurements")
+    groups = {}
+    for identity in common:
+        delta = process_delta(left[identity], right[identity])
+        totals = groups.setdefault(identity[2], {"count": 0})
+        totals["count"] += 1
+        for key, value in delta.items():
+            totals[key] = totals.get(key, 0) + value
+    # Threads can start or exit and procfs snapshots are not atomic. Keep a
+    # signed difference. The process clock remains the comparison metric.
+    return dict(groups=groups, unmatched=len(left.keys() ^ right.keys()) + gone + new,
+                sample_ns=start_cost + end_cost,
+                residual_ns=cpu_ns - sum(group["cpu_ns"] for group in groups.values()))
+
+
 def counters(path):
     return {key: int(value) for key, value in re.findall(
         r"^torrentng_storage_((?:backend|prepared|read_|peer_read)[a-z0-9_]*_total)\s+(\d+)$",
@@ -57,6 +112,10 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
     env = {"TNG_STORAGE_SHARE_PEER_READS": "1"} if label in args.share else {}
     if label in args.pace:
         env["TNG_UPLOAD_PACED_BATCH"] = "1"
+    if label in args.nowait:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "auto"
+    if label in args.fair:
+        env["TNG_UPLOAD_PACED_BATCH"] = "fair"
     item = seed.start_client(client, folder, fixture, torrent, ih, 30,
         env_overrides=env, client_cpus=args.client_cpus, max_peers=max(8, peers + 4),
         upload_limit=case.get("upload_limit", 0))
@@ -67,6 +126,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
         reading = {"cpu_ns": time.clock_gettime_ns((~pid << 3) | 2), "monotonic": time.monotonic()}
         if args.os_counters:
             reading["counters"] = process_counters(pid)
+        if args.thread_costs:
+            reading["threads"] = thread_sample(pid)
         return reading
 
     def monitor():
@@ -113,7 +174,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
             after = counters(directory / "after-transfer.metrics.prom")
             jobs = {key: after[key] - before[key] for key in sorted(before.keys() & after.keys())}
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
-                    shared=label in args.share, paced=label in args.pace,
+                    shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
+                    nowait=label in args.nowait,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
                     cpu_ns=cpu_ns, payload_s=elapsed, cpu_s_gib=cpu_ns * 1e-9 * 2**30 / result["bytes"],
                     mib_s=peers * case["mib"] / elapsed, idle_kib=idle,
@@ -121,6 +183,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
                     first_ms=[row["first_payload_delay_seconds"] * 1000
                               for row in result.get("peer_transfers", [result])],
                     samples=len(samples), storage=jobs,
+                    threads=(thread_delta(first["threads"], last["threads"], cpu_ns)
+                             if args.thread_costs else None),
                     process=(dict(ticks_per_second=os.sysconf("SC_CLK_TCK"),
                                   **process_delta(first["counters"], last["counters"]))
                              if args.os_counters else None))
@@ -144,7 +208,12 @@ def main():
     p.add_argument("--client-cpus")
     p.add_argument("--os-counters", action="store_true",
                    help="Sample Linux process syscall, fault and user/system tick deltas at payload boundaries")
+    p.add_argument("--thread-costs", action="store_true",
+                   help="Attribute Linux task CPU and context switches between payload boundaries")
+    p.add_argument("--fair", action="append", default=[], help="Enable funded turns for a named TorrentNG client")
     p.add_argument("--pace", action="append", default=[], help="Allow short pre-admission waits for a lone sender")
+    p.add_argument("--nowait", action="append", default=[],
+                   help="Allow cache-only Linux read probes on eligible mounts for a named client")
     p.add_argument("--share", action="append", default=[], help="Enable pending read sharing for a named variant")
     p.add_argument("--repeats", type=int, default=10)
     p.add_argument("--seed", type=int, default=20261215)
@@ -156,8 +225,10 @@ def main():
     if (not all(re.fullmatch("[a-zA-Z0-9_-]+", label) for label in labels)
             or len(labels) < 2 or len(labels) != len(args.client)):
         p.error("Specify at least two distinct safe client labels")
-    if not set(args.share + args.pace) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
-        p.error("--share and --pace require a named TorrentNG client")
+    if set(args.pace) & set(args.fair):
+        p.error("--pace and --fair are mutually exclusive for the same client")
+    if not set(args.share + args.pace + args.fair + args.nowait) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
+        p.error("--share, --fair, --nowait and --pace require a named TorrentNG client")
     if not (1 <= args.repeats <= 100 and 0 <= args.seed < 2**64 and 1 <= args.timeout <= 3600):
         p.error("Invalid repeat count, seed or timeout")
     path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"

@@ -67,7 +67,7 @@ Against the same build with pacing disabled, the one-group median paired CPU rat
 
 **High confidence in the reduction in storage jobs. Moderate confidence in the memory improvement. Low confidence in a CPU improvement.** The one-group policy lowered PSS in all eight pairs against the same build with pacing off, with a median paired ratio of 0.904. It lowered CPU in five pairs and raised it as much as 4.24 times in another. Median throughput stayed within 0.1% in paired comparisons. The one-group policy stays behind `TNG_UPLOAD_PACED_BATCH=1`. None of the three TorrentNG treatments reached rTorrent's CPU efficiency.
 
-Three additional live and clock-controlled traces on the one-group executable completed with five verified receiver payloads. They covered cancellations, a peer joining 100 ms later, a global 4 → 16 → 4 MiB/s change and a per-torrent 128 → 4 → 128 MiB/s change.
+Three additional live and clock-controlled traces on the one-group executable completed with five verified receiver payloads. They covered cancellations and a peer joining 100 ms later. **Correction** — the global 4 → 16 → 4 MiB/s trace checked the stored value without enabling global speed-limit mode. It cannot substantiate a change in delivered rate. The per-torrent 128 → 4 → 128 MiB/s trace also retained a global 128 MiB/s ceiling. Treat the original rate-change rows as integrity checks only. The corrected probe activates global overrides and isolates per-torrent changes from the global cap.
 
 ### Where the groups split
 
