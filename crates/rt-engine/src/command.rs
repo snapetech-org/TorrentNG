@@ -1805,6 +1805,7 @@ pub(crate) enum EngineCmd {
     },
     /// Replace persisted tracker URLs for a torrent.
     UpdateTorrentTrackers {
+        expected: Option<Vec<String>>,
         update_guard: EngineTrackerUpdateTaskGuard,
         info_hash: String,
         trackers: Vec<String>,

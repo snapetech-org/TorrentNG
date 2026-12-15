@@ -66,7 +66,7 @@ use crate::torrent_task::{
     connect_utp_with_deadline, outgoing_transport_policy_configured,
     outgoing_transport_policy_for_peer, prepare_file_once_with_locks, prepare_tracker_peer_cache,
     private_peer_source_allowed, reserve_webseed_body_bytes, restore_tracker_state_from_rows,
-    tracker_peer_cache_cap, tracker_tiers_from_urls, validate_webseed_range_response,
+    tiers_after_edit, tracker_peer_cache_cap, validate_webseed_range_response,
     webseed_file_byte_range, OutgoingTransportPolicy, PeerIo, PeerSource, TorrentCmd, UtpPeerIo,
 };
 use crate::tracker_runtime::{
@@ -2050,8 +2050,11 @@ impl V2TorrentTask {
                     .as_ref()
                     .is_some_and(|trackers| trackers.as_slice() != metainfo_trackers.as_slice())
                 {
-                    tracker_tiers =
-                        tracker_tiers_from_urls(persisted_trackers.as_deref().unwrap_or_default());
+                    tracker_tiers = tiers_after_edit(
+                        &metainfo_trackers,
+                        tracker_tiers,
+                        persisted_trackers.as_deref().unwrap_or_default(),
+                    );
                 }
                 restore_tracker_state_from_rows(&mut tracker_tiers, &rows);
             }
@@ -4116,7 +4119,11 @@ impl V2TorrentTask {
     }
 
     async fn apply_tracker_urls(&mut self, trackers: Vec<String>) -> Result<(), String> {
-        let tracker_tiers = tracker_tiers_from_urls(&trackers);
+        let tracker_tiers = tiers_after_edit(
+            &self.meta.all_trackers(),
+            tracker_tiers_from_meta_v2(&self.meta),
+            &trackers,
+        );
         let tracker_state_memory_lease =
             reserve_v2_tracker_state_memory(&self.resources, &tracker_tiers);
         if !tracker_tiers.is_empty() && tracker_state_memory_lease.is_none() {

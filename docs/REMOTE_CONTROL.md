@@ -68,3 +68,33 @@ result. The command releases that receipt for the next scan. It refuses a
 busy submission or an ineligible receipt.
 
 The [Bridge](BRIDGE_GRANTS.md) has a separate credential store and scope set.
+
+## Review private tracker rotations
+
+Place the server URL, exact old and new announce URLs and selected private
+torrent hashes in a private JSON file. Use the real full URLs only in that
+file. No wildcard replacement is performed.
+
+```json
+{
+  "server": "https://seed.example",
+  "from": "https://tracker.example/previous/announce",
+  "to": "https://tracker.example/replacement/announce",
+  "hashes": ["0123456789abcdef0123456789abcdef01234567"]
+}
+```
+
+```sh
+python3 scripts/tng_remote.py --url https://seed.example --token-file admin.token rotate change.json
+python3 scripts/tng_remote.py --url https://seed.example --token-file admin.token rotate change.json --confirm REVIEW_RECEIPT
+```
+
+Review the hostname, hashes, zero-based tiers and counts before confirming.
+Both URLs must use HTTPS with the same host and effective port. A batch can
+cover 1–256 unique private torrents, with one exact match in each. A public
+torrent, an existing replacement, a stale receipt or a changed tracker list
+stops the operation. The native engine preserves metainfo tier positions for
+one-for-one replacements across restarts. A different tracker count can
+require a fresh tier layout. Changes commit per torrent. On a mid-batch error
+the CLI reports acknowledged hashes and the hash to inspect before a fresh
+review. Update tracker-specific rules or externally stored passkeys separately.

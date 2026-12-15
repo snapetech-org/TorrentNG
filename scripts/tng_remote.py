@@ -60,6 +60,29 @@ def execute(args):
         server,
         profile_token(Path.cwd(), {"url": server, "token_file": args.token_file}),
     )
+    if args.action == "rotate":
+        body = private_json(args.input)
+        if body.pop("server") != server or set(body) != {"from", "to", "hashes"}:
+            raise ValueError("Check server and selection")
+        if args.confirm:
+            body["confirm"] = args.confirm
+        try:
+            return api(V1 + "/private-trackers/rotate", "POST", body)
+        except HTTPError as exc:
+            if exc.code == 409:
+                raw = exc.read(65536)
+                if raw:
+                    changed = json.loads(raw)
+                    print(
+                        json.dumps(
+                            {
+                                "applied": changed["applied"],
+                                "inspect": changed["inspect"],
+                            }
+                        ),
+                        file=sys.stderr,
+                    )
+            raise
     if args.action == "invite":
         with private_output(args.output) as out:
             result = api(
@@ -107,6 +130,9 @@ def main():
         "--token-file", type=Path, help="Administrator API token except for claim"
     )
     sub = p.add_subparsers(dest="action", required=True)
+    rotate = sub.add_parser("rotate")
+    rotate.add_argument("input", type=Path)
+    rotate.add_argument("--confirm", help="receipt from a reviewed preview")
     invite = sub.add_parser("invite")
     invite.add_argument("name")
     invite.add_argument("role", choices=["viewer", "operator", "inbox"])

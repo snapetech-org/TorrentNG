@@ -748,6 +748,29 @@ impl EngineHandle {
         info_hash: String,
         trackers: Vec<String>,
     ) -> CmdResult<()> {
+        self.submit_tracker_update(info_hash, None, trackers).await
+    }
+
+    pub async fn replace_reviewed_trackers(
+        &self,
+        info_hash: String,
+        expected: Vec<String>,
+        trackers: Vec<String>,
+    ) -> CmdResult<()> {
+        validate_tracker_urls(&expected)?;
+        if expected.len() != trackers.len() || expected.is_empty() {
+            return Err("tracker count changed".into());
+        }
+        self.submit_tracker_update(info_hash, Some(expected), trackers)
+            .await
+    }
+
+    async fn submit_tracker_update(
+        &self,
+        info_hash: String,
+        expected: Option<Vec<String>>,
+        trackers: Vec<String>,
+    ) -> CmdResult<()> {
         validate_tracker_urls(&trackers)?;
         let Some(update_guard) = try_acquire_engine_tracker_update_task() else {
             return Err("torrent tracker update capacity exhausted".to_owned());
@@ -755,6 +778,7 @@ impl EngineHandle {
         let info_hash = canonical_info_hash_checked(info_hash)?;
         let (reply, rx) = tokio::sync::oneshot::channel();
         self.send_command(EngineCmd::UpdateTorrentTrackers {
+            expected,
             update_guard,
             info_hash,
             trackers,

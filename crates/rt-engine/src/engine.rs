@@ -4222,6 +4222,7 @@ impl Engine {
                 });
             }
             EngineCmd::UpdateTorrentTrackers {
+                expected,
                 update_guard,
                 info_hash,
                 trackers,
@@ -4229,7 +4230,7 @@ impl Engine {
             } => {
                 let _update_guard = update_guard;
                 let result = self
-                    .update_torrent_trackers_inner(&info_hash, trackers)
+                    .update_torrent_trackers_inner(&info_hash, trackers, expected)
                     .await;
                 let _ = reply.send(result);
             }
@@ -4907,6 +4908,7 @@ impl Engine {
         &self,
         info_hash: &str,
         trackers: Vec<String>,
+        expected: Option<Vec<String>>,
     ) -> CmdResult<()> {
         self.ensure_swarm_unlinked(info_hash)?;
         self.ensure_torrent_not_deleting(info_hash)?;
@@ -4927,14 +4929,21 @@ impl Engine {
         let info_hash_owned = info_hash.to_owned();
         let trackers_for_db = trackers.clone();
         let retention = self.config.logging.event_retention;
-        let previous_trackers = self
+        let (previous_trackers, previous_rows) = self
             .run_db("persist_torrent_trackers", move |db| {
-                let previous_trackers = rt_db::torrent_tracker_override(db, &info_hash_owned)
+                let tx = db.transaction().map_err(|e| e.to_string())?;
+                let previous_trackers = rt_db::torrent_tracker_override(&tx, &info_hash_owned)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| {
                         format!("torrent {info_hash_owned} is missing from the database")
                     })?;
-                let tx = db.transaction().map_err(|e| e.to_string())?;
+                if expected.as_ref().is_some_and(|urls| {
+                    urls != &previous_trackers || urls.len() != trackers_for_db.len()
+                }) {
+                    return Err("tracker review is stale".into());
+                }
+                let previous_rows = rt_db::list_torrent_trackers(&tx, &info_hash_owned)
+                    .map_err(|e| e.to_string())?;
                 let updated = rt_db::update_trackers_in_tx(&tx, &info_hash_owned, &trackers_for_db)
                     .map_err(|e| e.to_string())?;
                 if !updated {
@@ -4945,20 +4954,31 @@ impl Engine {
                 let (uploaded, downloaded, amount_left) =
                     rt_db::torrent_transfer_counters(&tx, &info_hash_owned)
                         .map_err(|e| e.to_string())?;
-                let tracker_rows = tracker_rows_from_urls(
+                let mut tracker_rows = tracker_rows_from_urls(
                     &info_hash_owned,
                     &trackers_for_db,
                     uploaded,
                     downloaded,
                     amount_left,
                 );
+                if previous_trackers.len() == tracker_rows.len() {
+                    let tiers = previous_rows
+                        .iter()
+                        .map(|r| (r.url.as_str(), r.tier))
+                        .collect::<HashMap<_, _>>();
+                    for (row, url) in tracker_rows.iter_mut().zip(&previous_trackers) {
+                        if let Some(tier) = tiers.get(url.as_str()) {
+                            row.tier = *tier;
+                        }
+                    }
+                }
                 rt_db::replace_torrent_trackers_in_tx(&tx, &info_hash_owned, &tracker_rows)
                     .map_err(|e| e.to_string())?;
                 rt_db::append_session_event_in_tx(&tx, &trackers_event)
                     .map_err(|e| e.to_string())?;
                 rt_db::prune_session_events_in_tx(&tx, retention).map_err(|e| e.to_string())?;
                 tx.commit().map_err(|e| e.to_string())?;
-                Ok(previous_trackers)
+                Ok((previous_trackers, previous_rows))
             })
             .await?;
         if let Some(tx) = self.runtime.torrent_chans.get(info_hash).cloned() {
@@ -4996,20 +5016,10 @@ impl Engine {
                                 "torrent {rollback_info_hash} is missing during tracker rollback"
                             ));
                         }
-                        let (uploaded, downloaded, amount_left) =
-                            rt_db::torrent_transfer_counters(&tx, &rollback_info_hash)
-                                .map_err(|e| e.to_string())?;
-                        let tracker_rows = tracker_rows_from_urls(
-                            &rollback_info_hash,
-                            &rollback_trackers,
-                            uploaded,
-                            downloaded,
-                            amount_left,
-                        );
                         rt_db::replace_torrent_trackers_in_tx(
                             &tx,
                             &rollback_info_hash,
-                            &tracker_rows,
+                            &previous_rows,
                         )
                         .map_err(|e| e.to_string())?;
                         tx.commit().map_err(|e| e.to_string())
@@ -10055,6 +10065,33 @@ fn persist_torrent_files(
     let rows = meta_file_rows(info_hash, meta);
     rt_db::replace_torrent_files(db, info_hash, &rows)?;
     Ok(())
+}
+
+fn assign_initial_tiers(meta: &TorrentMeta, rows: &mut [rt_db::TorrentTrackerRow]) {
+    let (announce, list) = match meta {
+        TorrentMeta::V1(m) => (&m.announce, &m.announce_list),
+        TorrentMeta::Hybrid(m, _) => (&m.announce, &m.announce_list),
+        TorrentMeta::V2(m) => (&m.announce, &m.announce_list),
+    };
+    let mut tiers = HashMap::new();
+    let mut group = 0;
+    for tier in list {
+        let before = tiers.len();
+        for url in tier {
+            tiers.entry(url.as_str()).or_insert(group);
+        }
+        if tiers.len() != before {
+            group += 1;
+        }
+    }
+    let shift = i64::from(
+        announce
+            .as_ref()
+            .is_some_and(|u| !tiers.contains_key(u.as_str())),
+    );
+    for row in rows {
+        row.tier = tiers.get(row.url.as_str()).map_or(0, |index| index + shift);
+    }
 }
 
 fn tracker_rows_from_urls(
@@ -18166,7 +18203,7 @@ mod tests {
         };
 
         engine
-            .update_torrent_trackers_inner(&info_hash, requested_trackers)
+            .update_torrent_trackers_inner(&info_hash, requested_trackers, None)
             .await
             .unwrap();
         tracker_update.await.unwrap();
@@ -18254,6 +18291,7 @@ mod tests {
             .update_torrent_trackers_inner(
                 &info_hash,
                 vec!["https://replacement.example/announce".to_owned()],
+                None,
             )
             .await;
         assert!(matches!(result, Err(error) if error.contains("rolled back")));

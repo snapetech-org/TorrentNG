@@ -1438,13 +1438,14 @@ impl Engine {
     ) -> anyhow::Result<()> {
         let row = row_from_entry(entry, meta);
         let files = meta_file_rows(&entry.info_hash, meta);
-        let tracker_rows = tracker_rows_from_urls(
+        let mut tracker_rows = tracker_rows_from_urls(
             &entry.info_hash,
             &row.trackers,
             row.uploaded,
             row.downloaded,
             row.amount_left,
         );
+        assign_initial_tiers(meta, &mut tracker_rows);
         let info_hash = entry.info_hash.clone();
         let event = event.cloned();
         let retention = self.config.logging.event_retention;

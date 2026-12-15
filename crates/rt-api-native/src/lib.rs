@@ -6,4 +6,5 @@ pub mod state;
 pub use router::build_router;
 pub use state::AppState;
 
+mod private_trackers;
 mod swarm;

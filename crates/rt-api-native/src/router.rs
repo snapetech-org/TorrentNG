@@ -47,6 +47,7 @@ pub fn build_router(state: AppState) -> Router {
     let large_body_limit = GlobalConcurrencyLimitLayer::new(MAX_NATIVE_LARGE_BODY_REQUESTS);
     Router::new()
         .route("/health", get(health))
+        .route("/api/v1/private-trackers/rotate", post(crate::private_trackers::rotate).layer(DefaultBodyLimit::max(32*1024)))
         .route("/metrics", get(metrics))
         .route(
             "/api/v1/auth/login",

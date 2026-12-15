@@ -3424,8 +3424,11 @@ impl TorrentTask {
                     .as_ref()
                     .is_some_and(|trackers| trackers.as_slice() != metainfo_trackers.as_slice())
                 {
-                    tracker_tiers =
-                        tracker_tiers_from_urls(persisted_trackers.as_deref().unwrap_or_default());
+                    tracker_tiers = tiers_after_edit(
+                        &metainfo_trackers,
+                        tracker_tiers,
+                        persisted_trackers.as_deref().unwrap_or_default(),
+                    );
                 }
                 restore_tracker_state_from_rows(&mut tracker_tiers, &rows);
             }
@@ -4802,7 +4805,11 @@ impl TorrentTask {
     }
 
     async fn apply_tracker_urls(&mut self, trackers: Vec<String>) -> Result<(), String> {
-        let tracker_tiers = tracker_tiers_from_urls(&trackers);
+        let tracker_tiers = tiers_after_edit(
+            &self.meta.all_trackers(),
+            tracker_tiers_from_meta(&self.meta),
+            &trackers,
+        );
         self.refresh_tracker_state_memory(&tracker_tiers, tracker_tiers.capacity())?;
         self.cancel_tracker_announces();
         if self.meta.private {
@@ -7647,6 +7654,31 @@ fn tracker_tiers_from_meta(meta: &TorrentMetaV1) -> Vec<Vec<TrackerState>> {
     }
 
     tiers
+}
+
+/// The compact override follows announce-first order. BEP-12 can put
+/// that same URL in the middle of a tier, so map positions by original URL.
+pub(crate) fn tiers_after_edit(
+    original: &[String],
+    mut groups: Vec<Vec<TrackerState>>,
+    updated: &[String],
+) -> Vec<Vec<TrackerState>> {
+    if original.len() != updated.len()
+        || groups.iter().map(Vec::len).sum::<usize>() != updated.len()
+    {
+        return tracker_tiers_from_urls(updated);
+    }
+    let by_url = original
+        .iter()
+        .zip(updated)
+        .collect::<std::collections::HashMap<_, _>>();
+    for state in groups.iter_mut().flatten() {
+        let Some(url) = by_url.get(&state.url) else {
+            return tracker_tiers_from_urls(updated);
+        };
+        *state = TrackerState::new((*url).clone());
+    }
+    groups
 }
 
 pub(crate) fn tracker_tiers_from_urls(urls: &[String]) -> Vec<Vec<TrackerState>> {
@@ -16216,6 +16248,24 @@ mod tests {
 
         assert_eq!(known.len(), 2);
         assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn edited_tracker_order_uses_original_url_even_if_announce_is_second() {
+        let groups = vec![
+            vec![TrackerState::new("second"), TrackerState::new("primary")],
+            vec![TrackerState::new("backup")],
+        ];
+        let old = ["primary".into(), "second".into(), "backup".into()];
+        let edited = tiers_after_edit(
+            &old,
+            groups,
+            &["new".into(), "second".into(), "backup".into()],
+        );
+        assert_eq!(edited.len(), 2);
+        assert_eq!(edited[0][0].url, "second");
+        assert_eq!(edited[0][1].url, "new");
+        assert_eq!(edited[1][0].url, "backup");
     }
 
     #[test]
