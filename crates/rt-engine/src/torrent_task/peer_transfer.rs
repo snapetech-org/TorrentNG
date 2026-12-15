@@ -865,7 +865,11 @@ impl TorrentTask {
             outstanding: handle.outstanding,
             credit_blocks: rate_credit_blocks,
             buffer_blocks,
-            device_backlog: transfer_backlog(device_backlog, self.transfer_jobs.len()),
+            // A burst of already-leased blocks can momentarily occupy
+            // every completion slot on an idle device. Bound that queue
+            // at ingress. Shrink network demand on device pressure without
+            // penalizing the same burst for a second time here.
+            device_backlog,
         };
         let request_target = adaptive_pipeline.min(handle.request_window.window(&window_inputs));
         let additional_request_slots = request_target.saturating_sub(handle.outstanding);

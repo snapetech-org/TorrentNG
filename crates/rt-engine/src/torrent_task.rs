@@ -1489,17 +1489,6 @@ fn transfer_ingress_open(jobs: usize) -> bool {
     jobs < MAX_TRANSFER_COMPLETION_JOBS
 }
 
-/// The shared device can be idle while this torrent has no free completion
-/// slots. Use the busier queue when deciding whether to grow a download.
-fn transfer_backlog(device: f64, jobs: usize) -> f64 {
-    if !device.is_finite() {
-        return 1.0;
-    }
-    device
-        .max(jobs as f64 / MAX_TRANSFER_COMPLETION_JOBS as f64)
-        .min(1.0)
-}
-
 #[derive(Debug, Default)]
 struct PendingPieceWork {
     generation: u64,
@@ -10814,15 +10803,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transfer_admission_uses_the_busier_queue_and_reopens_after_one_completion() {
+    fn transfer_admission_reopens_after_one_completion() {
         let cap = MAX_TRANSFER_COMPLETION_JOBS;
-        assert!(transfer_ingress_open(cap - 1));
+        assert!(transfer_ingress_open(0));
         assert!(!transfer_ingress_open(cap));
         assert!(!transfer_ingress_open(cap + 1));
-        assert_eq!(transfer_backlog(0.25, cap / 2), 0.5);
-        assert_eq!(transfer_backlog(0.75, cap / 2), 0.75);
-        assert_eq!(transfer_backlog(0.0, cap), 1.0);
-        assert_eq!(transfer_backlog(f64::NAN, 0), 1.0);
+        assert!(transfer_ingress_open(cap - 1));
     }
 
     #[tokio::test]
