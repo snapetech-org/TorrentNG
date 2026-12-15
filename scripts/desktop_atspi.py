@@ -31,6 +31,8 @@ def children(node):
 
 
 TOKEN_FIXTURE = "tngprivate438"
+# Older AT-SPI versions call this role "push button".
+BUTTON_ROLE = getattr(atspi, "ROLE_BUTTON", None) or atspi.ROLE_PUSH_BUTTON
 
 
 def enable_accessibility():
@@ -88,15 +90,15 @@ def exercise(binary, screen_reader=False, large_text=False):
 
             def find(role, name):
                 return next(
-                    (node for node in children(tree) if node.getRoleName() == role and node.name == name),
+                    (node for node in children(tree) if node.getRole() == role and node.name == name),
                     None,
                 )
 
-            wait_for(lambda: find("entry", "Download folder"), "named download folder")
-            wait_for(lambda: find("button", "Continue"), "Continue button")
+            wait_for(lambda: find(atspi.ROLE_ENTRY, "Download folder"), "named download folder")
+            wait_for(lambda: find(BUTTON_ROLE, "Continue"), "Continue button")
             print("PASS local first-run names", flush=True)
             target = "Another machine — connect to a TorrentNG server"
-            wait_for(lambda: find("radio button", target), "remote mode")
+            wait_for(lambda: find(atspi.ROLE_RADIO_BUTTON, target), "remote mode")
             window = subprocess.check_output(
                 [
                     "xdotool",
@@ -159,20 +161,20 @@ def exercise(binary, screen_reader=False, large_text=False):
                 time.sleep(6)
             tab_to(target)
             press("space")
-            wait_for(lambda: find("entry", "Server URL"), "server address")
-            wait_for(lambda: find("password text", "API token"), "protected token")
+            wait_for(lambda: find(atspi.ROLE_ENTRY, "Server URL"), "server address")
+            wait_for(lambda: find(atspi.ROLE_PASSWORD_TEXT, "API token"), "protected token")
             print("PASS keyboard navigation, remote server and password roles", flush=True)
             tab_to("Server URL")
-            check_visible("entry", "Server URL")
+            check_visible(atspi.ROLE_ENTRY, "Server URL")
             tab_to("API token")
-            check_visible("password text", "API token")
+            check_visible(atspi.ROLE_PASSWORD_TEXT, "API token")
             fixture = TOKEN_FIXTURE
             subprocess.run(
                 ["xdotool", "type", "--clearmodifiers", "--delay", "90", fixture],
                 check=True,
                 timeout=15,
             )
-            field = find("password text", "API token")
+            field = find(atspi.ROLE_PASSWORD_TEXT, "API token")
             text = field.queryText()
             wait_for(lambda: text.characterCount == len(fixture), "masked token entry", 20)
             if fixture in text.getText(0, -1) or fixture in field.name:
@@ -208,7 +210,7 @@ def exercise(binary, screen_reader=False, large_text=False):
             wait_for(lambda: focus() == "Server URL", "rapid reverse keyboard traversal", 30)
             press("Tab")
             wait_for(lambda: focus() == "API token", "return to protected field")
-            protected = find("password text", "API token").queryText()
+            protected = find(atspi.ROLE_PASSWORD_TEXT, "API token").queryText()
             if (
                 protected.characterCount != len(fixture)
                 or fixture in protected.getText(0, -1)
@@ -217,9 +219,9 @@ def exercise(binary, screen_reader=False, large_text=False):
                 raise RuntimeError("Credential lost or exposed during rapid focus changes")
             print("PASS rapid navigation and password protection after refocus", flush=True)
             tab_to("Try a practice download…")
-            check_visible("button", "Try a practice download…")
+            check_visible(BUTTON_ROLE, "Try a practice download…")
             tab_to("Continue")
-            check_visible("button", "Continue")
+            check_visible(BUTTON_ROLE, "Continue")
             print("PASS keyboard access to practice and Continue", flush=True)
             if screen_reader:
                 time.sleep(3)
