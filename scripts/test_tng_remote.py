@@ -78,6 +78,72 @@ class Remote(unittest.TestCase):
             client.call(*args)
         self.assertEqual(status, err.exception.code)
 
+    def test_remote_playback_isolated_renewable_and_revocable(self):
+        devices = "/api/v1/devices"
+        endpoint = "/api/v1/playback"
+
+        def pair(actor, role="playback"):
+            pending = self.s.call(devices, "POST", {"actor": actor, "role": role})
+            guest = self.client(pending["invitation"])
+            return self.client(guest.call(devices + "/claim", "POST")["token"])
+
+        def active():
+            return self.s.call("/api/v1/engine")["backend"]["playback_active"]
+
+        def send(player, seconds):
+            result = player.call(endpoint, "POST", {"seconds": seconds})
+            self.assertEqual(result, {"seconds": seconds})
+
+        with self.s.run(self.binary):
+            first = pair("tv")
+            self.assertFalse(active())
+            for path in [
+                devices,
+                "/api/v1/torrents",
+                "/api/v1/engine",
+                "/api/v1/automation/plan",
+            ]:
+                self.denied(403, first, path)
+            self.denied(403, first, "/api/v1/torrents", "POST", {})
+            self.denied(403, self.s, endpoint, "POST", {"seconds": 1})
+            self.denied(403, pair("reader", "viewer"), endpoint, "POST", {"seconds": 1})
+            self.denied(400, first, endpoint, "POST", {"seconds": 301})
+            self.denied(422, first, endpoint, "POST", {"seconds": 20, "actor": "tv"})
+
+            credential = self.root / "player.token"
+            credential.write_text(first.token)
+            credential.chmod(0o600)
+            result = subprocess.check_output(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("tng_remote.py")),
+                    "--url",
+                    f"http://127.0.0.1:{self.s.api_port}",
+                    "--token-file",
+                    str(credential),
+                    "playback",
+                    "90",
+                ]
+            )
+            self.assertEqual(json.loads(result), {"seconds": 90})
+            wait_for(active, "remote playback start", 5)
+            second = pair("tablet")
+            send(second, 120)
+            send(first, 0)
+            time.sleep(1.4)
+            self.assertTrue(active(), "another player is still streaming")
+            self.s.call(devices + "/tablet", "DELETE")
+            wait_for(lambda: not active(), "revocation", 5)
+            self.denied(401, second, endpoint, "POST", {"seconds": 60})
+            send(first, 3)
+            wait_for(active, "renewed priority", 5)
+            wait_for(lambda: not active(), "expiry", 7)
+            send(first, 300)
+            wait_for(active, "before restart", 5)
+        with self.s.run(self.binary):
+            self.assertFalse(active())
+            send(first, 0)
+
     def test_pair_race_restart_and_revoke(self):
         path = "/api/v1/devices"
         with self.s.run(self.binary):

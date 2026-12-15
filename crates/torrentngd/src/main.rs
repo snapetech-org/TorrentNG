@@ -376,10 +376,6 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     let _owners = ownership::acquire(&mut config)?;
     let config = Arc::new(config);
     let jobs = automation::Plan::load()?;
-    automation::watch_playback(
-        config.storage.playback_marker.clone(),
-        config.storage.playback_audio,
-    )?;
     let resources =
         requirements::Requirements::from_env().context("checking required resources")?;
     let api_addr: SocketAddr = config
@@ -438,6 +434,14 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         .map_err(|message| anyhow::anyhow!(message))?,
         None => rt_api_native::access::Grants::default(),
     };
+    let grants = Arc::new(grants);
+    let remote_playback = std::env::var_os("TORRENTNG_SCOPED_TOKENS_FILE").is_some()
+        || std::env::var("TORRENTNG_PAIRING").as_deref() == Ok("1");
+    automation::watch_playback(
+        config.storage.playback_marker.clone(),
+        config.storage.playback_audio,
+        remote_playback.then(|| grants.clone()),
+    )?;
     // Start the engine (TCP listener + torrent task supervisor)
     let engine_handle = Engine::start(Arc::clone(&config), Arc::clone(&registry))
         .await
@@ -452,7 +456,6 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         Arc::clone(&api_metrics),
         config.metrics.include_torrent_ids,
     );
-    let grants = Arc::new(grants);
     torrentng_api_state.grants = grants.clone();
     if let Some(path) = std::env::var_os("TORRENTNG_SCOPED_TOKENS_FILE") {
         let path = PathBuf::from(path);

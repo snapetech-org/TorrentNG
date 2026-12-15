@@ -26,7 +26,8 @@ request body arrives. Admin credentials are managed separately.
 [
   {"actor":"dashboard","role":"viewer","token":"<viewer-secret>"},
   {"actor":"intake","role":"inbox","token":"<inbox-secret>","destination":"/data/incoming"},
-  {"actor":"support","role":"operator","token":"<operator-secret>"}
+  {"actor":"support","role":"operator","token":"<operator-secret>"},
+  {"actor":"player","role":"playback","token":"<player-secret>"}
 ]
 ```
 
@@ -35,6 +36,7 @@ request body arrives. Admin credentials are managed separately.
 | Viewer | Health, torrent list, live counters, transfer info and limits, sidebar facets, per-torrent files, diagnostics and limits |
 | Operator | Viewer plus start, resume, pause, stop, recheck and reannounce for individual torrents |
 | Inbox | Health and add an unlabelled torrent file or magnet into its one configured absolute destination. Adds always stay paused. |
+| Playback | Health and [temporary disk priority](STAGING.md#signal-playback-from-another-device) for this player. No library access. |
 | Admin | Existing administrator access including configuration and deletion |
 
 Use the token only in an Authorization bearer header. Scoped tokens cannot

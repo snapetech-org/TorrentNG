@@ -105,6 +105,10 @@ def execute(args):
         )
     if args.action == "bridge":
         return bridge_check(api)
+    if args.action == "playback":
+        if not 0 <= args.seconds <= 300:
+            raise ValueError("Playback duration must be between zero and 300 seconds")
+        return api(V1 + "/playback", "POST", {"seconds": args.seconds})
     if args.action == "rotate":
         body = private_json(args.input)
         if body.pop("server") != server or set(body) != {"from", "to", "hashes"}:
@@ -174,15 +178,22 @@ def main():
     target.add_argument("--url")
     target.add_argument("--desktop-config", type=Path)
     p.add_argument(
-        "--token-file", type=Path, help="Administrator API token except for claim"
+        "--token-file",
+        type=Path,
+        help="Token for the requested role. Claim uses the invitation file.",
     )
     sub = p.add_subparsers(dest="action", required=True)
+    sub.add_parser("playback").add_argument(
+        "seconds",
+        type=int,
+        help="0 to release this player, 1–300 to prioritize playback",
+    )
     rotate = sub.add_parser("rotate")
     rotate.add_argument("input", type=Path)
     rotate.add_argument("--confirm", help="receipt from a reviewed preview")
     invite = sub.add_parser("invite")
     invite.add_argument("name")
-    invite.add_argument("role", choices=["viewer", "operator", "inbox"])
+    invite.add_argument("role", choices=["viewer", "operator", "inbox", "playback"])
     invite.add_argument("output", type=Path)
     invite.add_argument("--destination", help="Required for inbox")
     claim = sub.add_parser("claim")

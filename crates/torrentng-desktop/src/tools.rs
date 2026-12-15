@@ -54,7 +54,7 @@ static TOOLS: &[Tool] = &[
     tool("Check Sonarr or Radarr","Read a manager profile and the corresponding TorrentNG server. Check the client address, category, storage, library separation and path visibility without changing either service. The optional alias is the host name used inside the manager.","tng_targets","$profiles manager $server $manager_url $manager_key $client_name ?alias",None),
     tool("Test integration","Compare native and qBittorrent catalogues, paths, labels and identities on one server. This is read only.","tng_targets","$profiles compare $server",None),
     tool("Check WebUI Bridge","Check the Bridge connection to its upstream client, cache health and catalogue access. Use a Bridge token file. Only status and the backend type are displayed.","tng_remote","@remote bridge",None),
-    tool("Invite a device","Review paired devices first. Give a new device its own name and a private invitation file. Only inbox devices require a fixed server folder. The invitation expires in five minutes.","tng_remote","@remote devices",Some(("Create invitation","=@remote invite $device $role $newinvite ?destination"))),
+    tool("Invite a device","Review paired devices first. Give a new device its own name and a private invitation file. Playback devices only signal media activity. Only inbox devices require a fixed server folder. The invitation expires in five minutes.","tng_remote","@remote devices",Some(("Create invitation","=@remote invite $device $role $newinvite ?destination"))),
     tool("Pair this device","Verify the server address independently. Choose the invitation and a new private token file. Select that token file in Server profiles to connect.","tng_remote","--url $url claim $invite $newtoken",Some(("Use invitation",""))),
     tool("Review or revoke devices","Preview the paired and pending devices. Enter the exact device name to revoke its access. Leave the name blank for a read-only preview.","tng_remote","@remote devices",Some(("Revoke device","=@remote revoke $device"))),
     tool("Download server schedule","Choose a new private file. It may contain feed credentials. Edit only the plan, keeping the server and revision intact.","tng_remote","@remote pull $newplan",Some(("Save private copy",""))),
@@ -706,7 +706,7 @@ impl Toolbox {
                                 });
                             }else if key=="role"{
                                 egui::ComboBox::from_id_salt(key).selected_text(val.as_str()).show_ui(ui,|ui|{
-                                    for option in ["viewer","operator","inbox"] {ui.selectable_value(val,option.into(),option);}
+                                    for option in ["viewer","operator","inbox","playback"] {ui.selectable_value(val,option.into(),option);}
                                 }).response.labelled_by(title.id);
                             }else if matches!(key,"format"|"action"){
                                 let choices=if key=="format"{["v1","hybrid","v2"]}else{["stop","remove","compare"]};

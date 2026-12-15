@@ -24,7 +24,8 @@ file as the server profile's token file. Delete the spent invitation.
 python3 scripts/tng_remote.py --url https://seed.example claim tablet.invite tablet.token
 ```
 
-A viewer can follow the catalogue and progress. An operator can also control
+A [playback device](STAGING.md#signal-playback-from-another-device) can signal
+that it is streaming without reading the library. A viewer can follow the catalogue and progress. An operator can also control
 individual transfers, including pause, resume, recheck and reannounce. An
 inbox device can submit to one fixed, absolute server directory. Specify
 `inbox` and `--destination /srv/downloads` at invitation time. The same
@@ -125,7 +126,7 @@ currently runs a local engine. They never forward the Desktop login.
   fixed server folder.
 - **Pair this device** exchanges the invitation for a private token file.
   Viewer and operator devices can select that file in **Server profiles**.
-  Inbox credentials are for submission clients and cannot browse a library.
+  Inbox and playback credentials cannot browse a library.
 - **Review or revoke devices** lists invitations and paired devices. To revoke
   one, enter its name, preview the list again and confirm.
 - **Download server schedule** saves the current revision in a private file.

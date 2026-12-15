@@ -51,3 +51,26 @@ In Desktop, open **Settings** with **This computer** selected. Set
 file** for an external media player's start and stop hooks, or enable the
 ALSA option on Linux. Apply the changes and restart the local engine.
 Finish staged transfers before clearing or changing either folder.
+
+## Signal playback from another device
+
+Give each player its own [paired device](REMOTE_CONTROL.md#enrol-or-disconnect-a-device)
+or [file grant](SERVER_GUARDS.md) with the `playback` role. A player can send a
+temporary priority request without access to files, the library or other
+players. Use HTTPS or a trusted loopback connection.
+
+```sh
+python3 scripts/tng_remote.py --url https://seed.example --token-file player.token playback 90
+python3 scripts/tng_remote.py --url https://seed.example --token-file player.token playback 0
+```
+
+Use the first command on play and repeat it every 30 seconds while playing.
+Use the second on pause or stop. An integration can instead send an
+authenticated `POST /api/v1/playback` with a JSON body such as
+`{"seconds":90}` and a bearer token for this role. Valid durations are
+1–300 seconds. Zero releases this player immediately on the next monitor
+tick. A crashed player loses priority automatically after the last request
+expires. A revoked or rotated token loses its active request. The daemon
+combines active players with the local marker and audio setting once per
+second. A daemon restart clears all temporary requests. Keep using the
+local marker for players with start and stop hooks that cannot renew.

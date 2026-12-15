@@ -146,8 +146,12 @@ fn battery_state() -> Option<bool> {
     }
     detected.then_some(false)
 }
-pub(crate) fn watch_playback(marker: Option<PathBuf>, audio: bool) -> Result<()> {
-    if marker.is_none() && !audio {
+pub(crate) fn watch_playback(
+    marker: Option<PathBuf>,
+    audio: bool,
+    devices: Option<Arc<rt_api_native::access::Grants>>,
+) -> Result<()> {
+    if marker.is_none() && !audio && devices.is_none() {
         return Ok(());
     }
     let active = move || {
@@ -155,6 +159,9 @@ pub(crate) fn watch_playback(marker: Option<PathBuf>, audio: bool) -> Result<()>
             .as_ref()
             .is_some_and(|p| p.try_exists().unwrap_or(true))
             || (audio && audio_playing())
+            || devices
+                .as_ref()
+                .is_some_and(|grants| grants.playback_active())
     };
     rt_storage::scheduler::set_playback_active(active());
     std::thread::Builder::new()

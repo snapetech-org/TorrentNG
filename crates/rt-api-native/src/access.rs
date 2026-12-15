@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -16,6 +17,7 @@ enum Role {
     Viewer,
     Inbox,
     Operator,
+    Playback,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +27,9 @@ pub struct Grant {
     token: String,
     role: Role,
     pub(crate) destination: Option<PathBuf>,
+    // Only the grant owner can renew or clear its hint. Never persist it.
+    #[serde(skip)]
+    playing_until: Mutex<Option<Instant>>,
 }
 
 impl Grant {
@@ -35,6 +40,9 @@ impl Grant {
     pub(crate) fn allows(&self, method: &Method, path: &str) -> bool {
         if *method == Method::GET && path == "/health" {
             return true;
+        }
+        if self.role == Role::Playback {
+            return *method == Method::POST && path == "/api/v1/playback";
         }
         if self.role == Role::Inbox {
             return *method == Method::POST && path == "/api/v1/torrents";
@@ -125,7 +133,7 @@ impl Grants {
                         && !path
                             .components()
                             .any(|part| matches!(part, std::path::Component::ParentDir)) => {}
-                (None, Role::Viewer | Role::Operator) => (),
+                (None, Role::Viewer | Role::Operator | Role::Playback) => (),
                 _ => return Err("only inbox roles require an absolute destination"),
             }
         }
@@ -142,11 +150,19 @@ impl Grants {
             .configured
             .write()
             .map_err(|_| "scoped tokens lock failed")?;
-        grants.clear();
-        *grants = fresh?
-            .configured
-            .into_inner()
-            .map_err(|_| "scoped tokens lock failed")?;
+        let replacement = fresh.and_then(|new| {
+            new.configured
+                .into_inner()
+                .map_err(|_| "scoped tokens lock failed")
+        });
+        let next = match replacement {
+            Ok(next) => next,
+            Err(message) => {
+                grants.clear();
+                return Err(message);
+            }
+        };
+        Self::replace(&mut grants, next);
         Ok(())
     }
 
@@ -164,8 +180,40 @@ impl Grants {
         {
             return Err("invalid device fingerprint");
         }
-        *self.paired.write().map_err(|_| "device lock")? = items;
+        let mut paired = self.paired.write().map_err(|_| "device lock")?;
+        Self::replace(&mut paired, items);
         Ok(())
+    }
+
+    // Keep active playback through unrelated invitations and config reloads.
+    // Removal, token rotation or a scope change drops the old deadline.
+    fn replace(current: &mut Vec<Arc<Grant>>, mut next: Vec<Arc<Grant>>) {
+        for item in &mut next {
+            if item.role == Role::Playback {
+                if let Some(same) = current
+                    .iter()
+                    .find(|g| g.role == item.role && g.actor == item.actor && g.token == item.token)
+                {
+                    *item = same.clone();
+                }
+            }
+        }
+        *current = next;
+    }
+
+    /// Called by the once-per-second monitor, never by the disk scheduler.
+    pub fn playback_active(&self) -> bool {
+        let now = Instant::now();
+        [&self.configured, &self.paired].iter().any(|set| {
+            set.read().is_ok_and(|items| {
+                items.iter().any(|g| {
+                    g.role == Role::Playback
+                        && g.playing_until
+                            .lock()
+                            .is_ok_and(|until| until.is_some_and(|end| end > now))
+                })
+            })
+        })
     }
 
     /// Check the same method and path at the outer daemon gate. Return
@@ -203,6 +251,35 @@ impl Grants {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PlaybackSignal {
+    seconds: u16,
+}
+
+pub(super) async fn playback(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    headers: axum::http::HeaderMap,
+    axum::Json(signal): axum::Json<PlaybackSignal>,
+) -> Result<axum::Json<serde_json::Value>, axum::http::StatusCode> {
+    use axum::http::StatusCode as Code;
+    // An integration must use a dedicated credential. Never accept a browser
+    // login or an administrator token as a player identity.
+    let grant = rt_api_model::bearer_token(&headers)
+        .and_then(|token| state.grants.find(&token))
+        .filter(|g| g.role == Role::Playback)
+        .ok_or(Code::FORBIDDEN)?;
+    if signal.seconds > 300 {
+        return Err(Code::BAD_REQUEST);
+    }
+    *grant
+        .playing_until
+        .lock()
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)? =
+        (signal.seconds > 0).then(|| Instant::now() + Duration::from_secs(signal.seconds.into()));
+    Ok(axum::Json(serde_json::json!({"seconds":signal.seconds})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +290,47 @@ mod tests {
     };
     use std::sync::Arc;
     use tower::ServiceExt;
+
+    #[test]
+    fn playback_follows_only_the_same_live_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("devices.json");
+        let admins = ["admin".to_string()];
+        let player = "p".repeat(40);
+        let save = |token: &str| {
+            std::fs::write(
+                &path,
+                serde_json::to_vec(&serde_json::json!([
+                    {"actor":"player","role":"playback","token":token},
+                ]))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        save(&player);
+        let grants = Grants::load(&path, &admins).unwrap();
+        let g = grants.find(&player).unwrap();
+        assert!(g.allows(&Method::POST, "/api/v1/playback"));
+        assert!(!g.allows(&Method::GET, "/api/v1/torrents"));
+        assert!(!g.allows(&Method::GET, "/api/v1/playback"));
+        assert!(!g.allows(&Method::POST, "/api/v1/private-trackers/rotate"));
+        *g.playing_until.lock().unwrap() = Some(Instant::now());
+        assert!(!grants.playback_active());
+        *g.playing_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(60));
+        grants.reload(&path, &admins).unwrap();
+        assert!(grants.playback_active());
+        let other = "x".repeat(40);
+        save(&other);
+        grants.reload(&path, &admins).unwrap();
+        assert!(!grants.playback_active());
+        let current = grants.find(&other).unwrap();
+        *current.playing_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(60));
+        assert!(grants.playback_active());
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(grants.reload(&path, &admins).is_err());
+        assert!(!grants.playback_active());
+        assert!(grants.find(&other).is_none());
+    }
 
     #[test]
     fn scopes_are_disjoint_and_fail_closed() {
