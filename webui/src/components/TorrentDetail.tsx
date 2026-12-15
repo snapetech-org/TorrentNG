@@ -304,7 +304,7 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
             parameters={{done: fmtSize(selection.verified), size: fmtSize(selection.total)}} /></div>}
         </div>}
 
-        <TransferInsights key={t.hash} hash={t.hash} />
+        <TransferInsights key={t.hash} item={t} trackers={trackers?.length} />
         {/* Stats grid */}
         <div className="tng-two-col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 14 }}>
           {[

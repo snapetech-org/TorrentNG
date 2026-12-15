@@ -1,3 +1,6 @@
+import { advice, configuredCap, explainEvent } from '../lib/transferAdvice'
+import type { TorrentSummary } from '../api/client'
+import { destination } from './ChooseFiles'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
@@ -69,7 +72,8 @@ export function SharedFiles({ impact }: {impact?: RemovalImpact}) {
   </div>
 }
 
-export function TransferInsights({hash}: {hash: string}) {
+export function TransferInsights({item, trackers}: {item: TorrentSummary; trackers?: number}) {
+  const hash = item.hash
   const [open, setOpen] = useState(false)
   const diagnostics = useQuery({
     queryKey: ['diagnose', hash], queryFn: () => api.torrents.diagnose(hash),
@@ -79,19 +83,39 @@ export function TransferInsights({hash}: {hash: string}) {
     queryKey: ['transfer-history', hash], queryFn: () => api.torrents.timeline(hash),
     enabled: open, refetchInterval: open ? 15000 : false, retry: false,
   })
+  const options = {enabled: open, refetchInterval: open ? 15000 : false as const, retry: false, gcTime: 0}
+  const local = useQuery({...options, queryKey: ['diagnose-limit',hash], queryFn: () => api.torrents.limits(hash)})
+  const global = useQuery({...options, queryKey: ['diagnose-global'], queryFn: api.transferLimits})
+  const storage = useQuery({...options, queryKey: ['storage'], queryFn: api.storage})
+  const root = item.directory && !storage.isError ? destination(storage.data?.roots ?? [], item.directory) : undefined
+  const evidence = {item, report: diagnostics.isError ? undefined : diagnostics.data, trackers, root,
+    local: local.isError ? undefined : local.data, global: global.isError ? undefined : global.data}
+  const cap = configuredCap(evidence)
+  const checks = [diagnostics, events, storage, local, global]
   return <details style={{ fontSize: 12, lineHeight: 1.55, marginBottom: 12, color: 'var(--muted)', overflowWrap: 'anywhere' }}
     onToggle={e => setOpen(e.currentTarget.open)}>
     <summary style={{ cursor: 'pointer', color: 'var(--accent-text)', fontWeight: 650 }}>
       <LocalizedText source="Transfer status and recent changes" />
     </summary>
     {diagnostics.isLoading && <LocalizedText source="Checking transfer…" />}
-    {diagnostics.isError && <LocalizedText source="Diagnostics unavailable." />}
-    {diagnostics.data?.reasons?.map((reason, i) => <div key={i}>{reason}</div>)}
-    {diagnostics.data?.next_actions?.map((action, i) => <div style={{ color: 'var(--text)' }} key={i}>{action}</div>)}
+    {!diagnostics.isLoading && <div style={{ color: 'var(--text)', marginBlock: 6 }} role="status">
+      <LocalizedText source={advice(evidence)} />
+    </div>}
+    {cap && <p><LocalizedText source={cap.shared ? 'Shared download ceiling · {rate} KiB/s across all torrents' : 'Torrent download ceiling · {rate} KiB/s'}
+      parameters={{rate: formatRegionalNumber(cap.bytes / 1024)}} /></p>}
+    {(!root && !storage.isLoading) && <div><LocalizedText source="Storage status unknown for this folder." /></div>}
+    {(global.isError || local.isError) && <div><LocalizedText source="Some rate limits could not be checked." /></div>}
+    {root && evidence.report && root.available_bytes > 0 && evidence.report.bytes_left > root.available_bytes &&
+      <div><LocalizedText source="Remaining bytes exceed free space. Files already allocated may reduce the space needed." /></div>}
+    {!diagnostics.isError && diagnostics.data?.reasons?.map((reason, i) => <div key={i}>{reason}</div>)}
+    <button type="button" className="tng-picker-open" disabled={!open || checks.some(q => q.isFetching)}
+      onClick={() => checks.forEach(q => {void q.refetch()})}><LocalizedText source="Check again" /></button>
+    {events.isError && <div><LocalizedText source="History unavailable. The cause of past changes is unknown." /></div>}
+    {!events.isError && events.data?.length === 0 && <div><LocalizedText source="No recent events were retained for this torrent." /></div>}
     {Array.isArray(events.data) && events.data.length > 0 && <ol style={{ padding: 0, listStyle: 'none' }}>
       {events.data.map(event => <li key={event.id} style={{ borderTop: '1px solid var(--border)', padding: '4px 0' }}>
         <time style={{ display: 'block', fontSize: 11 }}>{new Date(event.timestamp * 1000).toLocaleString(getRegionalLocale())}</time>
-        {event.kind.replaceAll('_', ' ')}
+        {explainEvent(event) ? <LocalizedText source={explainEvent(event)!} /> : event.kind.replaceAll('_', ' ')}
         {event.kind === 'torrent_state_changed' && event.payload?.from && event.payload?.to &&
           <div>{event.payload.from} → {event.payload.to}</div>}
       </li>)}

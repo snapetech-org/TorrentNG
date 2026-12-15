@@ -1,3 +1,4 @@
+import type { Diagnostic, TimelineEvent } from '../lib/transferAdvice'
 import { recordJobs, recordOutcome } from '../lib/storageReceipts'
 export function getAppBasePath(): string {
   return (window.__TNG_BASE_PATH__ ?? '').replace(/\/+$/, '')
@@ -1114,8 +1115,8 @@ export const api = {
     stop:       (hash: string) => post(`/torrents/${hash}/stop`),
     recheck:    (hash: string) => post(`/torrents/${hash}/recheck`),
     reannounce: (hash: string) => post(`/torrents/${hash}/reannounce`),
-    diagnose: (hash: string) => get<{reasons: string[]; next_actions: string[]}>(`/torrents/${hash}/diagnostics`),
-    timeline: (hash: string) => get<{id: number; timestamp: number; kind: string; payload?: {from?: string; to?: string}}[]>('/session-events', {torrent: hash, limit: 10}),
+    diagnose: (hash: string) => get<Diagnostic>(`/torrents/${hash}/diagnostics`),
+    timeline: (hash: string) => get<TimelineEvent[]>('/session-events', {torrent: hash, limit: 10}),
     bulkRemovalImpact: (hashes: string[]) => post<RemovalImpact>('/torrents/removal-impact', {hashes}),
     removalImpact: (hash: string) => get<RemovalImpact>(`/torrents/${hash}/removal-impact`),
     setRates: (hash: string, limits: {download_limit: number; upload_limit: number}) =>
