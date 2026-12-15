@@ -245,6 +245,14 @@ impl EngineHandle {
         await_engine_reply(rx).await
     }
 
+    pub async fn removal_impact(&self, info_hash: String) -> CmdResult<crate::RemovalImpact> {
+        let info_hash = canonical_info_hash_checked(info_hash)?;
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send_command(EngineCmd::GetRemovalImpact { info_hash, reply })
+            .await?;
+        await_engine_reply(rx).await
+    }
+
     pub async fn torrent_metadata(&self, info_hash: String) -> CmdResult<EngineTorrentMetadata> {
         let info_hash = canonical_info_hash_checked(info_hash)?;
         let (reply, rx) = tokio::sync::oneshot::channel();

@@ -1532,6 +1532,16 @@ fn execute_storage_job(request: StorageJobExecution) -> StorageJobCompletion {
         }
     }
 
+    // Re-read the live projection after queueing, including on crash recovery.
+    let paths = crate::ownership::sources(&plan);
+    let ownership = if paths.is_empty() {
+        Ok(())
+    } else {
+        lock_storage_job_db(&db).and_then(|conn| {
+            let job = rt_db::get_job(&conn, &job_id).map_err(|e| e.to_string())?;
+            crate::ownership::protect(&conn, &paths, &job.affected_torrents)
+        })
+    };
     let checkpoint = |index: usize, _step: &StoragePlanStep| {
         if !completed.contains(&index) {
             completed.push(index);
@@ -1550,6 +1560,11 @@ fn execute_storage_job(request: StorageJobExecution) -> StorageJobCompletion {
         Err(cancelled_error())
     } else if control.is_shutdown() {
         Err(shutdown_error())
+    } else if let Err(reason) = ownership {
+        Err(StorageError::StagedMoveFailed {
+            step: "payload ownership",
+            reason,
+        })
     } else if let Some(scheduler) = copy_scheduler.as_ref() {
         let scheduled_control = Arc::clone(&control);
         rt_storage::execute_storage_plan_under_roots_with_device_scheduler(

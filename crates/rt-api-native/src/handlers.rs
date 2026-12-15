@@ -1575,6 +1575,22 @@ pub struct DeleteTorrentQuery {
     pub delete_files: bool,
 }
 
+pub async fn removal_impact(
+    State(state): State<AppState>,
+    Path(hash): Path<String>,
+) -> impl IntoResponse {
+    if !torrent_exists(&state, &hash).await {
+        return not_found(hash);
+    }
+    let Some(engine) = &state.engine else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match engine.removal_impact(hash).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(ApiError::bad_request(error))).into_response(),
+    }
+}
+
 /// `DELETE /api/v1/torrents/{hash}` — remove a torrent.
 pub async fn delete_torrent(
     State(state): State<AppState>,

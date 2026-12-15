@@ -2223,6 +2223,7 @@ pub(crate) struct TorrentTask {
     active_tracker_tier: usize,
     private_tracker_key: Option<TrackerKey>,
     tracker_event: TrackerEvent,
+    completion_after_start: bool,
     stopped_announced: bool,
     listen_port: u16,
     http_timeout: Duration,
@@ -2614,6 +2615,7 @@ impl TorrentTask {
             active_tracker_tier: 0,
             private_tracker_key,
             tracker_event: TrackerEvent::Started,
+            completion_after_start: false,
             stopped_announced: paused,
             listen_port,
             http_timeout: Duration::from_secs(http_timeout_secs.max(1)),
@@ -3152,7 +3154,7 @@ impl TorrentTask {
                             self.schedule_active_tracker_tier_now();
                         }
                         TorrentCmd::ReloadFilePolicy { reply } => {
-                            let result = self.apply_file_policy_from_db().await;
+                            let result = self.reload_download_selection().await;
                             if let Err(error) = &result {
                                 warn!(
                                     component = "torrent",
@@ -3456,6 +3458,17 @@ impl TorrentTask {
                 tracker.on_success_with_min_interval(&resp, self.min_announce_interval);
                 self.persist_tracker_state().await;
                 self.tracker_event = tracker_event_after_success(self.tracker_event, result.event);
+                if result.event == TrackerEvent::Started
+                    && std::mem::take(&mut self.completion_after_start)
+                    && self.tracker_bytes_left() == 0
+                {
+                    self.tracker_event = TrackerEvent::Completed;
+                }
+                if self.tracker_event == TrackerEvent::Completed
+                    && result.event != TrackerEvent::Completed
+                {
+                    self.schedule_trackers_now();
+                }
                 if !peers.is_empty() && !self.paused {
                     self.remember_tracker_peers(&peers);
                     info!(
@@ -3495,7 +3508,7 @@ impl TorrentTask {
             info_hash: self.meta.info_hash,
             uploaded,
             downloaded,
-            left: self.picker.bytes_left(),
+            left: self.tracker_bytes_left(),
             listen_port: match self.network_budget.listen_port() {
                 0 => self.listen_port,
                 port => port,
@@ -3693,6 +3706,7 @@ impl TorrentTask {
     fn restart_tracker_session(&mut self) {
         self.cancel_tracker_announces();
         self.tracker_event = TrackerEvent::Started;
+        self.completion_after_start = false;
         self.stopped_announced = false;
         // A stopped announce records the tracker's ordinary next interval.
         // Resuming is a new tracker session, so that old deadline must not
@@ -3720,7 +3734,7 @@ impl TorrentTask {
 
     async fn persist_tracker_state_inner(&mut self) -> Result<(), String> {
         let (uploaded, downloaded) = self.transfer_snapshot().await;
-        let left = db_i64(self.reported_bytes_left());
+        let left = db_i64(self.tracker_bytes_left());
         let now = Instant::now();
         let mut rows = Vec::new();
         let mut tracker_index = 0i64;
@@ -3880,6 +3894,38 @@ impl TorrentTask {
                 tracker.schedule_immediate();
             }
         }
+    }
+
+    /// A seed may have no more peer events to wake its download scheduler.
+    /// Publish the new selection immediately, even for paused torrents.
+    async fn reload_download_selection(&mut self) -> Result<(), String> {
+        let finished = self.picker.is_complete();
+        self.apply_file_policy_from_db().await?;
+        if !self.picker.is_complete() {
+            self.completion_after_start = false;
+            self.completion_gate = None;
+            self.completion_verify_plan = None;
+            self.tracker_event = tracker_event_after_incomplete_recheck(self.tracker_event);
+            if !self.paused {
+                if finished {
+                    self.cancel_tracker_announces();
+                    self.set_state_checked(TorrentState::Downloading).await?;
+                    self.schedule_trackers_now();
+                    self.retry_known_tracker_peers().await;
+                } else {
+                    self.persist_progress().await;
+                }
+                for peer in self.active_peers.keys().copied().collect::<Vec<_>>() {
+                    self.refill_peer_requests(peer).await;
+                }
+                return Ok(());
+            }
+        } else if !finished && !self.paused {
+            self.on_download_complete().await;
+            return Ok(());
+        }
+        self.persist_progress().await;
+        Ok(())
     }
 
     async fn apply_file_policy_from_db(&mut self) -> Result<(), String> {
@@ -4573,7 +4619,7 @@ impl TorrentTask {
                 self.paused = false;
                 self.restart_tracker_session();
                 if self.picker.is_complete() {
-                    self.tracker_event = TrackerEvent::Completed;
+                    self.queue_download_completion(verification_run);
                     self.schedule_trackers_now();
                     TorrentState::Seeding
                 } else {
@@ -4582,7 +4628,7 @@ impl TorrentTask {
                 }
             }
         } else if self.picker.is_complete() {
-            self.tracker_event = TrackerEvent::Completed;
+            self.queue_download_completion(verification_run);
             self.schedule_trackers_now();
             TorrentState::Seeding
         } else {
@@ -5837,7 +5883,26 @@ impl TorrentTask {
         }
     }
 
-    /// Release a completed download: tell the tracker and become `Seeding`.
+    fn tracker_bytes_left(&self) -> u64 {
+        self.picker
+            .unverified_bytes()
+            .max(u64::from(self.is_finalizing()))
+    }
+
+    // Importing an existing seed or finishing a selection is not a new
+    // whole-torrent download. Never overwrite a pending started event.
+    fn queue_download_completion(&mut self, downloaded: bool) {
+        let complete = downloaded && self.tracker_bytes_left() == 0;
+        self.completion_after_start = complete && self.tracker_event == TrackerEvent::Started;
+        if self.tracker_event != TrackerEvent::Started {
+            self.tracker_event = if complete {
+                TrackerEvent::Completed
+            } else {
+                TrackerEvent::Empty
+            };
+        }
+    }
+
     async fn finish_completion(&mut self) {
         if let Some(gate) = self.completion_gate.take() {
             let attempts = gate.attempts;
@@ -5852,7 +5917,7 @@ impl TorrentTask {
                 .await;
             }
         }
-        self.tracker_event = TrackerEvent::Completed;
+        self.queue_download_completion(true);
         self.schedule_trackers_now();
         match self.set_state_checked(TorrentState::Seeding).await {
             Ok(()) => info!(

@@ -4179,7 +4179,7 @@ impl V2TorrentTask {
                 .expect("v2 info hash truncation is 20 bytes"),
             uploaded,
             downloaded,
-            left: self.bytes_left(have.as_ref()),
+            left: self.tracker_bytes_left(have.as_ref()),
             listen_port: self.listen_port,
             http_timeout: self.http_timeout,
             udp_timeout: self.udp_timeout,
@@ -4415,7 +4415,7 @@ impl V2TorrentTask {
                 .unwrap_or((0, 0))
         };
         let have = self.local_have.read().await.clone();
-        let left = v2_db_i64(self.bytes_left(have.as_ref()));
+        let left = v2_db_i64(self.tracker_bytes_left(have.as_ref()));
         let now = Instant::now();
         let mut rows = Vec::new();
         let mut tracker_index = 0i64;
@@ -4622,6 +4622,18 @@ impl V2TorrentTask {
     async fn is_complete(&mut self) -> bool {
         let have = self.local_have.read().await;
         self.bytes_left(have.as_ref()) == 0
+    }
+
+    fn tracker_bytes_left(&self, have: &V2Bitmap) -> u64 {
+        let missing: u64 = (0..self.piece_map.piece_count)
+            .filter(|piece| !have.get(*piece as usize))
+            .filter_map(|piece| self.piece_map.piece_len(piece))
+            .map(u64::from)
+            .sum();
+        missing.max(u64::from(
+            self.completion_held
+                .load(std::sync::atomic::Ordering::Relaxed),
+        ))
     }
 
     fn bytes_left(&self, have: &V2Bitmap) -> u64 {

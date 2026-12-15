@@ -3622,6 +3622,15 @@ impl Engine {
                 }
             }
 
+            EngineCmd::GetRemovalImpact { info_hash, reply } => {
+                let db = self.db_executor();
+                spawn_engine_query(reply, async move {
+                    db.run("removal_impact", move |conn| {
+                        crate::ownership::impact(conn, info_hash)
+                    })
+                    .await
+                });
+            }
             EngineCmd::GetTorrentMetadata { info_hash, reply } => {
                 // Metainfo parsing and fastresume projection are blocking and
                 // proportional to file/piece count. Do not await them from
@@ -9065,6 +9074,14 @@ impl Engine {
         completion: oneshot::Sender<StorageJobCompletion>,
     ) -> Result<String, String> {
         validate_storage_plan(plan)?;
+        let paths = crate::ownership::sources(plan);
+        if !paths.is_empty() {
+            let owners = affected_torrents.clone();
+            self.run_db("protect_shared_paths", move |db| {
+                crate::ownership::protect(db, &paths, &owners)
+            })
+            .await?;
+        }
         let server_roots = self.configured_storage_roots_for_execution_async().await?;
         let completed_steps = normalize_storage_plan_completed_steps(plan, completed_steps)?;
         let job_id = self

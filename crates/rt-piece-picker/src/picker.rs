@@ -1042,6 +1042,15 @@ impl PiecePicker {
         self.outstanding_wanted
     }
 
+    /// Trackers account for the whole swarm, including files the user skipped.
+    /// Only verified pieces count as held, including the short final piece.
+    pub fn unverified_bytes(&self) -> u64 {
+        (0..self.piece_count)
+            .filter(|&piece| self.wanted.get(piece))
+            .map(|piece| u64::from(self.piece_length_for(piece)))
+            .sum()
+    }
+
     pub fn bytes_left(&self) -> u64 {
         let mut left: u64 = (0..self.piece_count)
             .filter(|&piece| self.wanted.get(piece) && self.enabled.get(piece))
@@ -1651,6 +1660,10 @@ mod tests {
         assert!(p.is_complete());
         assert_eq!(p.have_pieces(), vec![false]);
         assert_eq!(p.bytes_left(), 0);
+        assert_eq!(p.unverified_bytes(), u64::from(MAX_BLOCK_SIZE));
+        p.set_piece_enabled(0, true);
+        assert!(!p.is_complete());
+        assert_eq!(p.bytes_left(), p.unverified_bytes());
     }
 
     #[test]
