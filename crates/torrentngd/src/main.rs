@@ -36,6 +36,7 @@ use rt_session::SessionRegistry;
 
 mod export;
 mod migrate;
+mod requirements;
 
 // `tikv-jemalloc-sys` reads this compile-time config before main(). It only
 // applies when Jemalloc is selected as the global allocator.
@@ -207,6 +208,7 @@ const MAX_CONCURRENT_DAEMON_REQUESTS: usize = 256;
 
 #[derive(Clone)]
 struct DaemonAuthGate {
+    grants: Arc<rt_api_native::access::Grants>,
     api_tokens: Arc<Vec<String>>,
     local_webui_session_token: Option<String>,
 }
@@ -275,7 +277,7 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
             return Ok(());
         }
         Some("-V" | "--version" | "version") => {
-            println!("torrentngd {}", env!("CARGO_PKG_VERSION"));
+            println!("torrentngd {}", rt_api_model::BUILD_VERSION);
             return Ok(());
         }
         Some("migrate") => {
@@ -307,6 +309,8 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     }
 
     let config = Arc::new(load_config()?);
+    let resources =
+        requirements::Requirements::from_env().context("checking required resources")?;
     let api_addr: SocketAddr = config
         .daemon
         .api_bind
@@ -329,7 +333,7 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     info!(
         component = "daemon",
         operation = "startup",
-        version = env!("CARGO_PKG_VERSION"),
+        version = rt_api_model::BUILD_VERSION,
         api_bind = %config.daemon.api_bind,
         listen_port = config.network.listen_port,
         tokio_worker_threads,
@@ -352,6 +356,14 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     // Shared in-memory session registry
     let registry = Arc::new(RwLock::new(SessionRegistry::new()));
 
+    let grants = match std::env::var_os("TORRENTNG_SCOPED_TOKENS_FILE") {
+        Some(path) => rt_api_native::access::Grants::load(
+            std::path::Path::new(&path),
+            &config.auth.api_tokens,
+        )
+        .map_err(|message| anyhow::anyhow!(message))?,
+        None => rt_api_native::access::Grants::default(),
+    };
     // Start the engine (TCP listener + torrent task supervisor)
     let engine_handle = Engine::start(Arc::clone(&config), Arc::clone(&registry))
         .await
@@ -366,6 +378,8 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         Arc::clone(&api_metrics),
         config.metrics.include_torrent_ids,
     );
+    let grants = Arc::new(grants);
+    torrentng_api_state.grants = grants.clone();
     torrentng_api_state.egress_policy =
         rt_engine::OutboundEgressPolicy::from_config(&config.tracker);
     torrentng_api_state.configure_auth_credentials(
@@ -378,6 +392,15 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     let torrentng_api_router = rt_api_native::router::build_router(torrentng_api_state);
 
     let shutdown_notify = Arc::new(Notify::new());
+    let resource_failure = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Some(resources) = resources {
+        if let Err(error) =
+            resources.monitor(Arc::clone(&shutdown_notify), Arc::clone(&resource_failure))
+        {
+            engine_handle.shutdown().await;
+            return Err(error.context("starting required resource checks"));
+        }
+    }
     let mut qbit_state = QbitState::with_engine_and_tokens_and_metrics(
         Arc::clone(&registry),
         engine_handle.clone(),
@@ -451,6 +474,7 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     .layer(middleware::from_fn(request_log))
     .layer(middleware::from_fn_with_state(
         DaemonAuthGate {
+            grants,
             api_tokens: Arc::new(config.auth.api_tokens.clone()),
             local_webui_session_token: local_webui_session_token.clone(),
         },
@@ -535,6 +559,9 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     // same bounded shutdown operation on both normal and error exits.
     engine_handle.shutdown().await;
     let _ = shutdown_task.await;
+    if resource_failure.load(Ordering::Acquire) {
+        anyhow::bail!("required resources lost, restore the volume or network and restart");
+    }
     if let Err(error) = serve_result {
         return Err(anyhow::Error::new(error).context("API server error"));
     }
@@ -616,8 +643,8 @@ async fn shutdown_signal(
                 info!(
                     component = "daemon",
                     operation = "shutdown_signal",
-                    signal = "qbit-app-shutdown",
-                    "received qBittorrent application shutdown request"
+                    signal = "service-shutdown",
+                    "received service shutdown request"
                 );
             }
         }
@@ -637,8 +664,8 @@ async fn shutdown_signal(
                 info!(
                     component = "daemon",
                     operation = "shutdown_signal",
-                    signal = "qbit-app-shutdown",
-                    "received qBittorrent application shutdown request"
+                    signal = "service-shutdown",
+                    "received service shutdown request"
                 );
             }
         }
@@ -652,7 +679,7 @@ async fn shutdown_signal(
 fn print_help() {
     println!(
         "torrentngd {}\n\nUSAGE:\n    torrentngd [migrate|export] [OPTIONS]\n\nENV:\n    TORRENTNGD_CONFIG  Path to TorrentNG client config\n    TNG_STATIC_DIR     Built WebUI directory to serve, default /usr/share/torrentng/webui\n\nCOMMANDS:\n    migrate            Import existing client state into the TorrentNG client\n    export             Export TorrentNG client state for another client\n    help               Print this help\n    version            Print version",
-        env!("CARGO_PKG_VERSION")
+        rt_api_model::BUILD_VERSION
     );
 }
 
@@ -670,6 +697,14 @@ async fn daemon_auth_guard(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
+    if let Some(permitted) =
+        bearer_token(req.headers()).and_then(|t| auth.grants.permits(&t, req.method(), path))
+    {
+        if !permitted {
+            return (StatusCode::FORBIDDEN, "action outside token scope").into_response();
+        }
+        return next.run(req).await;
+    }
     if auth.api_tokens.is_empty() {
         if daemon_public_path(path) {
             if daemon_public_auth_path(path)
@@ -1217,6 +1252,7 @@ mod tests {
             .route("/api/v1/auth/settings", get(|| async { "settings" }))
             .layer(middleware::from_fn_with_state(
                 DaemonAuthGate {
+                    grants: Arc::default(),
                     api_tokens: Arc::new(Vec::new()),
                     local_webui_session_token: Some("local-session".to_owned()),
                 },

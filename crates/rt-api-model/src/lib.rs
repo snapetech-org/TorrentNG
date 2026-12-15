@@ -1,3 +1,10 @@
+/// Official package jobs pass their validated tag through RELEASE_TAG.
+/// Source builds retain the crate version and are marked as development.
+pub const BUILD_VERSION: &str = match option_env!("RELEASE_TAG") {
+    Some(tag) if !tag.is_empty() => tag,
+    _ => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+};
+
 pub mod auth;
 pub mod error;
 pub mod idempotency;

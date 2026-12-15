@@ -1352,10 +1352,31 @@ pub async fn add_torrent(
     if let Some(response) = require_mutation_auth(&state, &headers) {
         return response;
     }
-    let request = match parse_native_torrent_add_input(request, &state).await {
+    let mut request = match parse_native_torrent_add_input(request, &state).await {
         Ok(request) => request,
         Err(response) => return *response,
     };
+    if let Some(token) = bearer_token(&headers) {
+        if let Some(grant) = state.grants.find(&token) {
+            let Some(root) = grant.destination.as_ref() else {
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            if request.save_path.as_ref().is_some_and(|p| p != root)
+                || request.category.is_some()
+                || !request.tags.is_empty()
+                || matches!(&request.source, NativeTorrentAddSource::Magnet(link) if !link.starts_with("magnet:?"))
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    "inbox only accepts unlabelled files or magnets at its configured destination",
+                )
+                    .into_response();
+            }
+            request.save_path = Some(root.clone());
+            request.paused = true;
+            request.metadata_only = false;
+        }
+    }
     let Some(engine) = &state.engine else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -5480,7 +5501,15 @@ pub async fn logs(
 pub async fn get_user_agent(State(state): State<AppState>) -> impl IntoResponse {
     (
         StatusCode::OK,
-        Json(serde_json::json!({ "user_agent": state.user_agent.read().await.clone() })),
+        Json(serde_json::json!({
+            "user_agent": state.user_agent.read().await.clone(),
+            "native_version": rt_api_model::BUILD_VERSION,
+            "peer_family": if rt_engine::peer_id::our_peer_id().starts_with(rt_engine::peer_id::PEER_ID_PREFIX) {
+                std::str::from_utf8(rt_engine::peer_id::PEER_ID_PREFIX).unwrap_or("default")
+            } else {
+                "custom"
+            },
+        })),
     )
         .into_response()
 }
@@ -5782,14 +5811,14 @@ pub async fn engine_diagnostics(State(state): State<AppState>) -> impl IntoRespo
             "backend": {
                 "type": "torrentng",
                 "name": "TorrentNG client",
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": rt_api_model::BUILD_VERSION,
                 "connected": engine_alive,
                 "alive": engine_alive,
                 "peer_listener_healthy": peer_listener_healthy,
                 "capabilities": torrentng_client_webui_capabilities(),
             },
             "provenance": {
-                "daemon_version": env!("CARGO_PKG_VERSION"),
+                "daemon_version": rt_api_model::BUILD_VERSION,
                 "sidecar_version": null,
                 "rtorrent_version": null,
                 "libtorrent_version": null,
@@ -5862,7 +5891,7 @@ pub async fn rtorrent_settings(State(state): State<AppState>) -> impl IntoRespon
         Json(serde_json::json!({
             "ok": true,
             "settings": {
-                "system.client_version": env!("CARGO_PKG_VERSION"),
+                "system.client_version": rt_api_model::BUILD_VERSION,
                 "system.user_agent": state.user_agent.read().await.clone(),
                 "session.name": "TorrentNG"
             },
@@ -10253,6 +10282,9 @@ pub(super) fn require_mutation_auth(
     headers: &HeaderMap,
 ) -> Option<axum::response::Response> {
     if state.api_tokens.is_empty()
+        // The router already checked the exact method and route. A scoped
+        // credential never authenticates as an administrator or as a cookie.
+        || bearer_token(headers).is_some_and(|token|state.grants.find(&token).is_some_and(|g|g.writable()))
         || presented_token(headers).is_some_and(|token| token_allowed(state, &token))
     {
         return None;

@@ -429,6 +429,26 @@ async fn torrentng_auth_guard(
         return next.run(req).await;
     }
 
+    if let Some(token) = bearer_token(req.headers()) {
+        if let Some(grant) = state.grants.find(&token) {
+            // Scope grants are bearer-only. No cross-role idempotency replay
+            // or mixed cookie session can change the effective caller.
+            if !grant.allows(req.method(), path)
+                || req.headers().contains_key(header::COOKIE)
+                || req.headers().contains_key("idempotency-key")
+            {
+                return (StatusCode::FORBIDDEN, "action outside token scope").into_response();
+            }
+            let route = req
+                .extensions()
+                .get::<axum::extract::MatchedPath>()
+                .map(|m| m.as_str().to_owned())
+                .unwrap_or_default();
+            let result = next.run(req).await;
+            tracing::info!(actor=%grant.actor,route=%route,status=result.status().as_u16(),"scoped native API request");
+            return result;
+        }
+    }
     if torrentng_public_path(path) {
         if torrentng_auth_path(path)
             && is_mutating_request(&req)

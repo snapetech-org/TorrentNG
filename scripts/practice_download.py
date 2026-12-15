@@ -142,7 +142,7 @@ api_tokens=["{self.token}"]
                 except error.URLError:
                     return False
             wait_for(ready, 'local daemon')
-            yield
+            yield proc
         finally:
             if proc.poll() is None:
                 proc.terminate()
