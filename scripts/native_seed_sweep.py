@@ -112,6 +112,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
     env = {"TNG_STORAGE_SHARE_PEER_READS": "1"} if label in args.share else {}
     if label in args.pace:
         env["TNG_UPLOAD_PACED_BATCH"] = "1"
+    if label in args.resident:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "resident"
     if label in args.nowait:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "auto"
     if label in args.fair:
@@ -175,7 +177,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
             jobs = {key: after[key] - before[key] for key in sorted(before.keys() & after.keys())}
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
-                    nowait=label in args.nowait,
+                    nowait=label in args.nowait, resident=label in args.resident,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
                     cpu_ns=cpu_ns, payload_s=elapsed, cpu_s_gib=cpu_ns * 1e-9 * 2**30 / result["bytes"],
                     mib_s=peers * case["mib"] / elapsed, idle_kib=idle,
@@ -212,6 +214,8 @@ def main():
                    help="Attribute Linux task CPU and context switches between payload boundaries")
     p.add_argument("--fair", action="append", default=[], help="Enable funded turns for a named TorrentNG client")
     p.add_argument("--pace", action="append", default=[], help="Allow short pre-admission waits for a lone sender")
+    p.add_argument("--resident", action="append", default=[],
+                   help="Allow inline reuse of verified read-ahead slices only on supported Linux mounts")
     p.add_argument("--nowait", action="append", default=[],
                    help="Allow cache-only Linux read probes on eligible mounts for a named client")
     p.add_argument("--share", action="append", default=[], help="Enable pending read sharing for a named variant")
@@ -225,10 +229,12 @@ def main():
     if (not all(re.fullmatch("[a-zA-Z0-9_-]+", label) for label in labels)
             or len(labels) < 2 or len(labels) != len(args.client)):
         p.error("Specify at least two distinct safe client labels")
+    if set(args.resident) & set(args.nowait):
+        p.error("--resident and --nowait are mutually exclusive for the same client")
     if set(args.pace) & set(args.fair):
         p.error("--pace and --fair are mutually exclusive for the same client")
-    if not set(args.share + args.pace + args.fair + args.nowait) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
-        p.error("--share, --fair, --nowait and --pace require a named TorrentNG client")
+    if not set(args.share + args.pace + args.fair + args.nowait + args.resident) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
+        p.error("--share, --fair, --nowait, --resident and --pace require a named TorrentNG client")
     if not (1 <= args.repeats <= 100 and 0 <= args.seed < 2**64 and 1 <= args.timeout <= 3600):
         p.error("Invalid repeat count, seed or timeout")
     path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"

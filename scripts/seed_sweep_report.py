@@ -55,8 +55,9 @@ def report(rows, candidate, labels, repeats, cases):
         if row["verified"] is not True or label in groups.setdefault(key, {}):
             raise ValueError("Unverified or duplicate observation")
         identity = (row["binary_sha256"], row["kind"], row["shared"], row.get("paced", False),
-                    row.get("fair", False), row.get("nowait", False))
-        if ((identity[3] and identity[4]) or (identity[1] != "torrentngd" and any(identity[2:]))
+                    row.get("fair", False), row.get("nowait", False), row.get("resident", False))
+        if ((identity[3] and identity[4]) or (identity[5] and identity[6])
+                or (identity[1] != "torrentngd" and any(identity[2:]))
                 or any(type(flag) is not bool for flag in identity[2:])):
             raise ValueError("Invalid experimental treatment")
         if not identity[0] or identity != by_client.setdefault(label, identity):

@@ -13,7 +13,7 @@ from seed_sweep_report import validate_threads
 def live_metrics(row):
     peers = row["peers"]
     if (row["mode"] != "live" or row["ready_together"] is not True or row["join_ms"]
-            or row["changes"] or row["cancel_every"] or row["verified"] is not True
+            or row.get("request_lag_ms") or row["changes"] or row["cancel_every"] or row["verified"] is not True
             or len(peers) < 2 or row["mib"] <= 0):
         raise ValueError("Require simultaneous verified live sessions with fixed limits")
     for peer in peers:
@@ -52,8 +52,10 @@ def report(rows, labels, repeats):
         for row in group:
             label = row["client"]
             identity = tuple(row[k] for k in ("kind", "binary_sha256", "anon", "share", "paced", "fair"))
+            identity += (row.get("unpaced", False), row.get("resident", False))
             if (not identity[1] or identity != identities.setdefault(label, identity)
-                    or (row["paced"] and row["fair"])
+                    or any(type(flag) is not bool for flag in identity[2:]) or sum(identity[4:7]) > 1
+                    or row["kind"] not in ("rtorrent", "torrentngd")
                     or (row["kind"] == "rtorrent" and any(identity[2:]))):
                 raise ValueError("Invalid or changing client treatment")
             case = (row["fixture_sha256"], row["mib"], len(row["peers"]), row["limit"],

@@ -258,6 +258,10 @@ def trial(args, root):
     env = {k: "1" for k, enable in (("TNG_STORAGE_SHARE_PEER_READS", args.share),
                                     ("TNG_STORAGE_ANON_LARGE_FRAMES", args.anon),
                                     ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable}
+    if args.resident:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "resident"
+    if args.unpaced:
+        env["TNG_UPLOAD_PACED_BATCH"] = "0"
     if args.fair:
         env["TNG_UPLOAD_PACED_BATCH"] = "fair"
     if args.batches:
@@ -291,6 +295,11 @@ def trial(args, root):
                 candidate = connected[peer] if peer < count else connect(item, ih, args.mib, peer, deadline)
                 with closing(candidate) as sock:
                     ready = CLOCK() - due
+                    # All peers have already been unchoked. Leave the final
+                    # connection idle before sending its first request while
+                    # retaining the same clock for every delivery interval.
+                    if args.request_lag_ms and peer == args.peers - 1:
+                        time.sleep(max(0, due + args.request_lag_ms / 1000 - CLOCK()))
                     row = receive(sock, args, due, digest, last, root / f"copy-{peer}")
                     return dict(row, join_delay_ms=ready * 1000)
 
@@ -315,12 +324,13 @@ def trial(args, root):
                     pages=phases.summary() if phases else None, anon=args.anon,
                     binary_sha256=item["binary_sha256"], fixture_sha256=digest, verified=True,
                     mode=args.mode, mib=args.mib, rate=args.rate, limit=args.limit,
-                    ready_together=args.ready_together,
+                    ready_together=args.ready_together, request_lag_ms=args.request_lag_ms,
                     common_service=common_service(rows) if args.ready_together else None,
                     join_ms=args.join_ms, torrent_limit=args.torrent_limit, changes=changes,
                     observed_rates=(observed_rates(rows, changes, args.limit)
                                     if args.ready_together and changes else None),
-                    share=args.share, paced=args.pace, fair=args.fair, cancel_every=args.cancel_every, peers=rows,
+                    share=args.share, paced=args.pace, fair=args.fair, unpaced=args.unpaced, resident=args.resident,
+                    cancel_every=args.cancel_every, peers=rows,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
     finally:
@@ -350,6 +360,8 @@ def main():
     p.add_argument("--limit", type=int, default=128, help="Initial global MiB/s (zero unlimited)")
     p.add_argument("--peers", type=int, default=1)
     p.add_argument("--ready-together", action="store_true", help="Wait for all unchokes before requesting")
+    p.add_argument("--request-lag-ms", type=int, default=0,
+                   help="Delay the last already connected peer's first request on the common live clock")
     p.add_argument("--join-ms", type=int, default=0)
     p.add_argument("--cancel-every", type=int, default=0, help="Extra request/cancel every N bursts")
     p.add_argument("--change", type=int, default=0, help="Temporary MiB/s from 250 to 875 ms")
@@ -358,10 +370,12 @@ def main():
     p.add_argument("--thread-costs", action="store_true",
                    help="Sample Linux task CPU and context switches around the session clock")
     p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
+    p.add_argument("--resident", action="store_true", help="Reuse validated retained peer bytes inline on Linux")
     p.add_argument("--anon", action="store_true", help="Use Linux anonymous verification frames")
     p.add_argument("--share", action="store_true")
     p.add_argument("--batches", action="store_true", help="Diagnostic JSON batch events, requires seed-diagnostics")
     pacing = p.add_mutually_exclusive_group()
+    pacing.add_argument("--unpaced", action="store_true", help="Force ordinary admission without automatic turns")
     pacing.add_argument("--fair", action="store_true", help="Enable shared funded upload turns")
     pacing.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
     p.add_argument("--timeout", type=int, default=60)
@@ -372,8 +386,11 @@ def main():
             and 0 <= a.limit <= 1024 and 0 <= a.change <= 1024 and 0 <= a.cancel_every <= 65536
             and 0 <= a.join_ms <= 10000 and 1 <= a.timeout <= 3600):
         p.error("Invalid workload size, concurrency, timing or rate")
-    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.pace or a.fair or a.batches)) or (a.torrent_limit and not a.change):
-        p.error("Only TorrentNG supports --batches, --pace, --fair, --share, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.resident or a.pace or a.fair or a.unpaced or a.batches)) or (a.torrent_limit and not a.change):
+        p.error("Only TorrentNG supports --batches, --pace, --fair, --unpaced, --share, --resident, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if a.request_lag_ms and (not 0 < a.request_lag_ms < a.timeout * 1000 or a.peers < 2
+                             or not a.ready_together or a.mode != "live" or a.change):
+        p.error("Use --request-lag-ms with at least two preconnected live peers and a fixed cap")
     if a.join_ms and a.ready_together:
         p.error("Staggered joins and a synchronized start are mutually exclusive")
     if a.change and not a.limit:
