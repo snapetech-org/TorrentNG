@@ -37,6 +37,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
     peers = case["peers"]
     rate = case["mib_per_second"] * MIB
     env = {"TNG_STORAGE_SHARE_PEER_READS": "1"} if label in args.share else {}
+    if label in args.pace:
+        env["TNG_UPLOAD_PACED_BATCH"] = "1"
     item = seed.start_client(client, folder, fixture, torrent, ih, 30,
         env_overrides=env, client_cpus=args.client_cpus, max_peers=max(8, peers + 4),
         upload_limit=case.get("upload_limit", 0))
@@ -89,7 +91,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
             before = counters(directory / "after-seed-recheck.metrics.prom")
             after = counters(directory / "after-transfer.metrics.prom")
             jobs = {key: after[key] - before[key] for key in sorted(before.keys() & after.keys())}
-        return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"], shared=bool(env),
+        return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
+                    shared=label in args.share, paced=label in args.pace,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
                     cpu_ns=cpu_ns, payload_s=elapsed, cpu_s_gib=cpu_ns * 1e-9 * 2**30 / result["bytes"],
                     mib_s=peers * case["mib"] / elapsed, idle_kib=idle,
@@ -115,6 +118,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--client", action="append", type=seed.parse_client, required=True)
     p.add_argument("--client-cpus")
+    p.add_argument("--pace", action="append", default=[], help="Allow short pre-admission waits for a lone sender")
     p.add_argument("--share", action="append", default=[], help="Enable pending read sharing for a named variant")
     p.add_argument("--repeats", type=int, default=10)
     p.add_argument("--seed", type=int, default=20261215)
@@ -126,8 +130,8 @@ def main():
     if (not all(re.fullmatch("[a-zA-Z0-9_-]+", label) for label in labels)
             or len(labels) < 2 or len(labels) != len(args.client)):
         p.error("Specify at least two distinct safe client labels")
-    if not set(args.share) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
-        p.error("--share requires a named TorrentNG client")
+    if not set(args.share + args.pace) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
+        p.error("--share and --pace require a named TorrentNG client")
     if not (1 <= args.repeats <= 100 and 0 <= args.seed < 2**64 and 1 <= args.timeout <= 3600):
         p.error("Invalid repeat count, seed or timeout")
     path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"

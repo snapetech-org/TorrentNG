@@ -297,7 +297,17 @@ The standard upload path reads through workers. It checks available credit
 before preparing a group and retains the original cancellation and settlement
 rules for each block. A partial grant reduces speculative work for the next
 bounded group before rechecking. A complete eight-block upload now uses the
-128 KiB pool class. Two Linux experiments remain **off by default**.
+128 KiB pool class. These experiments remain **off by default**.
+
+- `TNG_UPLOAD_PACED_BATCH=1` allows a single registered upload peer to wait
+  for sufficient credit to combine adjacent requests. The target fits in
+  1/64 second at the slower of the two rates. At most two short sleeps are
+  requested per admission, each at most 15.625 ms before timer granularity and
+  scheduling delays. A peer or limit change interrupts the extra wait.
+  It holds no credit or disk job. Normal rate waits still apply. Use
+  `--pace LABEL` in the sweep or `--pace` in a TorrentNG trace to test it.
+  Record latency and CPU together. With multiple registered peers this
+  optimization does not wait for a larger group.
 
 - `TNG_STORAGE_PEER_READ_NOWAIT=auto` tries cache-only reads on supported local
   filesystems with scheduler headroom. A miss, slow operation or unavailable
@@ -312,7 +322,10 @@ bounded group before rechecking. A complete eight-block upload now uses the
 The adaptive download controller can exceed its ordinary per-peer ceiling
 only with sustained delivery samples, a measured delay, a larger peer queue,
 and a healthy device backlog. The upper bound is 512 blocks. Credit,
-availability, outstanding work and memory can reduce it.
+availability, outstanding work and memory can reduce it. When all 64 v1
+completion slots are occupied, the actor stops taking more block deliveries
+until a slot becomes available. A momentary burst alone does not shrink
+the measured network window.
 
 Run the following examples with an existing empty scratch directory and a
 release binary. They use disposable data and loopback peers. The daemon's
@@ -423,3 +436,20 @@ across all three metrics, controls and cases declared for that sweep. These
 bounds require independent paired rounds. A null interval means the sample
 cannot support a finite bound at this coverage. The observed range is always
 descriptive. Do not narrow the comparison family after seeing the data.
+
+
+### Measuring a restored library
+
+```sh
+python3 scripts/native_catalogue_probe.py "$daemon" "$scratch" \
+  --rows 1 1000 50000 --active 8 --seconds 5
+```
+
+Each size uses a new disposable library of paused private, single-piece
+torrents. After restart the probe checks the native row count, samples
+idle process CPU and PSS, validates every hash in a full compatibility sync,
+then verifies and starts up to eight local seeds. It repeats the idle
+measurement after each phase, without polling during the measured interval.
+The seeds have no receivers. The health and row-count times start at process
+launch and include polling delay. The sync time includes reading and decoding
+the body. Loading 50,000 rows can take many minutes.

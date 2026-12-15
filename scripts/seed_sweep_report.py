@@ -39,7 +39,7 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Unexpected treatment, case or round")
         if row["verified"] is not True or label in groups.setdefault(key, {}):
             raise ValueError("Unverified or duplicate observation")
-        identity = row["binary_sha256"], row["kind"], row["shared"]
+        identity = row["binary_sha256"], row["kind"], row["shared"], row.get("paced", False)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]

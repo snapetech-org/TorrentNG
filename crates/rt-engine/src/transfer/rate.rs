@@ -518,6 +518,43 @@ impl RateTree {
         }
     }
 
+    /// Optional, advisory wait for a single connection. No reservation is
+    /// made here. The caller must sample the tree again before it spends.
+    pub(crate) fn upload_refill_delay(
+        &mut self,
+        peer: RatePeerId,
+        lengths: &[u32],
+        now: Nanos,
+    ) -> Option<Nanos> {
+        if lengths.len() < 2
+            || self.peers.len() != 1
+            || !self.wake_queue.is_empty()
+            || !self.peers.contains_key(&peer)
+        {
+            return None;
+        }
+        let local = self.torrents.get(&peer.torrent)?.bucket.limit;
+        let rate = self.global.limit.into_iter().chain(local).min()?;
+        // At most 1/64 s of payload. Slow caps keep single-block progress.
+        let mut target = 0u64;
+        for &length in lengths {
+            let next = target.checked_add(u64::from(length))?;
+            if next > rate / 64 {
+                break;
+            }
+            target = next;
+        }
+        if target <= u64::from(lengths[0]) {
+            return None;
+        }
+        let missing = target.saturating_sub(self.available_credit_bytes(peer, now));
+        if missing == 0 {
+            return None;
+        }
+        let delay = (u128::from(missing) * 1_000_000_000).div_ceil(u128::from(rate));
+        u64::try_from(delay).ok()
+    }
+
     /// Reserve a whole prefix under the same lock and timestamp as the debit.
     /// Only the first block may borrow from a bucket. A larger grant must be
     /// fully paid at both levels and bounded in time for late arrivals.
@@ -921,6 +958,31 @@ mod tests {
 
     fn peer(torrent: u64, slot: u32) -> RatePeerId {
         RatePeerId::new(TorrentKey(torrent), conn(slot))
+    }
+
+    #[test]
+    fn optional_refill_wait_is_bounded_and_never_reserves_speculative_bytes() {
+        let mut tree = RateTree::new(None, 0);
+        let p = peer(1, 0);
+        let lens = [BLOCK as u32; 8];
+        tree.add_torrent(p.torrent, None, 0);
+        tree.add_peer(p, 1);
+        assert_eq!(tree.upload_refill_delay(p, &lens, 0), None);
+        tree.set_global_limit(Some(8 << 20), 0);
+        tree.set_torrent_limit(p.torrent, Some(4 << 20), 0);
+        assert_eq!(tree.upload_refill_delay(p, &lens[..1], 0), None);
+        assert_eq!(tree.upload_refill_delay(p, &lens, 0), Some(SEC / 64));
+        assert_eq!(tree.available_credit_bytes(p, 0), 0);
+        assert_eq!(tree.upload_refill_delay(p, &lens, SEC / 64), None);
+        assert_eq!(tree.available_credit_bytes(p, SEC / 64), BLOCK * 4);
+        assert_eq!(tree.try_grant(p, BLOCK * 4, SEC / 64), Grant::Granted);
+        let q = peer(1, 1);
+        tree.add_peer(q, 1);
+        assert_eq!(tree.upload_refill_delay(p, &lens, SEC / 64), None);
+        tree.remove_peer(q);
+        assert_eq!(tree.upload_refill_delay(p, &lens, SEC / 64), Some(SEC / 64));
+        tree.set_global_limit(Some(1024), SEC / 64);
+        assert_eq!(tree.upload_refill_delay(p, &lens, SEC / 64), None);
     }
 
     #[test]

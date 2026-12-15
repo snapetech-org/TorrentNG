@@ -48,6 +48,7 @@ pub(crate) struct GlobalNetworkBudget {
     source_admission: Arc<SourceAdmissionService>,
     upload_service: SharedUploadService,
     download_tree: Arc<HierarchicalRateService>,
+    pace_upload_batches: bool,
     upload_tree: Arc<HierarchicalRateService>,
     compatibility_download: Arc<HierarchicalRateLimiter>,
     compatibility_upload: Arc<HierarchicalRateLimiter>,
@@ -125,6 +126,7 @@ impl GlobalNetworkBudget {
                 resources,
             ),
             download_tree: Arc::clone(&download_tree),
+            pace_upload_batches: std::env::var("TNG_UPLOAD_PACED_BATCH").as_deref() == Ok("1"),
             upload_tree: Arc::clone(&upload_tree),
             compatibility_download: Arc::new(HierarchicalRateLimiter {
                 service: download_tree,
@@ -316,6 +318,26 @@ impl GlobalNetworkBudget {
         cancellation: &RateLimitCancellation,
         generation: u64,
     ) -> anyhow::Result<Option<RateAdmissionGrant>> {
+        if self.pace_upload_batches && lengths.len() > 1 {
+            // Two simultaneous read slots may race for one refill. Give each
+            // a second chance but never restart indefinitely. The timer holds
+            // no tree lock, credit, storage job or frame. Any policy or peer
+            // change falls straight through to the authoritative scheduler.
+            for _ in 0..2 {
+                let policy = self.upload_tree.changed.generation();
+                let delay = self.upload_tree.lock_tree().upload_refill_delay(
+                    peer_id,
+                    lengths,
+                    self.upload_tree.now(),
+                );
+                let Some(delay) = delay else { break };
+                tokio::select! {
+                    _ = cancellation.wait_for_change(generation) => return Ok(None),
+                    _ = self.upload_tree.changed.wait_for_change(policy) => break,
+                    _ = tokio::time::sleep(Duration::from_nanos(delay)) => {}
+                }
+            }
+        }
         let bytes = lengths.iter().copied().map(u64::from).sum();
         self.upload_tree
             .acquire_sized(peer_id, bytes, lengths, cancellation, generation)
@@ -1332,6 +1354,61 @@ impl RateLimitCancellation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn paced_batch_wakes_on_cancellation_and_peer_arrival_without_debit() {
+        let mut budget = GlobalNetworkBudget::new(4, None, None);
+        budget.pace_upload_batches = true;
+        let torrent = budget.new_transfer_torrent_key();
+        budget.register_upload_torrent(torrent, None);
+        let peer = rate_peer(torrent, 0);
+        budget.register_transfer_peer(peer);
+        budget.set_upload_limit(Some(4 << 20));
+        let cancel = RateLimitCancellation::default();
+        let first = budget.acquire_upload_batch(peer, &[16 * 1024; 8], &cancel, 0);
+        tokio::pin!(first);
+        assert!(futures::poll!(&mut first).is_pending());
+        cancel.cancel();
+        assert!(first.await.unwrap().is_none());
+        assert_eq!(budget.upload_tree.available_credit_bytes(peer), 0);
+        let next = budget.acquire_upload_batch(peer, &[16 * 1024; 8], &cancel, cancel.generation());
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        let before = Instant::now();
+        budget.register_transfer_peer(rate_peer(torrent, 1));
+        let grant = next.await.unwrap().unwrap();
+        assert_eq!(before.elapsed(), Duration::ZERO);
+        assert_eq!(grant.bytes(), 16 * 1024);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paced_batch_collects_funded_blocks_and_observes_limit_changes() {
+        let mut budget = GlobalNetworkBudget::new(4, None, None);
+        budget.pace_upload_batches = true;
+        let torrent = budget.new_transfer_torrent_key();
+        budget.register_upload_torrent(torrent, None);
+        let peer = rate_peer(torrent, 0);
+        budget.register_transfer_peer(peer);
+        budget.set_upload_torrent_limit(torrent, Some(4 << 20));
+        let cancel = RateLimitCancellation::default();
+        let before = Instant::now();
+        let mut grant = budget
+            .acquire_upload_batch(peer, &[16 * 1024; 8], &cancel, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(grant.bytes(), 64 * 1024);
+        assert!(before.elapsed() <= Duration::from_millis(17));
+        grant.record_transferred(64 * 1024);
+        drop(grant);
+        let next = budget.acquire_upload_batch(peer, &[16 * 1024; 8], &cancel, 0);
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        let before = Instant::now();
+        budget.set_upload_torrent_limit(torrent, None);
+        assert_eq!(next.await.unwrap().unwrap().bytes(), 128 * 1024);
+        assert_eq!(before.elapsed(), Duration::ZERO);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn upload_batch_credit_clamps_on_live_limits_and_refunds_unsent_prefix() {

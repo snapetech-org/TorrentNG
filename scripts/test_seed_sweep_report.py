@@ -29,7 +29,8 @@ class SweepReport(unittest.TestCase):
         for broken in (rows[:-1], rows[:-2], rows + rows[:1], []):
             with self.assertRaises(ValueError):
                 sweep.report(broken, "new", ["old", "new"], 10, [1])
-        for update in (dict(verified=False), dict(position=2), dict(shared=True), dict(binary_sha256="x"),
+        for update in (dict(verified=False), dict(position=2), dict(shared=True), dict(paced=True),
+                       dict(binary_sha256="x"),
                        dict(fixture_sha256="x"), dict(bytes=1), dict(seed=2), dict(cpu_ns=0),
                        dict(payload_s=100), dict(mib_s=float("nan")), dict(client_cpus="2")):
             broken = copy.deepcopy(rows)

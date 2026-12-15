@@ -185,7 +185,8 @@ def trial(args, root):
     item = seed.start_client(("client", kind, str(args.daemon)), root, fixture, torrent, ih, 30,
         phase_observer=phases.observe if phases else None,
         env_overrides={k: "1" for k, enable in (("TNG_STORAGE_SHARE_PEER_READS", args.share),
-                                               ("TNG_STORAGE_ANON_LARGE_FRAMES", args.anon)) if enable},
+                                               ("TNG_STORAGE_ANON_LARGE_FRAMES", args.anon),
+                                               ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable},
         client_cpus=args.client_cpus, max_peers=max(8, args.peers + 4), upload_limit=args.limit * MIB)
     process = item["process"]
     try:
@@ -230,7 +231,7 @@ def trial(args, root):
                     ready_together=args.ready_together,
                     common_service=common_service(rows) if args.ready_together else None,
                     join_ms=args.join_ms, torrent_limit=args.torrent_limit, changes=changes,
-                    share=args.share, cancel_every=args.cancel_every, peers=rows,
+                    share=args.share, paced=args.pace, cancel_every=args.cancel_every, peers=rows,
                     session_cpu_s_gib=used * 1024 / (args.mib * args.peers))
     finally:
         process.terminate()
@@ -262,14 +263,15 @@ def main():
     p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
     p.add_argument("--anon", action="store_true", help="Use Linux anonymous verification frames")
     p.add_argument("--share", action="store_true")
+    p.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
     p.add_argument("--timeout", type=int, default=60)
     a = p.parse_args()
     if not (1 <= a.mib <= 1024 and 1 <= a.peers <= 16 and 1 <= a.rate <= 4096
             and 0 <= a.limit <= 1024 and 0 <= a.change <= 1024 and 0 <= a.cancel_every <= 65536
             and 0 <= a.join_ms <= 10000 and 1 <= a.timeout <= 3600):
         p.error("Invalid workload size, concurrency, timing or rate")
-    if (a.rtorrent and (a.share or a.torrent_limit or a.anon)) or (a.torrent_limit and not a.change):
-        p.error("Only TorrentNG supports --share, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.pace)) or (a.torrent_limit and not a.change):
+        p.error("Only TorrentNG supports --pace, --share, --anon and --torrent-limit. Use --torrent-limit with --change")
     if a.join_ms and a.ready_together:
         p.error("Staggered joins and a synchronized start are mutually exclusive")
     if a.change and not a.limit:
