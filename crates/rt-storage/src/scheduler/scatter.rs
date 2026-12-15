@@ -59,6 +59,8 @@ pub(super) enum Prefetch {
     Cluster,
     Extent,
     Feedback,
+    Merge,
+    Window,
 }
 
 #[cfg(target_os = "linux")]
@@ -74,7 +76,10 @@ impl Prefetch {
             Self::Cluster => 8 * MAX_BLOCK_BYTES,
             // Spend the wider hint only on the first miss. A group of
             // 2/4/8 gets at most 256/512/1024 KiB plus exact later hints.
-            Self::Extent | Self::Feedback
+            // An explicitly wider budget for sustained, local seeding.
+            // Only full groups earn a window for each distinct missed region.
+            Self::Window if count == MAX_PEER_SCATTER_BLOCKS => 64 * MAX_BLOCK_BYTES,
+            Self::Extent | Self::Feedback | Self::Merge | Self::Window
                 if first && (2..=MAX_PEER_SCATTER_BLOCKS).contains(&count) =>
             {
                 (8 * MAX_BLOCK_BYTES) << count.ilog2()
@@ -96,6 +101,8 @@ impl Prefetch {
             Some("cluster") => Self::Cluster,
             Some("extent") => Self::Extent,
             Some("feedback") => Self::Feedback,
+            Some("merge") => Self::Merge,
+            Some("window") => Self::Window,
             _ => Self::Off,
         }
     }
@@ -171,6 +178,106 @@ fn probe_worker(
         }
     }
     probe
+}
+
+// Linux only. Plan advice after observing all misses on one open descriptor.
+// A range is never widened to join two disconnected regions. These arrays
+// bound the work without retaining another payload or borrowing another job.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct AdvicePlan {
+    ranges: [(u64, usize); MAX_PEER_SCATTER_BLOCKS],
+    len: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl AdvicePlan {
+    fn add(&mut self, range: (u64, usize)) {
+        self.ranges[self.len] = range;
+        self.len += 1;
+    }
+
+    fn issue(&mut self, mut hint: impl FnMut(u64, usize) -> bool) -> (u8, u8) {
+        let mut ranges = &mut self.ranges[..self.len];
+        ranges.sort_unstable();
+        let mut attempted = 0;
+        let mut issued = 0;
+        while let Some((&(start, len), rest)) = ranges.split_first() {
+            let mut end = start.saturating_add(len as u64);
+            let mut merged = 1;
+            for &(offset, size) in rest {
+                let next = offset.saturating_add(size as u64);
+                if offset > end || next - start > 1024 * 1024 {
+                    break;
+                }
+                end = end.max(next);
+                merged += 1;
+            }
+            attempted += 1;
+            issued += u8::from(hint(start, (end - start) as usize));
+            ranges = &mut ranges[merged..];
+        }
+        (attempted, issued)
+    }
+}
+
+// Read only runs with no gaps, directly into their original wire slots.
+// If the kernel does not complete a whole run, the ordinary loop below
+// overwrites every affected block and handles EOF and I/O errors as usual.
+#[cfg(target_os = "linux")]
+fn combine_pending(
+    file: &File,
+    bytes: &mut [u8],
+    offsets: &[u64],
+    block_len: usize,
+    mut ready: u8,
+) -> u8 {
+    debug_assert_eq!(bytes.len(), offsets.len() * block_len);
+    let mut order = [(0u64, 0usize); MAX_PEER_SCATTER_BLOCKS];
+    let mut n = 0;
+    for (slot, &offset) in offsets.iter().enumerate() {
+        if ready & (1 << slot) == 0 {
+            order[n] = (offset, slot);
+            n += 1;
+        }
+    }
+    if n < 2 {
+        return ready;
+    }
+    let mut todo = &mut order[..n];
+    todo.sort_unstable();
+    let mut vectors = [libc::iovec {
+        iov_base: std::ptr::null_mut(),
+        iov_len: block_len,
+    }; MAX_PEER_SCATTER_BLOCKS];
+    while let Some(&(start, _)) = todo.first() {
+        let mut count = 1;
+        while count < todo.len() && todo[count].0 - todo[count - 1].0 == block_len as u64 {
+            count += 1;
+        }
+        let (run, rest) = todo.split_at_mut(count);
+        todo = rest;
+        if count < 2 {
+            continue;
+        }
+        let Ok(position) = libc::off_t::try_from(start) else {
+            continue;
+        };
+        let mut mask = 0u8;
+        for (vector, &mut (_, slot)) in vectors.iter_mut().zip(run) {
+            let offset = slot * block_len;
+            vector.iov_base = bytes[offset..offset + block_len].as_mut_ptr().cast();
+            mask |= 1 << slot;
+        }
+        // SAFETY: each index occurs once, so these slices are disjoint.
+        // The synchronous call cannot outlive the frame or its leased file.
+        let read =
+            unsafe { libc::preadv(file.as_raw_fd(), vectors.as_ptr(), count as i32, position) };
+        if read == (count * block_len) as isize {
+            ready |= mask;
+        }
+    }
+    ready
 }
 
 impl Read {
@@ -295,7 +402,9 @@ impl Read {
             | Prefetch::OnMiss
             | Prefetch::Cluster
             | Prefetch::Extent
-            | Prefetch::Feedback => false,
+            | Prefetch::Feedback
+            | Prefetch::Merge
+            | Prefetch::Window => false,
             Prefetch::Always => true,
             Prefetch::Adaptive => file.scatter_history().take_hint(),
         };
@@ -304,9 +413,16 @@ impl Read {
         #[cfg(target_os = "linux")]
         let ready = if matches!(
             self.prefetch,
-            Prefetch::OnMiss | Prefetch::Cluster | Prefetch::Extent | Prefetch::Feedback
+            Prefetch::OnMiss
+                | Prefetch::Cluster
+                | Prefetch::Extent
+                | Prefetch::Feedback
+                | Prefetch::Merge
+                | Prefetch::Window
         ) {
             let mut first = true;
+            let merge = matches!(self.prefetch, Prefetch::Merge | Prefetch::Window);
+            let mut plan = AdvicePlan::default();
             let result = probe_worker(
                 frame.as_mut_slice(),
                 &self.offsets[..self.count],
@@ -319,9 +435,22 @@ impl Read {
                         self.count,
                         std::mem::take(&mut first),
                     );
-                    advise_page_cache(file.as_file(), offset, len, PageCacheAdvice::WillNeed)
+                    if merge {
+                        plan.add((offset, len));
+                        // Advice has not been submitted yet.
+                        false
+                    } else {
+                        advise_page_cache(file.as_file(), offset, len, PageCacheAdvice::WillNeed)
+                    }
                 },
             );
+            let (attempted, issued) = if merge {
+                plan.issue(|offset, len| {
+                    advise_page_cache(file.as_file(), offset, len, PageCacheAdvice::WillNeed)
+                })
+            } else {
+                (result.missing, result.issued)
+            };
             let hits = result.ready.count_ones() as usize;
             counters
                 .peer_read_worker_hits
@@ -340,11 +469,21 @@ impl Read {
             }
             counters
                 .page_cache_advise_willneed
-                .fetch_add(u64::from(result.issued), Ordering::Relaxed);
+                .fetch_add(u64::from(issued), Ordering::Relaxed);
             counters
                 .page_cache_advise_failures
-                .fetch_add(u64::from(result.missing - result.issued), Ordering::Relaxed);
-            result.ready
+                .fetch_add(u64::from(attempted - issued), Ordering::Relaxed);
+            if merge {
+                combine_pending(
+                    file.as_file(),
+                    frame.as_mut_slice(),
+                    &self.offsets[..self.count],
+                    self.block_len,
+                    result.ready,
+                )
+            } else {
+                result.ready
+            }
         } else {
             if hint {
                 let mut issued = 0u64;
@@ -754,6 +893,99 @@ mod worker_tests {
     use super::*;
 
     #[test]
+    fn grouped_advice_deduplicates_and_combines_but_never_bridges_a_gap() {
+        let mut plan = AdvicePlan::default();
+        let m = 1 << 20;
+        for range in [
+            (2 * m, 4096),
+            (0, m as usize),
+            (4096, 4096),
+            (m, m as usize),
+            (2 * m + 12288, 4096),
+            (2 * m, 4096),
+            (2 * m + 4096, 4096),
+        ] {
+            plan.add(range);
+        }
+        let mut calls = Vec::new();
+        let result = plan.issue(|start, len| {
+            calls.push((start, len));
+            start != m
+        });
+        assert_eq!(
+            calls,
+            [
+                (0, 1 << 20),
+                (m, 1 << 20),
+                (2 * m, 8192),
+                (2 * m + 12288, 4096)
+            ]
+        );
+        assert_eq!(result, (4, 3));
+        assert_eq!(AdvicePlan::default().issue(|_, _| panic!()), (0, 0));
+    }
+
+    #[test]
+    fn only_a_full_aligned_group_can_widen_more_than_one_miss() {
+        for count in 2..=8 {
+            for first in [true, false] {
+                for (offset, len) in [(0, MAX_BLOCK_BYTES), (123, MAX_BLOCK_BYTES), (0, 4096)] {
+                    let normal = Prefetch::Extent.miss_range(offset, len, count, first);
+                    assert_eq!(
+                        Prefetch::Merge.miss_range(offset, len, count, first),
+                        normal
+                    );
+                    let actual = Prefetch::Window.miss_range(offset, len, count, first);
+                    if count == 8 && offset == 0 && len == MAX_BLOCK_BYTES {
+                        assert_eq!(actual, (0, 1 << 20));
+                    } else {
+                        assert_eq!(actual, normal);
+                    }
+                }
+            }
+        }
+        let mut plan = AdvicePlan::default();
+        for i in 0..8 {
+            plan.add(Prefetch::Window.miss_range(i * 16384, 16384, 8, i == 0));
+        }
+        assert_eq!(
+            plan.issue(|offset, len| {
+                assert_eq!((offset, len), (0, 1 << 20));
+                true
+            }),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn combined_reads_restore_wire_order_and_skip_cached_or_separated_blocks() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"aaaabbbbccccddddeeeeffffgggghhhh").unwrap();
+        let mut bytes = [b'_'; 32];
+        let offsets = [20, 8, 16, 0, 4, 28, 12, 20];
+        let mask = combine_pending(&file, &mut bytes, &offsets, 4, 1 << 1);
+        // 0 and 4 form one run, 12 through 20 another. The duplicate
+        // at 20 and the isolated block at 28 still need exact reads.
+        assert_eq!(mask, 0b0101_1111);
+        assert_eq!(&bytes, b"ffff____eeeeaaaabbbb____dddd____");
+        assert_eq!(combine_pending(&file, &mut bytes, &offsets, 4, 255), 255);
+    }
+
+    #[test]
+    fn a_short_vectored_run_must_be_overwritten_in_full() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"aaaabbbbccccdd").unwrap();
+        let mut bytes = [0; 16];
+        let offsets = [12, 4, 8, 0];
+        assert_eq!(combine_pending(&file, &mut bytes, &offsets, 4, 0), 0);
+        file.write_all(b"dd").unwrap();
+        assert_eq!(combine_pending(&file, &mut bytes, &offsets, 4, 0), 15);
+        assert_eq!(&bytes, b"ddddbbbbccccaaaa");
+    }
+
+    #[test]
     fn read_around_is_aligned_bounded_and_only_on_full_misses() {
         let block = MAX_BLOCK_BYTES;
         let offset = 95 * block as u64;
@@ -791,7 +1023,7 @@ mod worker_tests {
             Prefetch::Extent.miss_range(offset, block, 8, true).1,
             1 << 20
         );
-        for setting in ["cluster", "extent", "feedback"] {
+        for setting in ["cluster", "extent", "feedback", "merge", "window"] {
             assert_eq!(Prefetch::new(Some(setting), None), Prefetch::Off);
         }
     }
