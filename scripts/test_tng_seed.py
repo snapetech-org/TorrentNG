@@ -44,6 +44,91 @@ class SeedExisting(unittest.TestCase):
         self.assertNotIn('/private', proc.stdout)
         return json.loads(proc.stdout)
 
+    def test_adopt_ambiguous_file_and_download_only_the_missing_bytes(self):
+        import tng_library as library
+        from tng_ops import API
+        seed = Session(self.root / 'seed')
+        receiver = self.session
+        api = API(f'http://127.0.0.1:{receiver.api_port}', receiver.token)
+        with HTTPServer(('127.0.0.1', 0), Tracker) as tracker, seed.run(self.binary), receiver.run(self.binary):
+            tracker.peers = {seed.peer: [], receiver.peer: []}
+            threading.Thread(target=tracker.serve_forever, daemon=True).start()
+            try:
+                folder = seed.data / 'Pieces'
+                folder.mkdir()
+                present, missing = os.urandom(32768), os.urandom(16384)
+                (folder / 'a').write_bytes(present)
+                (folder / 'b').write_bytes(missing)
+                meta = self.root / 'one.torrent'
+                library.create(folder, meta, 'v1', 16, [f'http://127.0.0.1:{tracker.server_port}/announce'], True, False)
+                key = seed.add(meta.read_bytes())
+                uri = '/api/v1/torrents/' + key
+                seed.call(uri + '/recheck', 'POST')
+                wait_for(lambda: seed.call(uri)['amount_left'] == 0, 'seed verification')
+                seed.call(uri + '/start', 'POST')
+                source = self.root / 'archive'
+                source.mkdir()
+                right, wrong = source / 'renamed', source / 'decoy'
+                right.write_bytes(present)
+                wrong.write_bytes(os.urandom(32768))
+                alternatives = library.examine(meta, [source], library.index_paths([source]))['alternatives']
+                self.assertEqual(alternatives[0]['wanted'], 'Pieces/a')
+                self.assertEqual(set(alternatives[0]['candidates']), {str(right), str(wrong)})
+                choices = self.root / 'mapping.toml'
+                def run(path, confirm=None):
+                    choices.write_text('[files]\n"Pieces/a" = ' + json.dumps(str(path)))
+                    return library.recover(meta, [source], receiver.data, api, confirm, choices)
+                self.assertRaises(ValueError, run, wrong)
+                self.assertRaises(ValueError, run, folder / 'a')
+                result = run(right, run(right)['review'])
+                self.assertEqual(result['status'], 'adopted_paused')
+                self.assertEqual(result['native_verified_bytes'], len(present))
+                api(uri + '/start', 'POST')
+                wait_for(lambda: api(uri)['amount_left'] == 0, 'completion after adoption')
+                wait_for(lambda: any(e == 'completed' for e, _, _ in tracker.peers[receiver.peer]), 'completion report')
+                self.assertIn(('completed', 0, len(missing)), tracker.peers[receiver.peer])
+                target = Path(result['save_path']) / 'Pieces'
+                self.assertEqual((target / 'a').read_bytes(), present)
+                self.assertEqual((target / 'b').read_bytes(), missing)
+                self.assertEqual(right.read_bytes(), present)
+            finally:
+                tracker.shutdown()
+
+    def test_adopt_renamed_partial_files_paused(self):
+        import tng_library as library
+        from tng_ops import API
+        api = API('http://127.0.0.1:' + str(self.session.api_port), self.session.token)
+        with self.session.run(self.binary):
+            for kind in ('hybrid', 'v1', 'v2'):
+                with self.subTest(kind=kind):
+                    src = self.root / kind
+                    src.mkdir()
+                    one = src / 'a'
+                    one.write_bytes(os.urandom(32768))
+                    two = src / 'b'
+                    two.write_bytes(os.urandom(22000))
+                    meta = self.root / (kind + '.torrent')
+                    library.create(src, meta, kind, 16, ['http://127.0.0.1:1/private'], True, False)
+                    one = one.rename(src / 'moved')
+                    original = one.read_bytes()
+                    two.unlink()
+                    def invoke(confirm=None):
+                        return library.recover(meta, [src], self.session.data, api, confirm)
+                    first = invoke()
+                    self.assertEqual(first['status'], 'verified_preview')
+                    self.assertEqual(len(list(self.session.data.glob('torrentng-recovered-*'))), ('hybrid', 'v1', 'v2').index(kind))
+                    one.write_bytes(os.urandom(32768))
+                    self.assertRaises(ValueError, invoke, first['review'])
+                    one.write_bytes(original)
+                    result = invoke(invoke()['review'])
+                    self.assertEqual(result['status'], 'adopted_paused', result)
+                    self.assertEqual(result['native_verified_bytes'], len(original))
+                    self.assertEqual(result['payload_bytes_still_needed'], 22000)
+                    self.assertEqual(api('/api/v1/torrents/' + result['info_hash'])['state'], 'paused')
+                    self.assertRaises(ValueError, invoke)
+                    self.assertEqual(one.read_bytes(), original)
+                    self.assertFalse(two.exists())
+
     def test_seed_all_formats_without_changing_originals_or_adopting_duplicates(self):
         with self.session.run(self.binary):
             for kind in ('v1', 'hybrid', 'v2'):

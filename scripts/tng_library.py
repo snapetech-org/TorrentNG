@@ -12,6 +12,7 @@ import shutil
 import time
 import sys
 import tempfile
+import tomllib
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -180,7 +181,7 @@ def examine(metafile, roots, index=None, verify=False):
         raise ValueError('Metadata exceeds 16 MiB')
     ti = lt.load_torrent_buffer(metafile.read_bytes()).ti
     fs = ti.files()
-    paths, mapping, stamps = [], [], {}
+    paths, mapping, stamps, alternatives = [], [], {}, []
     total = missing = ambiguous = 0
     for i in range(ti.num_files()):
         n = fs.file_size(i)
@@ -203,6 +204,9 @@ def examine(metafile, roots, index=None, verify=False):
         if len(choices) != 1:
             if choices:
                 ambiguous += 1
+                if len(alternatives) < 50:
+                    alternatives.append({'wanted': name.as_posix(), 'candidate_count': len(choices),
+                                         'candidates': [str(p) for p in choices[:8]]})
             else:
                 missing += 1
             continue
@@ -223,7 +227,7 @@ def examine(metafile, roots, index=None, verify=False):
         if any(file_stamp(p) != before for p, before in stamps.items()):
             outcome = 'changed_during_check'
     return {'source': metafile.name, 'bytes': total, 'missing_files': missing, 'ambiguous_files': ambiguous,
-            'private': ti.priv(), 'status': outcome, 'paths': mapping}
+            'private': ti.priv(), 'status': outcome, 'paths': mapping, 'alternatives': alternatives}
 
 
 def native_paths(ti, raw):
@@ -289,7 +293,74 @@ def verified_subset(ti, candidates):
     return good
 
 
-def recover(metafile, roots, destination=None):
+def require_absent(api, uri):
+    if urlsplit(api.url).hostname != '127.0.0.1':
+        raise ValueError('Choose the local engine on 127.0.0.1')
+    try:
+        api(uri)
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+    else:
+        raise ValueError('Already in this library. Review the existing transfer instead.')
+
+
+def adopt_copies(api, raw, key, stage, expected, report, timeout=86400):
+    """Keep the new transfer paused, including after a failed or partial check."""
+    uri = '/api/v1/torrents/' + key
+    require_absent(api, uri)
+
+    def inspect():
+        row = api(uri)
+        files = [f for f in row['files'] if not f.get('padding')]
+        if (row['info_hash'] != key or Path(row['save_path']).resolve(strict=True) != stage
+                or len(files) != len(expected)
+                or {Path(f['path']).as_posix(): f['length'] for f in files} != expected):
+            raise ValueError('Check the saved transfer and its data folder')
+        return row, files
+
+    def receipts():
+        # The active jobs list loses fast checks before the first read.
+        events = api('/api/v1/session-events?limit=16&kind=check_requested&torrent=' + key)
+        return {e['payload']['job_id'] for e in events if e['torrent'] == key
+                and e['kind'] == 'check_requested' and e.get('payload', {}).get('job_id')}
+
+    created = api('/api/v1/torrents', 'POST',
+                  {'save_path': str(stage), 'start': False, 'torrent_b64': base64.b64encode(raw).decode()})
+    if created['info_hash'] != key or inspect()[0]['state'] != 'paused':
+        raise ValueError('Unexpected response. Check the library.')
+    prior = receipts()
+    api(uri + '/recheck', 'POST')
+    deadline = time.monotonic() + timeout
+    discovery = time.monotonic() + 15
+    fresh = set()
+    while time.monotonic() < deadline:
+        if not fresh:
+            fresh = receipts() - prior
+        if len(fresh) > 1 or (not fresh and time.monotonic() >= discovery):
+            break
+        if fresh:
+            job_id = next(iter(fresh))
+            if not job_id.startswith('recheck-' + key + '-') or not job_id.replace('-', '').isalnum():
+                break
+            job = api('/api/v1/jobs/' + job_id)
+            if job['job_id'] != job_id or job['kind'] != 'recheck_torrent' or key not in job['affected_torrents']:
+                break
+            if job['state'] in ('failed', 'cancelled'):
+                break
+            if job['state'] == 'completed':
+                row, files = inspect()
+                if row['state'] == 'paused':
+                    verified = sum(min(f['length'], max(0, f.get('verified_bytes', 0))) for f in files)
+                    return dict(report, status='adopted_paused', job_id=job['job_id'],
+                                native_verified_bytes=verified, payload_bytes_still_needed=sum(expected.values()) - verified)
+                if row['state'] != 'checking':
+                    break
+        time.sleep(0.25 if not fresh else 1)
+    raise ValueError('Could not confirm completed recheck. Inspect the local transfer.')
+
+
+def recover(metafile, roots, destination=None, api=None, confirm=None, matches=None):
     """Verify a partial library. Publish only independent copies in a new private directory."""
     start = time.monotonic()
     before = file_stamp(metafile)
@@ -302,16 +373,41 @@ def recover(metafile, roots, destination=None):
     names = native_paths(ti, raw)
     mapping = {row['wanted']: Path(row['found']) for row in result['paths']}
     found = {i: mapping[str(Path(fs.file_path(i)))] for i in names if str(Path(fs.file_path(i))) in mapping}
+    if matches is not None:
+        if file_stamp(matches)[2] > 1024 * 1024:
+            raise ValueError('Choose a mapping file up to 1 MiB')
+        config = tomllib.loads(matches.read_text(encoding='utf8'))
+        replacements = config.get('files')
+        if set(config) != {'files'} or not isinstance(replacements, dict) or not replacements:
+            raise ValueError('Expected a nonempty files table')
+        indexed = {str(Path(fs.file_path(i)).as_posix()): i for i in names}
+        for wanted, actual in replacements.items():
+            if wanted not in indexed or not isinstance(actual, str):
+                raise ValueError('Check the expected name and the mapped path')
+            candidate = Path(actual)
+            if (not candidate.is_absolute() or candidate.resolve(strict=True) != candidate
+                    or not any(candidate.is_relative_to(root) for root in roots)):
+                raise ValueError('Mapped files must be regular files under the selected roots')
+            found[indexed[wanted]] = candidate
+        if len(set(found.values())) != len(found):
+            raise ValueError('Map each original file to only one destination')
     stamps = {i: file_stamp(path) for i, path in found.items()}
     if any(stamps[i][2] != fs.file_size(i) for i in found):
         raise ValueError('Candidate size changed')
     good = verified_subset(ti, found)
     if any(file_stamp(path) != stamps[i] for i, path in found.items()):
         raise ValueError('Candidates changed while verifying')
+    if matches is not None and not {indexed[w] for w in replacements}.issubset(good):
+        raise ValueError('One or more explicit choices failed piece verification')
     size = sum(fs.file_size(i) for i in good)
     report = {'verified_files': len(good), 'verified_bytes': size, 'unresolved_files': len(names) - len(good),
               'ambiguous_files': result['ambiguous_files'], 'copied_bytes': 0,
               'verification_seconds': round(time.monotonic() - start, 3)}
+    if matches is not None:
+        report['mapped_files'] = len(replacements)
+        report['ambiguous_before_choices'] = report.pop('ambiguous_files')
+    if api and (not destination or not size):
+        raise ValueError('Choose a separate staging folder and verify at least one non-empty file')
     if destination is None or not good:
         return report
     destination = destination.resolve(strict=True)
@@ -319,6 +415,22 @@ def recover(metafile, roots, destination=None):
         raise ValueError('Select a staging directory outside the source trees')
     if shutil.disk_usage(destination).free < size:
         raise ValueError('Insufficient free space')
+    if api:
+        hashes = ti.info_hashes()
+        key = str(hashes.v1 if hashes.has_v1() else hashes.v2)
+        require_absent(api, '/api/v1/torrents/' + key)
+        expected = {name.as_posix(): fs.file_size(i) for i, name in names.items()}
+        folder = destination.stat()
+        signature = [api.scope, api.url, str(destination), folder.st_dev, folder.st_ino,
+                     [str(r) for r in roots], sorted(good), {i: str(p) for i, p in found.items()}, stamps]
+        digest = hashlib.sha256(raw)
+        digest.update(json.dumps(signature, sort_keys=True).encode())
+        report.update(info_hash=key, private=bool(ti.priv()), staging_parent=str(destination),
+                      payload_bytes=sum(expected.values()), potential_reuse_bytes=size)
+        if confirm is None:
+            return dict(report, status='verified_preview', review=digest.hexdigest())
+        if digest.hexdigest() != confirm:
+            raise ValueError('Recovery inputs changed. Review a fresh preview.')
     stage = Path(tempfile.mkdtemp(prefix='torrentng-recovered-', dir=destination))
     try:
         staged = {}
@@ -344,6 +456,13 @@ def recover(metafile, roots, destination=None):
     except BaseException:
         shutil.rmtree(stage)
         raise
+    if api:
+        # No cleanup or retries after contacting the engine. A lost response
+        # could leave a valid paused transfer pointing at this directory.
+        try:
+            return adopt_copies(api, raw, key, stage, expected, report)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            return dict(report, status='inspect_library', next='Check the transfer and staged copies before retrying.')
     return report
 
 
@@ -367,13 +486,7 @@ def seed_existing(api, metafile, root, confirm=None, timeout=24 * 3600):
     hashes = torrent.info_hashes()
     key = str(hashes.v1 if hashes.has_v1() else hashes.v2)
     uri = '/api/v1/torrents/' + key
-    try:
-        api(uri)
-    except HTTPError as exc:
-        if exc.code != 404:
-            raise
-    else:
-        raise ValueError('Already in this library. Review the existing transfer instead.')
+    require_absent(api, uri)
     names = native_paths(torrent, raw)
     paths = {i: root / name for i, name in names.items()}
     fs = torrent.files()
@@ -469,6 +582,13 @@ def main():
     seed.add_argument('root', type=Path, help='Exact save folder for the native engine')
     seed.add_argument('--desktop-config', type=Path, required=True, help='Local engine-config.toml')
     seed.add_argument('--confirm', help='Start sharing only if this preview digest still matches')
+    a = cmds.add_parser('adopt', help='Verify and stage renamed or partial files for a paused transfer')
+    a.add_argument('source', type=Path)
+    a.add_argument('roots', type=Path, nargs='+')
+    a.add_argument('--staging', type=Path, required=True)
+    a.add_argument('--matches', type=Path, help='Optional TOML file of reviewed path choices')
+    a.add_argument('--desktop-config', type=Path, required=True)
+    a.add_argument('--confirm', help='Only stage and add if this preview digest still matches')
     r = cmds.add_parser('recover')
     r.add_argument('source', type=Path, help='A single torrent file')
     r.add_argument('roots', type=Path, nargs='+')
@@ -481,17 +601,21 @@ def main():
     e.add_argument('--sample', type=int, help='Limit the number of torrent files examined')
     e.add_argument('--paths', action='store_true', help='Include potentially sensitive file paths')
     args = parser.parse_args()
-    if args.cmd == 'seed':
+    if args.cmd in ('seed', 'adopt'):
         from tng_ops import connect
         try:
-            result = seed_existing(connect(args), args.source, args.root, args.confirm)
+            if args.cmd == 'adopt':
+                roots = [p.resolve(strict=True) for p in args.roots]
+                result = recover(args.source, roots, args.staging, connect(args), args.confirm, args.matches)
+            else:
+                result = seed_existing(connect(args), args.source, args.root, args.confirm)
         except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
             message = str(exc) if type(exc) is ValueError else 'Check the metadata, local files and running engine.'
             print(json.dumps({'status': 'needs_review', 'reason': message,
                               'next': 'Check the library before retrying.' if args.confirm else 'No changes submitted.'}))
             raise SystemExit(2) from None
         print(json.dumps(result))
-        if result['status'] == 'start_requested_check_library':
+        if result['status'] in ('start_requested_check_library', 'inspect_library'):
             raise SystemExit(2)
         return
     if args.cmd == 'create':
@@ -519,6 +643,7 @@ def main():
             result = {'source': path.name, 'status': 'unreadable'}
         if not args.paths:
             result.pop('paths', None)
+            result.pop('alternatives', None)
             result.pop('source')
         counts[result['status']] += 1
         print(json.dumps({'index': n, **result}), flush=True)

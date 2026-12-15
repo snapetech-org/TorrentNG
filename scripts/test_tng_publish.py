@@ -1,5 +1,7 @@
 import importlib.util
 import os
+import signal
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -54,6 +56,33 @@ class MediaHandoff(unittest.TestCase):
                     self.media.publish(*args, apply=True)
             self.assertEqual(list(inbox.iterdir()), [])
             self.assertEqual(list(stage.iterdir()), [])
+            if not plan['same_device']:
+                # Kill a separate writer just after the first file is durable.
+                # No Python finally blocks run. Never automatically remove or
+                # promote an old staging tree on a subsequent invocation.
+                program = """
+import os, signal, sys
+from argparse import Namespace
+from pathlib import Path
+import tng_ops, tng_publish
+metadata, source, stage, inbox, config = map(Path, sys.argv[1:])
+api = tng_ops.connect(Namespace(desktop_config=config))
+sync = os.fsync
+def interrupt(fd):
+    sync(fd)
+    os.kill(os.getpid(), signal.SIGKILL)
+os.fsync = interrupt
+tng_publish.publish(api, metadata, source, stage, inbox, apply=True)
+"""
+                child = subprocess.run([sys.executable, '-c', program, metadata, source, stage, inbox,
+                                        self.server.config], cwd=Path(__file__).parent,
+                                       capture_output=True, timeout=30)
+                self.assertEqual(child.returncode, -signal.SIGKILL, child.stderr)
+                self.assertFalse(list(inbox.iterdir()))
+                abandoned, = stage.iterdir()
+                self.assertTrue(abandoned.name.startswith('.tng-'))
+                self.assertEqual(len([f for f in abandoned.rglob('*') if f.is_file()]), 1)
+                self.assertEqual(payload.read_bytes(), b'F' * 33001)
             sub.write_bytes(b'?' * 21)
             with self.assertRaises(ValueError):
                 self.media.publish(*args, apply=True)
@@ -66,7 +95,7 @@ class MediaHandoff(unittest.TestCase):
             self.assertFalse((target / payload.name).samefile(payload))
             self.assertEqual((target / sub.name).read_bytes(), sub.read_bytes())
             self.assertRaises(FileExistsError, self.media.publish, *args, apply=True)
-            self.assertEqual(list(stage.iterdir()), [])
+            self.assertEqual(list(stage.iterdir()), [] if plan['same_device'] else [abandoned])
 
     def test_local_hybrid(self):
         self.check_copy(self.root, 'hybrid')

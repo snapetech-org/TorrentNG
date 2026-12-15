@@ -107,7 +107,50 @@ running client and sends no announces. Actual network savings depend on the
 recheck, shared pieces and changes to the data. Stop any competing writer
 before using recovered data in a live session.
 
+### Add the recovered files to Desktop
+
+Open **Tools → Adopt a partial download** with the local engine running.
+Select a torrent, source tree and a separate existing staging folder.
+Preview reports the maximum reusable bytes. Stop competing writers.
+Confirmation verifies the preview digest, creates independent copies,
+adds a new paused transfer, and checks it using the native engine. The
+original tree may have renamed or missing files. Ambiguous matches are
+left out. The tool refuses an existing transfer with the same hash.
+
+For the equivalent CLI flow, run this command once and repeat it with
+`--confirm` followed by the returned `review` digest.
+
+```sh
+python3 scripts/tng_library.py adopt /export/one.torrent /archive --staging /new-downloads --desktop-config /private/engine-config.toml
+```
+
+To choose among same-size matches, use `rehearse --scan --paths` locally.
+The `alternatives` list shows up to eight candidate paths for each of the
+first 50 ambiguous names. Save a private TOML file and select it under
+**Optional file choices** or pass it to `adopt --matches`. Use the exact
+`wanted` value on the left and an absolute path under a selected source
+root on the right.
+
+```toml
+[files]
+"Album/01.wav" = "/archive/renamed.wav"
+```
+
+Explicit choices must pass piece verification. Links and out-of-tree
+paths are refused. Changing a file selection invalidates the preview.
+
+Compare `native_verified_bytes` with `payload_bytes_still_needed`.
+These are payload counts after the recheck. Actual traffic also depends
+on padding, piece boundaries, retries and protocol overhead. The transfer
+stays paused. If the tool loses the server reply, check Desktop before
+retrying. A staged directory may already belong to the new transfer.
+
 ## Publish a verified copy to a media inbox
+
+A process killed before publication can leave a partial `.tng-*` directory
+in the private staging folder. A retry creates a fresh copy. It never
+promotes or removes the abandoned tree. Review stale copies separately
+when no writer is active. After a lost response, check the inbox first.
 
 On Linux, run the following on the same host and in the same filesystem
 namespace as a native TorrentNG daemon. Use its actual save path for
