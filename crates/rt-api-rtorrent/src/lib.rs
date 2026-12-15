@@ -1771,6 +1771,7 @@ mod tests {
             files: Vec::new(),
         };
         let file = EngineTorrentFile {
+            padding: false,
             index: 0,
             path: "large.bin".to_owned(),
             length: u64::MAX,
@@ -2328,6 +2329,7 @@ mod tests {
             creation_date: None,
             files: vec![
                 EngineTorrentFile {
+                    padding: false,
                     index: 0,
                     path: "disc/a.bin".to_owned(),
                     length: 16,
@@ -2337,6 +2339,7 @@ mod tests {
                     wanted: true,
                 },
                 EngineTorrentFile {
+                    padding: false,
                     index: 1,
                     path: "disc/b.bin".to_owned(),
                     length: 32,
@@ -2376,6 +2379,7 @@ mod tests {
             RtValue::Int(8)
         );
         let empty = EngineTorrentFile {
+            padding: false,
             index: 2,
             path: "disc/empty.bin".to_owned(),
             length: 0,

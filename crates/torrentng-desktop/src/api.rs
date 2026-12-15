@@ -268,7 +268,10 @@ impl Client {
     }
 
     pub async fn detail(&self, hash: &str) -> Result<TorrentDetail, ApiError> {
-        Self::json(self.req(Method::GET, &format!("/api/v1/torrents/{hash}"))).await
+        let mut detail: TorrentDetail =
+            Self::json(self.req(Method::GET, &format!("/api/v1/torrents/{hash}"))).await?;
+        detail.files.retain(|f| !f.padding);
+        Ok(detail)
     }
 
     /// `action` is one of `start`, `stop`, `recheck`, `reannounce`.

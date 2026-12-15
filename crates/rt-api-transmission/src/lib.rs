@@ -4629,6 +4629,7 @@ mod tests {
             creation_date: None,
             files: vec![
                 EngineTorrentFile {
+                    padding: false,
                     index: 0,
                     path: "one.bin".into(),
                     length: 100,
@@ -4638,6 +4639,7 @@ mod tests {
                     wanted: true,
                 },
                 EngineTorrentFile {
+                    padding: false,
                     index: 1,
                     path: "two.mkv".into(),
                     length: 200,

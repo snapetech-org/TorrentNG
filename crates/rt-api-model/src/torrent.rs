@@ -60,6 +60,8 @@ pub struct TorrentDetail {
 /// Single file within a torrent.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FileInfo {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub padding: bool,
     pub file_index: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_bytes: Option<u64>,

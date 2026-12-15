@@ -511,7 +511,7 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
               // incomplete - trust that over a stale/uninitialized
               // per-file chunk count (observed showing 0% for files that
               // are actually done).
-              const fp = t.complete && f.priority !== 0
+              const fp = f.verified_bytes === undefined && t.complete && f.priority !== 0
                 ? 100
                 : f.size_chunks > 0 ? (f.completed_chunks / f.size_chunks) * 100 : 100
               const priority = f.priority === 0 ? 'Skipped' : f.priority >= 2 ? 'High' : 'Normal'

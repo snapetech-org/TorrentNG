@@ -1498,6 +1498,7 @@ pub async fn get_torrent(
                     .files
                     .into_iter()
                     .map(|file| FileInfo {
+                        padding: file.padding,
                         verified_bytes: file.verified_bytes(meta.piece_length, &meta.piece_states),
                         file_index: file.index,
                         path: file.path,
@@ -2932,6 +2933,7 @@ pub async fn list_torrent_files(
                 .files
                 .into_iter()
                 .map(|file| FileInfo {
+                    padding: file.padding,
                     verified_bytes: file.verified_bytes(meta.piece_length, &meta.piece_states),
                     file_index: file.index,
                     path: file.path,
@@ -13816,6 +13818,7 @@ mod tests {
             created_by: None,
             creation_date: None,
             files: vec![rt_engine::EngineTorrentFile {
+                padding: false,
                 index: 0,
                 path: "detail.bin".to_owned(),
                 length: 1024,
@@ -13829,6 +13832,7 @@ mod tests {
         large_meta
             .files
             .extend((0..200).map(|idx| rt_engine::EngineTorrentFile {
+                padding: false,
                 index: idx + 1,
                 path: format!("dir/{idx}/large-detail-file-{idx}.bin"),
                 length: 1024,

@@ -10126,6 +10126,7 @@ mod tests {
             creation_date: None,
             files: vec![
                 EngineTorrentFile {
+                    padding: false,
                     index: 0,
                     path: "one.bin".to_owned(),
                     length: 100,
@@ -10135,6 +10136,7 @@ mod tests {
                     wanted: true,
                 },
                 EngineTorrentFile {
+                    padding: false,
                     index: 1,
                     path: "two.bin".to_owned(),
                     length: 200,
@@ -10157,6 +10159,7 @@ mod tests {
     #[test]
     fn qbit_file_projection_reports_actual_progress_for_unwanted_files() {
         let file = EngineTorrentFile {
+            padding: false,
             index: 0,
             path: "skipped.bin".into(),
             length: 100,

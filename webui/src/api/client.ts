@@ -986,6 +986,7 @@ export interface TrackerPatch {
 }
 
 export interface TorrentFile {
+  verified_bytes?: number
   index: number
   path: string
   size_bytes: number
@@ -1004,6 +1005,7 @@ interface FilesResponse {
 }
 
 interface TorrentNgTorrentFile {
+  padding?: boolean
   verified_bytes?: number
   file_index?: number
   index?: number
@@ -1016,7 +1018,7 @@ interface TorrentNgTorrentFile {
 async function torrentNgTorrentFiles(hash: string): Promise<TorrentFile[]> {
   const body = await get<FilesResponse | TorrentNgTorrentFile[]>(`/torrents/${hash}/files`)
   const files = (Array.isArray(body) ? body : body.files) as Array<TorrentFile | TorrentNgTorrentFile>
-  return files.map(file => {
+  return files.filter(file => !('padding' in file && file.padding)).map(file => {
     const size = file.size_bytes ?? ('length' in file ? file.length ?? 0 : 0)
     return {
       index: file.index ?? ('file_index' in file ? file.file_index ?? 0 : 0),
@@ -1024,6 +1026,7 @@ async function torrentNgTorrentFiles(hash: string): Promise<TorrentFile[]> {
       size_bytes: size,
       // Native verified bytes preserve the exact fraction even for a short
       // final piece. Bridge reports its own pair of chunk counters.
+      verified_bytes: file.verified_bytes,
       completed_chunks: 'completed_chunks' in file ? file.completed_chunks : file.verified_bytes ?? 0,
       size_chunks: 'size_chunks' in file ? file.size_chunks : size,
       priority: file.priority,

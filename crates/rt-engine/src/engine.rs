@@ -11453,6 +11453,7 @@ fn metadata_from_meta(meta: &TorrentMeta) -> EngineTorrentMetadata {
                 .files
                 .iter()
                 .map(|file| EngineTorrentFile {
+                    padding: file.pad,
                     index: file.index,
                     path: file.path.as_display(),
                     length: file.length,
@@ -11478,6 +11479,7 @@ fn metadata_from_meta(meta: &TorrentMeta) -> EngineTorrentMetadata {
                 .files
                 .iter()
                 .map(|file| EngineTorrentFile {
+                    padding: file.pad,
                     index: file.index,
                     path: file.path.as_display(),
                     length: file.length,
@@ -11510,6 +11512,7 @@ fn metadata_from_meta(meta: &TorrentMeta) -> EngineTorrentMetadata {
                     .files
                     .iter()
                     .map(|file| EngineTorrentFile {
+                        padding: file.pad,
                         index: file.index,
                         path: file.path.as_display(),
                         length: file.length,

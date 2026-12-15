@@ -211,6 +211,7 @@ pub struct PreparedTorrentTaskData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineTorrentFile {
+    pub padding: bool,
     pub index: u32,
     pub path: String,
     pub length: u64,
@@ -259,6 +260,7 @@ impl EngineTorrentFile {
 fn file_progress_counts_verified_overlaps_only() {
     use EnginePieceState::{Complete, Missing, Partial};
     let file = EngineTorrentFile {
+        padding: false,
         index: 1,
         path: "data".into(),
         length: 155,

@@ -344,7 +344,7 @@ function FileRow({ file, torrentComplete, busy, renaming, name, onName, onRename
   // as fully complete can't itself be incomplete - trust that over a
   // stale/uninitialized per-file chunk count (observed showing 0% for files
   // that are actually done).
-  const pct = torrentComplete && file.priority !== 0
+  const pct = file.verified_bytes === undefined && torrentComplete && file.priority !== 0
     ? 100
     : file.size_chunks ? Math.round((file.completed_chunks / file.size_chunks) * 100) : 100
   const priority = file.priority === 0

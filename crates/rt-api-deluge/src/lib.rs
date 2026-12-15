@@ -4569,6 +4569,7 @@ mod tests {
         entry.amount_left = 125;
         let files = vec![
             EngineTorrentFile {
+                padding: false,
                 index: 0,
                 path: "one.bin".into(),
                 length: 100,
@@ -4578,6 +4579,7 @@ mod tests {
                 wanted: true,
             },
             EngineTorrentFile {
+                padding: false,
                 index: 1,
                 path: "two.bin".into(),
                 length: 200,
