@@ -98,3 +98,49 @@ as a new baseline, use a new ledger after confirming the values.
 
 Zero follows server defaults. Playback affects transfer rates. Verification,
 disk scheduling and storage moves remain under the engine's own controls.
+
+## Choose a server and check what an integration can see
+
+Use `scripts/tng_targets.py` for multiple native servers. Keep a private TOML
+file on the machine running the command. Relative token paths resolve against
+that file. The storage and compatibility checks require a full API token.
+The optional inbox token confines the actual submission to its assigned
+destination. Keep the full token out of any untrusted automation environment.
+
+```toml
+[target.home]
+url = "http://127.0.0.1:8080"
+token_file = "home.token"
+destination = "/home/me/Downloads"
+
+[target.nas]
+url = "https://nas.example.org"
+token_file = "nas.token"
+inbox_file = "nas-inbox.token"
+destination = "/data/inbox"
+reserve_bytes = 10737418240
+```
+
+```sh
+python3 scripts/tng_targets.py /private/targets.toml list
+python3 scripts/tng_targets.py /private/targets.toml compare nas
+python3 scripts/tng_targets.py /private/targets.toml send nas sample.torrent
+python3 scripts/tng_targets.py /private/targets.toml send nas sample.torrent --apply
+```
+
+`list` reports count, destination and available space per machine. `compare`
+reads every page of the native and qBittorrent-compatible lists. It checks
+identities, categories, tags and save paths and returns only counts and
+status. On a discrepancy or concurrent change it exits nonzero. Repeat
+on a quiet library. The compatibility pages have no common revision.
+External path mappings and a media manager's own import behavior need
+separate tests.
+
+Only `send` needs the optional Python libtorrent bindings described in
+[Library tools](LIBRARY_TOOLS.md). It parses the local file offline, checks
+the exact configured storage root, requires space for the full payload and
+reserve, and checks for an existing hash. Preview does not upload the file.
+A submission with `--apply` stays paused. It checks the returned identity,
+state and path and never switches destinations. If the result is
+`unconfirmed_check_target`, inspect that server before retrying. No file
+space is reserved on the server by this preflight.
