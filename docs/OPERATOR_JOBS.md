@@ -491,12 +491,39 @@ one with `torrentngd automation retry RECEIPT`. The worker rejects
 this during a submission. Completed watch and feed receipts
 survive restart and torrent removal. Changing a job ID creates new receipts.
 
+### Live changes and one-off limits
+
+For a standalone daemon, set `TORRENTNG_AUTOMATION_RELOAD=1` alongside
+`TORRENTNG_AUTOMATION_FILE` before startup to opt into live updates.
+Keep the file and its directory private. Anyone who can change them can
+change the work the daemon performs. Replace it atomically. The worker
+reads the bounded file between passes and validates changes before use.
+If the file disappears or cannot be validated, new jobs pause. The last
+valid rate policy remains in effect, including its expiration. A valid
+replacement resumes jobs with existing receipts. Work already submitted
+can still finish. An invalid plan at startup prevents launch.
+
+In Desktop, choose **Automation → Start a new timer when I save**.
+Set a duration in minutes and a speed in KiB/s for at least one direction.
+The deadline starts on save and survives restarts. Editing another rule
+leaves that deadline unchanged. Remove the timer and save to cancel it.
+A timer combines with weekly windows using the lowest positive limit in
+each direction. When the last active window ends, the worker restores the
+previous speed settings unless it detected a manual change. Check that
+restoration took effect before disabling automation altogether.
+
+For the same policy in a server plan, add a top-level `temporary` object
+with `download_kib`, `upload_kib` and `expires_at` (UTC Unix seconds).
+A zero rate leaves that direction unlimited by this timer. A deadline in
+the past has no effect. Expiry is checked between worker passes.
+
 ### Weekly calendar and saved feeds
 
 Open **Automation** while using a local engine. Add a time window, choose
 weekdays, set a time zone such as `America/Regina` and enter upload and
 download limits. Validate and save, then enable the local automation
-schedule in Settings. Restart the engine to reload subsequent edits.
+schedule in Settings. Desktop enables live updates when it starts a local
+engine with automation enabled. Later saves apply between worker runs.
 Desktop writes a private `automation.json` next to its engine configuration.
 The daemon checks the proposed file before Desktop replaces the old one.
 The editor preserves existing jobs and the original `quiet` window.

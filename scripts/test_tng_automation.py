@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -36,6 +37,58 @@ class Feed(BaseHTTPRequestHandler):
 
 @unittest.skipUnless(os.environ.get("TORRENTNGD_BIN"), "set TORRENTNGD_BIN")
 class Automation(unittest.TestCase):
+    def test_live_reload_deadline_and_invalid_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = Session(root / "client")
+            config = root / "automation.json"
+            binary = Path(os.environ["TORRENTNGD_BIN"])
+
+            def publish(value):
+                pending = root / "pending"
+                pending.write_text(json.dumps(value))
+                pending.replace(config)
+
+            def temporary(limit, duration):
+                publish(
+                    {
+                        "temporary": {
+                            "download_kib": limit,
+                            "upload_kib": 0,
+                            "expires_at": int(time.time()) + duration,
+                        }
+                    }
+                )
+
+            publish({})
+            env = {"TORRENTNG_AUTOMATION_FILE": str(config), "TORRENTNG_AUTOMATION_RELOAD": "1"}
+            with patch.dict(os.environ, env):
+                with session.run(binary):
+                    before = session.call(LIMITS)
+                    temporary(72, 120)
+                    wait_for(lambda: session.call(LIMITS)["download_limit"] == 72 * 1024, "live cap")
+                    publish({"bad_field": "private"})
+                    time.sleep(3)
+                    self.assertEqual(session.call(LIMITS)["download_limit"], 72 * 1024)
+                    temporary(21, 8)
+                    wait_for(lambda: session.call(LIMITS)["download_limit"] == 21 * 1024, "replacement")
+                with session.run(binary):
+                    wait_for(lambda: session.call(LIMITS) == before, "expiry through restart")
+                    with closing(
+                        sqlite3.connect(session.config.parent / "state/automation.sqlite")
+                    ) as ledger:
+                        wait_for(
+                            lambda: not ledger.execute("SELECT 1 FROM quiet").fetchall(),
+                            "expiry acknowledged in ledger",
+                            1,
+                        )
+                    temporary(80, 120)
+                    wait_for(lambda: session.call(LIMITS)["download_limit"] == 80 * 1024, "second cap")
+                    session.call(LIMITS, "PUT", {"download_limit": 50000})
+                    publish({})
+                    time.sleep(3)
+                    self.assertEqual(session.call(LIMITS)["download_limit"], 50000)
+
     def test_restart_and_manual_override(self):
         with tempfile.TemporaryDirectory() as temp, HTTPServer(("127.0.0.1", 0), Feed) as server:
             server.auth = []

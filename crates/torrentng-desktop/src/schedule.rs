@@ -82,6 +82,16 @@ pub struct Schedule {
     pending: Option<Receiver<Result<Outcome, String>>>,
     feed: String,
     name: String,
+    timer: bool,
+    duration: u32,
+    down: u32,
+    up: u32,
+}
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 impl Schedule {
     pub fn open(&mut self, local: &LocalConfig) {
@@ -92,6 +102,9 @@ impl Schedule {
         *self = Self {
             open: true,
             local: local.clone(),
+            duration: 60,
+            down: 4096,
+            up: 512,
             ..Default::default()
         };
         match read(&file(local)) {
@@ -160,7 +173,55 @@ impl Schedule {
             Ok(Outcome::Rows(rows))
         });
     }
+    fn serialize_plan(&self, start: u64) -> Result<Vec<u8>, String> {
+        let mut plan = self.plan.clone();
+        if self.timer {
+            if self.duration == 0 || (self.down == 0 && self.up == 0) {
+                return Err("Set a duration and at least one nonzero speed.".into());
+            }
+            plan["temporary"] = json!({"expires_at":start+u64::from(self.duration)*60,"download_kib":self.down,"upload_kib":self.up});
+        }
+        serde_json::to_vec_pretty(&plan).map_err(|_| "Could not save the schedule.".into())
+    }
     fn edit(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.heading("Temporary speed limit");
+        if let Some(until) = self.plan["temporary"]["expires_at"].as_u64() {
+            let seconds = until.saturating_sub(now());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if seconds > 0 {
+                    format!(
+                        "{} min left · ↓ {} KiB/s · ↑ {} KiB/s",
+                        seconds.div_ceil(60),
+                        self.plan["temporary"]["download_kib"],
+                        self.plan["temporary"]["upload_kib"]
+                    )
+                } else {
+                    "Timer expired".to_owned()
+                });
+                if ui.button("Remove timer on save").clicked() {
+                    if let Some(plan) = self.plan.as_object_mut() {
+                        plan.remove("temporary");
+                    }
+                    self.timer = false;
+                }
+            });
+        }
+        ui.checkbox(&mut self.timer, "Start a new timer when I save");
+        if self.timer {
+            ui.horizontal_wrapped(|ui| {
+                for (name, v, min, suffix) in [
+                    ("Duration", &mut self.duration, 1, " min"),
+                    ("Download", &mut self.down, 0, " KiB/s"),
+                    ("Upload", &mut self.up, 0, " KiB/s"),
+                ] {
+                    let id = ui.label(name).id;
+                    ui.add(egui::DragValue::new(v).range(min..=u32::MAX).suffix(suffix))
+                        .labelled_by(id);
+                }
+            });
+            ui.weak("Enable local automation to apply the timer. Expiry restores the previous speeds unless you changed them.");
+        }
+        ui.separator();
         ui.heading("Weekly speed limits");
         ui.label("Windows may cross midnight. The lowest nonzero limit wins in each direction. Zero means unlimited.");
         if self.plan.get("quiet").is_some() {
@@ -319,7 +380,13 @@ impl Schedule {
             });
         }
         if ui.button("Validate and save schedule").clicked() {
-            let bytes = serde_json::to_vec_pretty(&self.plan).expect("JSON value");
+            let bytes = match self.serialize_plan(now()) {
+                Ok(bytes) => bytes,
+                Err(msg) => {
+                    self.notice = msg;
+                    return;
+                }
+            };
             let previous = self.original.clone();
             self.work(ctx, move |local| {
                 save(local, &bytes, &previous)?;
@@ -339,9 +406,14 @@ impl Schedule {
                             format!("{} recent results", self.items.len())
                         }
                         Ok(Ok(Outcome::Saved(bytes))) => {
+                            self.plan = serde_json::from_slice(&bytes).expect("validated schedule");
                             self.original = bytes;
-                            "Saved. Enable the schedule in Settings and restart the local engine."
-                                .into()
+                            self.timer = false;
+                            if self.local.automation {
+                                "Saved. The local engine checks for changes between runs.".into()
+                            } else {
+                                "Saved. Enable the local schedule in Settings to run it.".into()
+                            }
                         }
                         Ok(Ok(Outcome::Released)) => {
                             self.items.clear();
@@ -394,6 +466,26 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn temporary_timer_is_fixed_at_save_and_not_extended_on_ordinary_edits() {
+        let mut draft = Schedule {
+            timer: true,
+            duration: 5,
+            down: 17,
+            up: 0,
+            plan: json!({}),
+            ..Default::default()
+        };
+        let first: Value = serde_json::from_slice(&draft.serialize_plan(100).unwrap()).unwrap();
+        assert_eq!(first["temporary"]["expires_at"], 400);
+        draft.timer = false;
+        draft.plan = first;
+        let saved: Value = serde_json::from_slice(&draft.serialize_plan(175).unwrap()).unwrap();
+        assert_eq!(saved["temporary"]["expires_at"], 400);
+        draft.timer = true;
+        draft.down = 0;
+        assert!(draft.serialize_plan(175).is_err());
+    }
     #[test]
     fn calendar_rejects_invalid_times_and_stale_writes() {
         let Ok(binary) = std::env::var("TORRENTNGD_BIN") else {

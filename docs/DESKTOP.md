@@ -38,12 +38,16 @@ and verify against `SHA256SUMS-<tag>.txt`.
 | Debian / Ubuntu | `torrentng-desktop_<version>_{amd64,arm64}.deb` | `sudo apt install ./torrentng-desktop_*.deb` |
 | Any Linux | `torrentng-desktop-<tag>-linux-{x86_64,aarch64}.tar.gz` | Extract and run `torrentng-desktop`. |
 | macOS (Apple silicon) | `torrentng-desktop-<tag>-macos-aarch64.dmg` | Drag **TorrentNG** to Applications. |
-| Windows | `torrentng-desktop-<tag>-windows-x86_64.zip` | Extract and run `TorrentNG.exe`. |
+| macOS (Apple silicon, signed releases) | `torrentng-desktop-<tag>-macos-aarch64.pkg` | Check the publisher and open the installer. |
+| Windows | `torrentng-desktop-<tag>-windows-x86_64-install.exe` | Check the publisher and install for your account. |
+| Windows portable | `torrentng-desktop-<tag>-windows-x86_64.zip` | Extract and run `TorrentNG.exe`. |
 
 Every bundle contains the matching `torrentngd`, so Local mode works with no
 extra setup. Linux needs a working OpenGL/EGL driver (`libgl1`/`libegl1`) and
-`libxkbcommon`; Wayland and X11 are both supported. The macOS build is only
-ad-hoc signed (not notarised): on first launch use right-click → Open.
+`libxkbcommon`; Wayland and X11 are both supported. Development builds on macOS can use
+ad hoc signing. A trusted release requires notarization and a stapled ticket.
+Check the [signing instructions](../packaging/desktop/SIGNING.md) before
+installing. The presence of an installer alone gives no publisher assurance.
 
 ### Portable Linux upgrades
 
@@ -288,12 +292,11 @@ examples in the jobs guide.
   an idle library causes no redraws.
 - **Engine isolation.** The engine is a separate child process, so a UI crash
   cannot corrupt torrent state and the guarantees in
-  [CRASH_SAFETY.md](CRASH_SAFETY.md) are unchanged. Quitting the local app sends
-  `SIGTERM` (Windows: terminates) and waits up to 15 s for a clean stop. If the
-  app itself is killed, the next launch finds the engine it left behind (a
-  `engine.pid` record with that launch's token) and stops it, but only if the
-  process still answers with that token, so an unrelated `torrentngd` is never
-  touched.
+  [CRASH_SAFETY.md](CRASH_SAFETY.md) are unchanged. Quitting the local app closes
+  a private pipe and waits up to 15 seconds for the engine to stop cleanly.
+  The pipe also closes if Desktop is killed. At the next launch the app
+  checks any remaining `engine.pid` record and only stops the process if it
+  still answers with that launch's token.
 
 ### Measured footprint
 
@@ -316,17 +319,18 @@ small torrents need a larger cap than the 256 MB default.
 
 ## Current limits
 
-Desktop v1 covers the day-to-day loop: add, start/stop, recheck, reannounce,
-remove (optionally with data), search, status filters, sorting, and a detail
-dock with General / Files / Trackers. Not in v1:
+Desktop covers adding, starting, pausing, checking, reannouncing and removing
+transfers. It includes search, filters, sorting, file selection and tracker
+controls. For time-limited speed changes, open **Automation**, set a timer
+and [enable the local schedule](OPERATOR_JOBS.md#live-changes-and-one-off-limits).
 
-- Connecting to a **WebUI Bridge** (`torrentng`): the app speaks the native
-  `torrentngd` API only. Use the browser WebUI that the bridge serves.
+- Desktop speaks the native `torrentngd` API. For **WebUI Bridge** use
+  the browser interface served by the bridge.
 - Use the WebUI or engine configuration to manage RSS and workflow definitions,
   ratio groups, server storage policies and crash-safety settings.
 - System tray, start-at-login and platform-specific handling of file associations
   vary by package. See the installation instructions above.
-- Signed/notarised macOS and Windows installers.
+- Production signatures depend on the signing identities available to each release.
 
 ## Build from source
 

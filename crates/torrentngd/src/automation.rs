@@ -28,6 +28,14 @@ pub(crate) struct Plan {
     quiet: Option<Quiet>,
     #[serde(default)]
     calendar: Vec<Quiet>,
+    temporary: Option<Temporary>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Temporary {
+    expires_at: i64,
+    download_kib: u32,
+    upload_kib: u32,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,15 +180,25 @@ impl Plan {
     }
     fn read(path: &Path) -> Result<Self> {
         let raw = rt_storage::read_file_no_follow_limited(path, 256 * 1024)?;
+        Self::parse(&raw)
+    }
+    fn parse(raw: &[u8]) -> Result<Self> {
         // Keep feed credentials and paths out of startup errors.
-        let plan: Self = serde_json::from_slice(&raw)
+        let plan: Self = serde_json::from_slice(raw)
             .map_err(|e| anyhow::anyhow!("invalid automation settings at line {}", e.line()))?;
         plan.validate()?;
         Ok(plan)
     }
     fn target(&self, now: Timestamp) -> Result<Option<Value>> {
         // The tightest nonzero cap wins independently in each direction.
-        let mut active: Option<Value> = None;
+        let mut active = self
+            .temporary
+            .as_ref()
+            .filter(|t| now.as_second() < t.expires_at)
+            .map(|t| {
+                json!({"speed_limits_mode":true,"download_limit":i64::from(t.download_kib)*1024,
+                            "upload_limit":i64::from(t.upload_kib)*1024})
+            });
         for q in self.quiet.iter().chain(&self.calendar) {
             if !q.active(now)? {
                 continue;
@@ -201,6 +219,13 @@ impl Plan {
         Ok(active)
     }
     fn validate(&self) -> Result<()> {
+        if let Some(t) = &self.temporary {
+            ensure!(
+                t.expires_at > 0 && (t.upload_kib > 0 || t.download_kib > 0),
+                "invalid temporary limit"
+            );
+            Timestamp::from_second(t.expires_at)?;
+        }
         ensure!(self.jobs.len() <= 32, "too many automation jobs");
         let mut ids = HashSet::new();
         for j in &self.jobs {
@@ -265,6 +290,15 @@ impl Plan {
         }
         Ok(())
     }
+    fn workflow_ids(&self) -> Vec<String> {
+        self.jobs
+            .iter()
+            .filter_map(|j| match &j.task {
+                Task::Workflow { rule } => Some(rule.clone()),
+                _ => None,
+            })
+            .collect()
+    }
     pub(crate) fn launch(
         self,
         mut state: rt_api_native::AppState,
@@ -278,14 +312,7 @@ impl Plan {
         let api = Api {
             router: rt_api_native::build_router(state),
             token,
-            workflow_ids: self
-                .jobs
-                .iter()
-                .filter_map(|j| match &j.task {
-                    Task::Workflow { rule } => Some(rule.clone()),
-                    _ => None,
-                })
-                .collect(),
+            workflow_ids: self.workflow_ids(),
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let runtime = tokio::runtime::Handle::current();
@@ -340,6 +367,12 @@ impl Api {
         }
         let response = self.router.clone().oneshot(req).await.unwrap();
         ensure!(response.status().is_success(), "job rejected");
+        // Successful control writes (including speed limits) return 204.
+        // Treating that as a JSON error left a stale override in the ledger
+        // and could suppress the very next timer as a manual change.
+        if response.status() == axum::http::StatusCode::NO_CONTENT {
+            return Ok(Value::Null);
+        }
         let raw = to_bytes(response.into_body(), 1024 * 1024).await?;
         Ok(serde_json::from_slice(&raw)?)
     }
@@ -372,7 +405,9 @@ pub(crate) fn inspect(root: &Path, args: &[String]) -> Result<()> {
             println!(
                 "{} jobs, {} windows",
                 plan.jobs.len(),
-                plan.calendar.len() + usize::from(plan.quiet.is_some())
+                plan.calendar.len()
+                    + usize::from(plan.quiet.is_some())
+                    + usize::from(plan.temporary.is_some())
             );
             return Ok(());
         }
@@ -501,11 +536,53 @@ impl Runner {
         }
         Ok(())
     }
-    async fn run(mut self, plan: Plan) {
+    fn reload(
+        &mut self,
+        path: &Path,
+        plan: &mut Plan,
+        digest: &mut Option<[u8; 32]>,
+    ) -> Result<()> {
+        let bytes = rt_storage::read_file_no_follow_limited(path, 256 * 1024)?;
+        let fingerprint: [u8; 32] = Sha256::digest(&bytes).into();
+        if *digest == Some(fingerprint) {
+            return Ok(());
+        }
+        let next = Plan::parse(&bytes)?;
+        self.api.workflow_ids = next.workflow_ids();
+        // Never carry a watch-folder stability observation to a new plan.
+        self.seen.clear();
+        *plan = next;
+        *digest = Some(fingerprint);
+        Ok(())
+    }
+    async fn run(mut self, mut plan: Plan) {
+        let source = std::env::var_os("TORRENTNG_AUTOMATION_FILE")
+            .map(PathBuf::from)
+            .filter(|_| std::env::var("TORRENTNG_AUTOMATION_RELOAD").as_deref() == Ok("1"));
+        let mut digest = None;
+        let mut invalid = false;
         loop {
+            if let Some(path) = &source {
+                let error = self.reload(path, &mut plan, &mut digest).is_err();
+                if error && !invalid {
+                    self.seen.clear();
+                    tracing::warn!(
+                        "automation reload refused, jobs suspended until a valid file returns"
+                    );
+                } else if !error && invalid {
+                    tracing::info!("automation plan valid, jobs resumed");
+                }
+                invalid = error;
+            }
             let now = Timestamp::now();
             if self.quiet(&plan, now).await.is_err() {
                 tracing::warn!("could not reconcile scheduled speed limits");
+            }
+            // Keep the last valid rate policy including expiration, but
+            // never submit work using a deleted or invalid plan.
+            if invalid {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
             }
             for job in &plan.jobs {
                 if self.tick(job, now.as_second()).await.is_err() {
@@ -807,6 +884,28 @@ fn feed_items(text: &str) -> Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn temporary_cap_expires_on_the_boundary_and_combines_with_calendar() {
+        let now: Timestamp = "2026-03-09T06:00:00Z".parse().unwrap();
+        let plan: Plan=serde_json::from_value(json!({
+            "temporary":{"expires_at":now.as_second()+1,"download_kib":16,"upload_kib":40},
+            "calendar":[{"timezone":"UTC","days":[1],"start":"05:00","end":"08:00","download_kib":0,"upload_kib":20}]
+        })).unwrap();
+        plan.validate().unwrap();
+        let active = plan.target(now).unwrap().unwrap();
+        assert_eq!(active["download_limit"], 16384);
+        assert_eq!(active["upload_limit"], 20480);
+        let end = plan
+            .target(Timestamp::from_second(now.as_second() + 1).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(end["download_limit"], 0);
+        assert_eq!(end["upload_limit"], 20480);
+        assert!(
+            Plan::parse(br#"{"temporary":{"expires_at":0,"upload_kib":0,"download_kib":0}}"#)
+                .is_err()
+        );
+    }
     #[test]
     fn calendar_combines_limits_and_rejects_invalid_conditions() {
         let first = json!({"timezone":"UTC","days":[1],"start":"05:00","end":"08:00","download_kib":0,"upload_kib":30});

@@ -271,6 +271,7 @@ pub(crate) async fn launch(local: &LocalConfig, practice: bool) -> Result<LocalE
         command.env_remove("TORRENTNG_AUTOMATION_FILE");
     } else if local.automation {
         command.env("TORRENTNG_AUTOMATION_FILE", crate::schedule::file(local));
+        command.env("TORRENTNG_AUTOMATION_RELOAD", "1");
     }
     let mut child = command
         .env("TORRENTNGD_CONFIG", &cfg_path)
