@@ -131,6 +131,17 @@ pub(crate) fn path_identity(path: &Path) -> io::Result<FileIdentity> {
     Ok(FileIdentity {})
 }
 
+/// Open an exclusive process lease without following symbolic links.
+/// Keep the file in place. Unlinking an open lease would allow a second owner.
+pub fn acquire_lease(path: &Path) -> io::Result<File> {
+    let f = open_path_no_follow(path, true, true)?;
+    f.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
+        std::fs::TryLockError::Error(e) => e,
+    })?;
+    Ok(f)
+}
+
 pub(crate) fn open_path_no_follow(path: &Path, write: bool, create: bool) -> io::Result<File> {
     #[cfg(unix)]
     {

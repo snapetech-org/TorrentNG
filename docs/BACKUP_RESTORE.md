@@ -155,3 +155,38 @@ If import output is wrong:
 
 Do not delete the old client state until the TorrentNG client has passed a
 restart, list, tracker, and sample recheck certification cycle.
+
+## Select a staged library or roll back
+
+Desktop Tools offers **Import an existing library**, **Switch libraries** and
+**Roll back library**. Select the source client's metadata folder, a download
+root and a fresh staging directory. The preview compares the source with a
+private snapshot of recognized metadata files. Stop the old writer before
+applying. If either plan changes, repeat the preview. A redirected download
+tree can be expressed as `/old/path=/new/path`.
+
+Stop the destination daemon too. For Desktop use **Stop engine**, then select
+its `engine-config.toml`. The session directory must be explicit and absolute.
+The switch accepts a native migration stage or a restored session containing
+only stopped or paused entries. It checks the database, metainfo identities,
+layout and payload hashes using Python libtorrent. Shared files and missing
+bytes are reported. Recheck before resuming. Do not start both writers.
+
+The equivalent CLI actions are below. Run each without `--confirm` first.
+Review the output and repeat with `--confirm` and the returned review digest.
+Every operation rechecks its inputs. Keep both libraries and the original
+configuration in place.
+
+```sh
+python3 scripts/tng_state.py stage /usr/bin/torrentngd qbittorrent /old/BT_backup /media /private/stage
+python3 scripts/tng_state.py cutover /private/config.toml /private/stage
+python3 scripts/tng_state.py rollback /private/config.toml
+```
+
+An atomic `.tng-current.json` in the original session selects the staged
+session and its database. Network and storage configuration still come
+from the original TOML. The daemon holds lifetime locks on both session
+directories and the selected database. Other torrent clients do not honor
+these locks. Rolling back removes the selection and preserves both databases.
+It cannot undo changes to shared payloads. Older TorrentNG binaries may
+ignore the selection. Roll back explicitly before downgrading.

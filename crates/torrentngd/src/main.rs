@@ -312,7 +312,10 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         _ => {}
     }
 
-    let config = Arc::new(load_config()?);
+    let mut config = load_base_config()?;
+    // Serialize startup with offline cutover, including Desktop's regenerated config.
+    let _owners = ownership::acquire(&mut config)?;
+    let config = Arc::new(config);
     let jobs = automation::Plan::load()?;
     let resources =
         requirements::Requirements::from_env().context("checking required resources")?;
@@ -515,13 +518,6 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         request_concurrency_guard,
     ));
 
-    info!(
-        component = "http",
-        operation = "listen",
-        addr = %api_addr,
-        "API listening"
-    );
-
     let listener = match tokio::net::TcpListener::bind(api_addr)
         .await
         .with_context(|| format!("binding API to {api_addr}"))
@@ -532,6 +528,22 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
             return Err(error);
         }
     };
+
+    let bound = listener.local_addr()?;
+    if api_addr.port() == 0 && api_addr.ip().is_loopback() {
+        if let Some(ready) = std::env::var_os("TORRENTNGD_DESKTOP_READY") {
+            use std::io::Write;
+            let report = || -> std::io::Result<()> {
+                let mut file = rt_storage::create_new_file_no_follow(std::path::Path::new(&ready))?;
+                writeln!(file, "{}", bound.port())
+            };
+            if let Err(e) = report() {
+                engine_handle.shutdown().await;
+                return Err(e).context("reporting bound Desktop port");
+            }
+        }
+    }
+    info!(component="http",operation="listen",addr=%bound,"API listening");
 
     let scheduler = if let Some((plan, state)) = jobs {
         match plan.launch(state, &config.daemon.session_dir) {
@@ -1004,7 +1016,15 @@ fn is_static_asset_path(path: &str) -> bool {
     )
 }
 
+mod ownership;
+
 fn load_config() -> anyhow::Result<Config> {
+    let mut config = load_base_config()?;
+    ownership::select(&mut config)?;
+    Ok(config)
+}
+
+fn load_base_config() -> anyhow::Result<Config> {
     if let Ok(path) = std::env::var("TORRENTNGD_CONFIG") {
         return Config::load(std::path::Path::new(&path))
             .with_context(|| format!("loading explicit config from {path}"));
