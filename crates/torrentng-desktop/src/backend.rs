@@ -61,16 +61,8 @@ pub fn find_binary(configured: &str) -> Option<PathBuf> {
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
     {
-        // Portable zip/tarball and macOS .app: engine sits beside the app.
-        // Linux package: private copy in ../lib/torrentng-desktop so it never
-        // collides with a separately installed `torrentngd` package.
-        for p in [
-            dir.join(BIN_NAME),
-            dir.join("../lib/torrentng-desktop").join(BIN_NAME),
-        ] {
-            if p.is_file() {
-                return Some(p);
-            }
+        if let Some(bundled) = bundled_engine(&dir) {
+            return Some(bundled);
         }
     }
     std::env::var_os("PATH").and_then(|paths| {
@@ -78,6 +70,20 @@ pub fn find_binary(configured: &str) -> Option<PathBuf> {
             .map(|d| d.join(BIN_NAME))
             .find(|p| p.is_file())
     })
+}
+
+fn bundled_engine(dir: &Path) -> Option<PathBuf> {
+    // A system daemon may also occupy /usr/bin/torrentngd. Prefer the
+    // private engine installed with the Debian desktop package.
+    #[cfg(target_os = "linux")]
+    if dir.ends_with("bin") {
+        let private = dir.parent()?.join("lib/torrentng-desktop").join(BIN_NAME);
+        if private.is_file() {
+            return Some(private);
+        }
+    }
+    let adjacent = dir.join(BIN_NAME);
+    adjacent.is_file().then_some(adjacent)
 }
 
 /// Render the daemon config for a loopback-only private engine.
@@ -341,6 +347,21 @@ impl LocalEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn packaged_daemon_takes_precedence_over_shared_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("usr/bin");
+        let shared = bin.join(BIN_NAME);
+        let private = tmp.path().join("usr/lib/torrentng-desktop").join(BIN_NAME);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(private.parent().unwrap()).unwrap();
+        std::fs::write(&shared, b"standalone").unwrap();
+        assert_eq!(bundled_engine(&bin), Some(shared));
+        std::fs::write(&private, b"bundled").unwrap();
+        assert_eq!(bundled_engine(&bin), Some(private));
+    }
 
     #[test]
     fn tokens_are_long_and_unique() {

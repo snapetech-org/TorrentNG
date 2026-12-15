@@ -78,3 +78,21 @@ openssl dgst -sha256 -verify torrentng-release.pub -signature "$file.sig" "$file
 On Windows inspect the publisher and signature status with
 `Get-AuthenticodeSignature`. On macOS use `pkgutil --check-signature`
 and `spctl --assess --type install --verbose` for the PKG.
+
+## Packaged transfer check
+
+After signing credentials leave the packaging step, the native release
+runner exercises the delivered Desktop and matching daemon with
+`--practice`. The test uses only temporary sessions, a local tracker and
+generated files. It verifies selection, restart, completion and protection
+of shared data. Its exit status must be zero before artifact upload.
+
+On Linux the workflow verifies both detached signatures in trusted mode,
+extracts the archive and Debian package, disables PATH fallback, and
+puts a failing standalone server beside the Debian launcher. Desktop must
+select the private daemon under `usr/lib/torrentng-desktop`. On macOS the
+check runs the copy dragged from the disk image and, when present, the
+expanded installer payload. On Windows the check runs the portable ZIP,
+the installed copy and the reinstalled copy before testing uninstallation.
+This checks a reinstall of the same build. A previous-version upgrade,
+real macOS receipt handling and rollback still need platform trials.

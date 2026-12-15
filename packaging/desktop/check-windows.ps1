@@ -17,8 +17,21 @@ function Test-TorrentNGSignature([string] $File) {
         }
     }
 }
+function Test-TorrentNGPractice([string] $Directory) {
+    $app = Join-Path $Directory 'TorrentNG.exe'
+    Test-TorrentNGSignature $app
+    Test-TorrentNGSignature (Join-Path $Directory 'torrentngd.exe')
+    $result = Start-Process -FilePath $app -ArgumentList '--practice' -Wait -PassThru
+    if ($result.ExitCode -ne 0) { throw 'Packaged practice download failed' }
+}
+$archives = @(Get-ChildItem -Path dist -Filter '*-windows-x86_64.zip')
+if ($archives.Count -ne 1) { throw 'Missing portable Windows archive' }
+$portable = Join-Path $env:RUNNER_TEMP ([System.Guid]::NewGuid().ToString())
+Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $portable
+Test-TorrentNGPractice $portable
 Test-TorrentNGSignature $files[0].FullName
 Invoke-TorrentNGInstaller $files[0].FullName @('/S')
+Test-TorrentNGPractice $root
 $sentinel = Join-Path $root 'preserve.user'
 Set-Content -LiteralPath $sentinel -Value 'user data'
 Invoke-TorrentNGInstaller $files[0].FullName @('/S')
@@ -27,6 +40,7 @@ foreach ($file in @('TorrentNG.exe','torrentngd.exe','Uninstall.exe','Register-T
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing $file" }
     Test-TorrentNGSignature $path
 }
+Test-TorrentNGPractice $root
 if (-not (Test-Path $key)) { throw 'Missing uninstall registration' }
 & (Join-Path $root 'torrentngd.exe') --version
 if ($LASTEXITCODE) { throw 'Installed daemon failed' }

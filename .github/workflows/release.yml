@@ -734,7 +734,17 @@ jobs:
             "crates/torrentng-desktop/target/$BUNDLE_TARGET/release/$DESKTOP_BIN" \
             "engine/$ENGINE_BIN" dist
 
+      - name: Test a complete local transfer from each Unix distribution
+        if: matrix.kind != 'windows'
+        shell: bash
+        timeout-minutes: 10
+        env:
+          BUNDLE_KIND: ${{ matrix.kind }}
+          TNG_LINUX_VERIFY_PEM: ${{ vars.TNG_LINUX_VERIFY_PEM }}
+        run: bash packaging/desktop/check-unix.sh "$BUNDLE_KIND" dist
+
       - name: Check per-user install, upgrade and uninstall
+        timeout-minutes: 12
         if: matrix.kind == 'windows'
         shell: pwsh
         env:
