@@ -646,15 +646,51 @@ fn detail_general(ui: &mut egui::Ui, d: &model::TorrentDetail, p: &Palette) {
                 .show(ui, |ui| {
                     kv(ui, p, "Name", s.name.clone());
                     kv(ui, p, "Info hash", s.info_hash.clone());
-                    kv(ui, p, "Status", model::status(s).label());
-                    kv(ui, p, "Size", fmt::size(s.total_length));
-                    kv(ui, p, "Remaining", fmt::size(s.amount_left));
+                    let selected = model::selection_progress(&d.files);
+                    let status = model::status(s);
+                    let partial = selected
+                        .as_ref()
+                        .is_some_and(|p| p.verified.is_some_and(|done| done < p.total));
                     kv(
                         ui,
                         p,
-                        "Progress",
-                        format!("{:.2}%", model::progress(s) * 100.0),
+                        "Status",
+                        if status == model::Status::Seeding && partial {
+                            "Sharing selected files"
+                        } else {
+                            status.label()
+                        },
                     );
+                    if let Some(files) = selected {
+                        let fraction = |done: Option<i64>, size| {
+                            format!(
+                                "{} of {}",
+                                done.map(fmt::size).unwrap_or_else(|| "Unknown".into()),
+                                fmt::size(size)
+                            )
+                        };
+                        kv(
+                            ui,
+                            p,
+                            "Selected files verified",
+                            fraction(files.selected_verified, files.wanted),
+                        );
+                        kv(
+                            ui,
+                            p,
+                            "Entire torrent verified",
+                            fraction(files.verified, files.total),
+                        );
+                    } else {
+                        kv(ui, p, "Size", fmt::size(s.total_length));
+                        kv(
+                            ui,
+                            p,
+                            "Progress",
+                            format!("{:.2}%", model::progress(s) * 100.0),
+                        );
+                    }
+                    kv(ui, p, "Remaining", fmt::size(s.amount_left));
                     kv(ui, p, "Uploaded", fmt::size(s.uploaded));
                     kv(ui, p, "Ratio", format!("{:.3}", s.ratio));
                     kv(

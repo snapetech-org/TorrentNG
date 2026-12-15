@@ -77,6 +77,45 @@ pub struct Facets {
     pub status: HashMap<String, u64>,
 }
 
+#[derive(Default, Debug, PartialEq)]
+pub struct SelectionProgress {
+    pub total: i64,
+    pub wanted: i64,
+    pub verified: Option<i64>,
+    pub selected_verified: Option<i64>,
+}
+
+/// Include skipped files in the whole-torrent total. They can share a piece
+/// with a selected file, so never derive this figure from priorities alone.
+pub fn selection_progress(files: &[FileInfo]) -> Option<SelectionProgress> {
+    if !files.iter().any(|f| !f.padding && f.priority == 0) {
+        return None;
+    }
+    let mut p = SelectionProgress {
+        verified: Some(0),
+        selected_verified: Some(0),
+        ..Default::default()
+    };
+    for f in files.iter().filter(|f| !f.padding) {
+        let size = f.length.max(0);
+        let done = if size == 0 {
+            Some(0)
+        } else {
+            f.verified_bytes.map(|v| v.min(size as u64) as i64)
+        };
+        p.total = p.total.saturating_add(size);
+        p.verified = p.verified.zip(done).map(|(v, d)| v.saturating_add(d));
+        if f.priority != 0 {
+            p.wanted = p.wanted.saturating_add(size);
+            p.selected_verified = p
+                .selected_verified
+                .zip(done)
+                .map(|(v, d)| v.saturating_add(d));
+        }
+    }
+    Some(p)
+}
+
 /// Coarse lifecycle bucket shown in the Status column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -227,6 +266,25 @@ impl ViewSpec {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn selected_and_complete_progress_are_independent() {
+        let mut files: Vec<FileInfo> = serde_json::from_str(
+            r#"[
+            {"file_index":0,"length":32,"path":"a","priority":1,"verified_bytes":32},
+            {"file_index":1,"length":16,"path":"b","priority":0,"verified_bytes":3},
+            {"file_index":2,"length":16,"path":".pad","priority":0,"padding":true}
+        ]"#,
+        )
+        .unwrap();
+        let p = selection_progress(&files).unwrap();
+        assert_eq!((p.wanted, p.selected_verified), (32, Some(32)));
+        assert_eq!((p.total, p.verified), (48, Some(35)));
+        files[1].verified_bytes = None;
+        assert_eq!(selection_progress(&files).unwrap().verified, None);
+        files[1].priority = 2;
+        assert!(selection_progress(&files).is_none());
+    }
 
     pub fn summary(state: &str, total: i64, left: i64) -> TorrentSummary {
         TorrentSummary {
