@@ -4,11 +4,13 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
+from http.server import HTTPServer
 from pathlib import Path
 
-from practice_download import Session, encode, wait_for
+from practice_download import Session, Tracker, encode, wait_for
 
 
 @unittest.skipUnless(os.environ.get("TORRENTNGD_BIN"), "build torrentngd first")
@@ -90,6 +92,82 @@ class StagedDownloads(unittest.TestCase):
         with self.s.run(self.binary):
             self.assertEqual(Path(self.s.call(self.uri)["save_path"]), self.s.data)
             self.assertEqual(self.final.read_bytes(), self.payload)
+
+    def test_live_transfer_to_separate_volume_restarts_at_destination(self):
+        volume = Path(os.environ.get("TNG_TEST_OTHER_VOLUME", "/dev/shm"))
+        if (
+            not volume.is_dir()
+            or not os.access(volume, os.W_OK)
+            or volume.stat().st_dev == self.root.stat().st_dev
+        ):
+            self.skipTest(
+                "Supply a second disposable filesystem with TNG_TEST_OTHER_VOLUME"
+            )
+        with (
+            tempfile.TemporaryDirectory(dir=volume) as tmp,
+            HTTPServer(("127.0.0.1", 0), Tracker) as tracker,
+        ):
+            stage = Path(tmp).resolve()
+            self.s.config.write_text(
+                self.s.config.read_text().replace(
+                    json.dumps(str(self.stage)), json.dumps(str(stage))
+                )
+            )
+            seed = Session(self.root / "source")
+            tracker.peers = {seed.peer: [], self.s.peer: []}
+            url = f"http://127.0.0.1:{tracker.server_port}/announce"
+            info = {
+                "name": self.final.name,
+                "length": len(self.payload),
+                "piece length": 16384,
+                "private": 1,
+                "pieces": hashlib.sha1(self.payload, usedforsecurity=False).digest(),
+            }
+            torrent = encode({"announce": url, "info": info})
+            (seed.data / self.final.name).write_bytes(self.payload)
+            self.marker.touch()
+            thread = threading.Thread(target=tracker.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with seed.run(self.binary), self.s.run(self.binary):
+                    key = seed.add(torrent)
+                    uri = "/api/v1/torrents/" + key
+                    seed.call(uri + "/recheck", "POST")
+                    wait_for(
+                        lambda: seed.call(uri)["amount_left"] == 0, "seed verification"
+                    )
+                    seed.call(uri + "/start", "POST")
+                    wait_for(lambda: seed.call(uri)["state"] == "seeding", "ready seed")
+                    self.assertEqual(self.s.add(torrent), key)
+                    target = Path(self.s.call(uri)["save_path"])
+                    self.assertTrue(target.is_relative_to(stage))
+                    self.s.call(uri + "/start", "POST")
+                    wait_for(
+                        lambda: self.s.call(uri)["state"] == "seeding", "live transfer"
+                    )
+                    self.assertEqual(
+                        (target / self.final.name).read_bytes(), self.payload
+                    )
+                    self.assertFalse(self.final.exists())
+                    self.marker.unlink()
+                    wait_for(
+                        lambda: Path(self.s.call(uri)["save_path"]) == self.s.data,
+                        "cross-volume move",
+                        35,
+                    )
+                    self.assertEqual(self.final.read_bytes(), self.payload)
+                    self.assertFalse((target / self.final.name).exists())
+                    wait_for(
+                        lambda: self.s.call(uri)["state"] == "seeding",
+                        "seeding after move",
+                    )
+                with self.s.run(self.binary):
+                    self.assertEqual(Path(self.s.call(uri)["save_path"]), self.s.data)
+                    self.assertEqual(self.final.read_bytes(), self.payload)
+                    self.assertEqual(self.s.call(uri)["amount_left"], 0)
+            finally:
+                tracker.shutdown()
+                thread.join()
 
     def test_existing_data_uses_final_location(self):
         self.final.write_bytes(self.payload)

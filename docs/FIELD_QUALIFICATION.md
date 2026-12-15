@@ -39,7 +39,10 @@ duration. Repeat the test separately for each protocol and controller.
 On 15 December 2026 a QEMU guest with a local Linux NFSv4.2 server, hard
 mount and ext4 virtio disk passed the interruption and recovery sequence.
 The guest was forcibly stopped during scratch writes and booted again with
-the same disk. Host disk caches remained powered. This exercises client and
+the same disk. The NFS test passed twice on fresh volumes. A separate
+Linux guest using the kernel SMB server and an SMB 3.1.1 client with
+`cache=none` passed the same interruption and recovery sequence. Host
+disk caches remained powered. This exercises client and
 server restart together. It leaves physical controller cache loss, a
 separate NAS outage during a peer download and SMB hardware unqualified.
 
