@@ -89,6 +89,7 @@ pub struct App {
     engine: Arc<AsyncMutex<Option<LocalEngine>>>,
 
     pub history: Option<Vec<crate::history::Transition>>,
+    pub(crate) rotation: Option<crate::rotation::Dialog>,
     pub editor: Option<Box<crate::editor::Editor>>,
     pub tools: crate::tools::Toolbox,
     pub confirm_close: bool,
@@ -177,6 +178,7 @@ impl App {
             rates: None,
             review: None,
             history: None,
+            rotation: None,
             editor: None,
             tools: Default::default(),
             settings: None,
@@ -252,6 +254,7 @@ impl App {
         self.schedule.open = false;
         self.history = None;
         self.remove = None;
+        self.rotation = None;
         self.editor = None;
         self.review = None;
         self.diagnosis = None;
@@ -715,6 +718,7 @@ impl App {
             || self.add.is_some()
             || self.settings.is_some()
             || self.remove.is_some()
+            || self.rotation.is_some()
             || self.rates.is_some()
             || self.confirm_close
         {

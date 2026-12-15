@@ -215,7 +215,7 @@ impl Client {
         &self.base
     }
 
-    fn req(&self, method: Method, path: &str) -> RequestBuilder {
+    pub(crate) fn req(&self, method: Method, path: &str) -> RequestBuilder {
         let r = self.http.request(method, format!("{}{}", self.base, path));
         if self.token.is_empty() {
             r

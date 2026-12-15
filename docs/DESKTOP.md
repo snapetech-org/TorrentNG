@@ -290,6 +290,12 @@ from the tracker if needed. Keep the last tracker on a private torrent. Actions
 the connected server does not advertise are disabled. If another client changes
 the metadata, reopen the editor and review the new values before submitting.
 
+To [rotate a private tracker URL](REMOTE_CONTROL.md#review-private-tracker-rotations)
+for up to 256 selected torrents, use **Private trackers** on the toolbar.
+This editor works directly with the daemon. Both announce fields are masked.
+Review the site, port, hashes and tiers before applying. Changes are committed
+one torrent at a time. Check the report before retrying an interrupted batch.
+
 ## Desktop tools
 
 The packaged desktop includes the matching helper scripts. They need Python

@@ -52,6 +52,10 @@ pub enum Command {
         hashes: Vec<String>,
         action: &'static str,
     },
+    Rotate(
+        Box<crate::rotation::Request>,
+        Sender<Result<crate::rotation::Reply, &'static str>>,
+    ),
     OpenEditor(String),
     ApplyEdit(Box<crate::editor::Editor>),
     Diagnose(String),
@@ -439,6 +443,13 @@ impl Controller {
                     )));
                 }
                 self.after_mutation().await;
+            }
+            Command::Rotate(request, reply) => {
+                let _ = reply.send(request.send(&self.client).await);
+                self.out.ctx.request_repaint();
+                if request.applying() {
+                    self.after_mutation().await;
+                }
             }
             Command::OpenEditor(hash) => match self.client.editor(&hash).await {
                 Ok(editor) => self.out.send(Event::EditReady(Box::new(editor))),

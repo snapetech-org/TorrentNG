@@ -23,7 +23,7 @@ fn follow_focus(response: egui::Response) -> egui::Response {
 
 // Placeholder text vanishes on input. Keep the accessible name stable even
 // for password fields, compact checkboxes and filtered virtual lists.
-fn named(response: egui::Response, label: &str) -> egui::Response {
+pub(crate) fn named(response: egui::Response, label: &str) -> egui::Response {
     #[cfg(any(
         feature = "linux-accessibility",
         target_os = "macos",
@@ -98,6 +98,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     review_dialog(app, ctx);
     rates_dialog(app, ctx);
     remove_dialog(app, ctx);
+    if let Some(mut dialog) = app.rotation.take() {
+        if dialog.show(app, ctx) {
+            app.rotation = Some(dialog);
+        }
+    }
     settings_dialog(app, ctx);
     toasts(app, ctx, &p);
 }
@@ -176,6 +181,17 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                             }
                             if ui.button(lang.text("Reannounce")).clicked() {
                                 app.act("reannounce");
+                            }
+                            if ui
+                                .add_enabled(
+                                    app.selected.len() <= 256,
+                                    egui::Button::new(lang.text("Private trackers")),
+                                )
+                                .on_disabled_hover_text(lang.text("Select up to 256 torrents."))
+                                .clicked()
+                            {
+                                app.rotation =
+                                    Some(crate::rotation::Dialog::new(app.selected_hashes()));
                             }
                             if ui
                                 .button(RichText::new(lang.text("Remove…")).color(p.danger))

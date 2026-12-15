@@ -72,6 +72,22 @@ The [Bridge](BRIDGE_GRANTS.md) has a separate credential store and scope set.
 
 ## Review private tracker rotations
 
+### In Desktop
+
+Connect to a native daemon using HTTPS or loopback and an administrator
+credential. Select 1–256 private torrents and choose **Private trackers**.
+Enter the full current and replacement HTTPS announce URLs in the two
+masked fields. They must have the same host and effective port. Select
+**Review changes**. Verify the site, port, hashes, zero-based tiers and
+tracker counts. Cancel to correct either URL or change the selection.
+**Apply tracker changes** saves one torrent at a time and lists the hashes
+confirmed by the daemon. If it stops, inspect the reported torrent before
+retrying. If contact is lost, check every selected torrent.
+
+The editor sends the URLs directly to the daemon. It needs no Python
+helper or local change file. The daemon stores the replacement in the
+session. Clear any sensitive URLs from clipboard history.
+
 ### In the WebUI
 
 Connect directly to the native daemon through HTTPS or loopback. Select
@@ -135,7 +151,7 @@ currently runs a local engine. They never forward the Desktop login.
 - **Search server inbox** and **Review or retry server jobs** find submissions
   and release an individual receipt. At the command line use
   `retry -- RECEIPT` for a receipt starting with a hyphen.
-- **Rotate private trackers** uses the JSON format above. For the local
+- The optional **Rotate private trackers** tool uses the JSON format above. For the local
   engine use `"server": "desktop"` and select the local engine checkbox.
   A remote change file must specify the exact server URL. The review shows
   the host, port, hashes and tiers. Changing any field clears confirmation.

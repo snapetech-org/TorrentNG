@@ -31,7 +31,7 @@ pub fn path() -> PathBuf {
     config::config_dir().join("targets.toml")
 }
 
-fn check_url(url: &str) -> Result<(), String> {
+pub(crate) fn check_url(url: &str) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "Use a full server URL.")?;
     if url.contains('\\')
         || url.chars().any(char::is_whitespace)
