@@ -160,6 +160,15 @@ disk scheduling and storage moves remain under the engine's own controls.
 Use `scripts/tng_targets.py` for multiple native servers. Keep a private TOML
 file on the machine running the command. Relative token paths resolve against
 that file. The storage and compatibility checks require a full API token.
+Desktop can edit its own `targets.toml` in Settings → Saved servers.
+Use private regular token files up to 16 KiB (mode 600 on Unix). To read
+an existing system credential, replace the `token_file` line with
+`vault = true`. On Linux, install `secret-tool` and provision Secret Service
+attributes `application=TorrentNG` and `server=<exact URL>`. On macOS use
+a Keychain generic password with service `TorrentNG` and account equal
+to the exact URL. Use a private token file on Windows. Unlock the vault
+before starting an unattended job. Lookup failure stops that target.
+
 The optional inbox token confines the actual submission to its assigned
 destination. Keep the full token out of any untrusted automation environment.
 

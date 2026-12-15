@@ -96,7 +96,7 @@ fn label(key: &str) -> &str {
         "destination" => "Server folder",
         "address" => "Feed URL file",
         "schedule" => "Schedule file",
-        "event" => "Event type",
+        "event" => "Event types (comma-separated)",
         "days" => "Days to review",
         "rules" => "Proposed rules (optional)",
         "ratio" => "Target ratio",
@@ -408,6 +408,12 @@ impl Toolbox {
                 String::new()
             },
         );
+        self.values
+            .entry("profiles")
+            .or_insert_with(|| crate::profiles::path().display().to_string());
+        if config.mode == crate::config::BackendMode::Remote && !config.remote.profile.is_empty() {
+            self.values.insert("server", config.remote.profile.clone());
+        }
         self.values
             .entry("ledger")
             .or_insert_with(|| base.join("library-jobs.db").display().to_string());

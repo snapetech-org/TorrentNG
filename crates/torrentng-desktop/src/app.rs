@@ -58,6 +58,7 @@ pub struct Review {
 }
 
 pub struct SettingsDraft {
+    pub profiles: crate::profiles::Editor,
     pub cfg: Config,
 }
 
@@ -117,6 +118,7 @@ pub struct App {
     last_visible: Option<(usize, usize, usize)>,
     visible_dirty: bool,
     sent_active: bool,
+    deferred_input: Navigation,
 }
 
 impl App {
@@ -183,6 +185,7 @@ impl App {
             last_visible: None,
             visible_dirty: true,
             sent_active: true,
+            deferred_input: Navigation::default(),
             cfg,
         };
         let out = Out::new(app.ev_tx.clone(), cc.egui_ctx.clone());
@@ -287,8 +290,21 @@ impl App {
                         old.stop().await;
                     }
                 });
-                let (url, token) = (self.cfg.remote.url.clone(), self.cfg.remote.token.clone());
-                self.start_controller(ctx, &url, &token);
+                let remote = self.cfg.remote.clone();
+                if remote.profile.is_empty() {
+                    self.start_controller(ctx, &remote.url, &remote.token);
+                } else {
+                    self.conn = Conn::Connecting;
+                    self.rt.spawn(async move {
+                        match crate::profiles::token(&crate::profiles::path(), &remote).await {
+                            Ok(token) => out.send(Event::EngineReady {
+                                url: remote.url,
+                                token,
+                            }),
+                            Err(e) => out.send(Event::EngineFailed(e)),
+                        }
+                    });
+                }
             }
         }
     }
@@ -826,7 +842,115 @@ impl App {
     }
 }
 
+// egui records one focus direction per pass. Keep later keystrokes behind
+// the focus change so a batched Tab + paste cannot enter the previous field.
+#[derive(Default)]
+pub(crate) struct Navigation {
+    pending: Vec<egui::Event>,
+    reverse: bool,
+}
+
+impl Navigation {
+    pub(crate) fn sequence_input(&mut self, input: &mut egui::RawInput) {
+        let pending = &mut self.pending;
+        use egui::{Event, Key};
+        if !input.focused
+            || input
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::WindowFocused(false)))
+        {
+            pending.clear();
+            self.reverse = false;
+            return;
+        }
+        // Shift+Tab requests the previous widget for the *next* pass.
+        // Let it receive focus before processing any further interaction.
+        if std::mem::take(&mut self.reverse) {
+            pending.append(&mut input.events);
+            return;
+        }
+        if !pending.is_empty() {
+            pending.append(&mut input.events);
+            std::mem::swap(pending, &mut input.events);
+        }
+        let Some(i) = input.events.iter().position(|e| {
+            matches!(
+                e,
+                Event::Key {
+                    pressed: true,
+                    key: Key::Tab,
+                    ..
+                }
+            )
+        }) else {
+            return;
+        };
+        let end = if i > 0
+            && input.events[..i].iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Text(_) | Event::Paste(_) | Event::Key { pressed: true, .. }
+                )
+            }) {
+            i
+        } else {
+            self.reverse = matches!(&input.events[i],Event::Key{modifiers,..} if modifiers.shift);
+            i + 1
+        };
+        if end < input.events.len() {
+            *pending = input.events.split_off(end);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rapid_navigation_preserves_tab_order_and_discards_stale_input() {
+    use egui::{Event, Key, Modifiers, RawInput};
+    let tab = |shift| Event::Key {
+        key: Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers {
+            shift,
+            ..Default::default()
+        },
+    };
+    let mut input = RawInput {
+        focused: true,
+        events: vec![
+            tab(true),
+            tab(false),
+            Event::Paste("test".into()),
+            tab(true),
+        ],
+        ..Default::default()
+    };
+    let mut pending = Navigation::default();
+    for expected in [
+        vec![tab(true)],
+        vec![],
+        vec![tab(false)],
+        vec![Event::Paste("test".into())],
+    ] {
+        pending.sequence_input(&mut input);
+        assert_eq!(input.events, expected);
+        input.events.clear();
+    }
+    input.focused = false;
+    pending.sequence_input(&mut input);
+    assert!(pending.pending.is_empty() && input.events.is_empty());
+}
+
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.deferred_input.sequence_input(input);
+        if self.deferred_input.reverse || !self.deferred_input.pending.is_empty() {
+            ctx.request_repaint();
+        }
+    }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit

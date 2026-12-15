@@ -23,6 +23,9 @@ def wait_for(test, name, timeout=45):
 
 def children(node):
     for child in node:
+        # AT-SPI can expose an empty child slot while a frame is replaced.
+        if child is None:
+            continue
         yield child
         yield from children(child)
 
@@ -69,7 +72,7 @@ def exercise(binary, screen_reader=False):
                     (
                         a
                         for a in atspi.Registry.getDesktop(0)
-                        if a.name == "torrentng-desktop" and a.childCount
+                        if a is not None and a.name == "torrentng-desktop" and a.childCount
                     ),
                     None,
                 )
@@ -78,11 +81,7 @@ def exercise(binary, screen_reader=False):
 
             def find(role, name):
                 return next(
-                    (
-                        node
-                        for node in children(tree)
-                        if node.getRoleName() == role and node.name == name
-                    ),
+                    (node for node in children(tree) if node.getRoleName() == role and node.name == name),
                     None,
                 )
 
@@ -152,6 +151,47 @@ def exercise(binary, screen_reader=False):
             if fixture in text.getText(0, -1) or fixture in field.name:
                 raise RuntimeError("Token exposed by accessibility bridge")
             print("PASS masked token entry through the keyboard", flush=True)
+            # Burst through multiple fields without waiting for each speech
+            # prompt. Focus must converge and the accessible text stay masked.
+            subprocess.run(
+                ["xdotool", "key", "--clearmodifiers", "--delay", "100", "Tab", "Tab"],
+                check=True,
+                timeout=15,
+            )
+            wait_for(lambda: focus() == "Continue", "rapid forward keyboard traversal", 30)
+            print("PASS rapid forward keyboard traversal", flush=True)
+            # Keep Shift held over the whole reverse burst, as on a keyboard.
+            subprocess.run(
+                [
+                    "xdotool",
+                    "keydown",
+                    "Shift_L",
+                    "key",
+                    "--delay",
+                    "100",
+                    "Tab",
+                    "Tab",
+                    "Tab",
+                    "keyup",
+                    "Shift_L",
+                ],
+                check=True,
+                timeout=15,
+            )
+            wait_for(lambda: focus() == "Server URL", "rapid reverse keyboard traversal", 30)
+            press("Tab")
+            wait_for(lambda: focus() == "API token", "return to protected field")
+            protected = find("password text", "API token").queryText()
+            if (
+                protected.characterCount != len(fixture)
+                or fixture in protected.getText(0, -1)
+                or any(fixture in (node.name or "") for node in children(tree))
+            ):
+                raise RuntimeError("Credential lost or exposed during rapid focus changes")
+            print("PASS rapid navigation and password protection after refocus", flush=True)
+            tab_to("Try a practice download…")
+            tab_to("Continue")
+            print("PASS keyboard access to practice and Continue", flush=True)
             if screen_reader:
                 time.sleep(3)
         finally:

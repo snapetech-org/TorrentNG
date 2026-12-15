@@ -103,6 +103,7 @@ fn panel_frame(fill: Color32, p: &Palette) -> Frame {
 
 fn open_settings(app: &mut App) {
     app.settings = Some(crate::app::SettingsDraft {
+        profiles: Default::default(),
         cfg: app.cfg.clone(),
     });
 }
@@ -1243,6 +1244,9 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.label(format!("TorrentNG Desktop {}", rt_api_model::BUILD_VERSION));
             connection_form(ui, &mut draft.cfg, true);
+            if draft.cfg.mode == BackendMode::Remote {
+                draft.profiles.show(ui, &mut draft.cfg.remote);
+            }
             ui.checkbox(
                 &mut draft.cfg.completion_alerts,
                 lang.text("Alert me when selected files are ready"),
@@ -1288,7 +1292,8 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
         Flow::Submit => {
             let reconnect = draft.cfg.mode != app.cfg.mode
                 || draft.cfg.local != app.cfg.local
-                || draft.cfg.remote != app.cfg.remote;
+                || draft.cfg.remote != app.cfg.remote
+                || (draft.cfg.mode == BackendMode::Remote && !draft.cfg.remote.profile.is_empty());
             if app.cfg.zoom_percent != draft.cfg.zoom_percent {
                 ctx.set_zoom_factor(
                     f32::from(draft.cfg.zoom_percent.unwrap_or(100).clamp(80, 200)) / 100.,
@@ -1412,6 +1417,14 @@ fn connection_form(ui: &mut egui::Ui, cfg: &mut crate::config::Config, advanced:
                     RichText::new(lang.text("The remote TorrentNG server owns its transfers, storage, and files. Use its reachable HTTPS address and API token."))
                         .color(ui.visuals().weak_text_color()),
                 );
+            }
+            if !cfg.remote.profile.is_empty() {
+                ui.label(format!("{} · {}", cfg.remote.profile, cfg.remote.url));
+                if ui.button("Use manual connection").clicked() {
+                    cfg.remote.profile.clear();
+                    cfg.remote.token.clear();
+                }
+                return;
             }
             egui::Grid::new("remote")
                 .num_columns(2)
@@ -1790,6 +1803,62 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod language_tests {
+    #[test]
+    fn setup_traverses_both_directions_during_a_burst() {
+        use egui::{Event, Key, Modifiers, RawInput};
+        let ctx = egui::Context::default();
+        let mut config = crate::config::Config {
+            mode: BackendMode::Remote,
+            ..Default::default()
+        };
+        let mut pending = crate::app::Navigation::default();
+        let tab = |shift| Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                shift,
+                ..Default::default()
+            },
+        };
+        let mut frame = |events: Vec<Event>| {
+            let mut input = RawInput {
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            pending.sequence_input(&mut input);
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    connection_form(ui, &mut config, false);
+                    let _ = ui.button("practice");
+                    let _ = ui.button("continue");
+                });
+            });
+        };
+        frame(vec![]);
+        frame(vec![]);
+        for _ in 0..5 {
+            frame(vec![tab(false)]);
+            frame(vec![]);
+        }
+        frame(vec![Event::Paste("private".into())]);
+        frame(vec![
+            tab(true),
+            tab(false),
+            tab(true),
+            tab(false),
+            tab(true),
+        ]);
+        for _ in 0..8 {
+            frame(vec![]);
+        }
+        frame(vec![Event::Paste("address".into())]);
+        assert_eq!(config.remote.token, "private");
+        assert!(config.remote.url.contains("address"));
+    }
+
     use super::*;
 
     #[test]

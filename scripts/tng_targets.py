@@ -3,6 +3,9 @@
 import argparse
 import base64
 import json
+import os
+import stat
+import subprocess
 import sys
 import tomllib
 from collections import Counter
@@ -12,6 +15,48 @@ from urllib import error, parse, request
 from tng_ops import API, V1, NoRedirect, valid_endpoint
 
 MAX_FILE = 16 * 1024**2
+
+
+def profile_token(parent, profile, key="token_file"):
+    url = profile["url"]
+    parts = valid_endpoint(url)
+    if parts.query or parts.fragment or "#" in url or "?" in url or "\\" in url:
+        raise ValueError("Use an unambiguous server URL without query or fragment")
+    if key == "token_file" and profile.get("vault"):
+        if profile["vault"] is not True or profile.get("token_file"):
+            raise ValueError("Choose a single credential source")
+        if sys.platform == "darwin":
+            cmd = ["/usr/bin/security", "find-generic-password", "-s", "TorrentNG", "-a", url, "-w"]
+        elif sys.platform.startswith("linux"):
+            cmd = ["/usr/bin/secret-tool", "lookup", "application", "TorrentNG", "server", url]
+        else:
+            raise ValueError("Use a private token file on this platform")
+        try:
+            token = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=True,
+                text=True,
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("System credential unavailable") from exc
+    else:
+        path = parent / profile[key]
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_size > 16384
+            or (os.name == "posix" and info.st_mode & 0o077)
+        ):
+            raise ValueError("Expected a small private token file")
+        token = path.read_text(encoding="utf8")
+    token = token.strip()
+    if not token or not token.isascii() or not token.isprintable() or " " in token:
+        raise ValueError("Expected one API token")
+    return token
 
 
 def canonical(path):
@@ -298,8 +343,7 @@ def main():
         profile = targets[name]
 
         def connect(key, profile=profile):
-            token = args.profiles.parent / profile[key]
-            return API(profile["url"], token.read_text().strip())
+            return API(profile["url"], profile_token(args.profiles.parent, profile, key))
 
         try:
             api = connect("token_file")

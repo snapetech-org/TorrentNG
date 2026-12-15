@@ -217,6 +217,7 @@ impl Client {
 
     pub fn new(base: &str, token: &str) -> Result<Self, ApiError> {
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(30))

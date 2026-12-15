@@ -22,6 +22,7 @@ pub enum BackendMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RemoteConfig {
+    pub profile: String,
     pub url: String,
     pub token: String,
 }
@@ -29,6 +30,7 @@ pub struct RemoteConfig {
 impl Default for RemoteConfig {
     fn default() -> Self {
         Self {
+            profile: String::new(),
             url: "http://127.0.0.1:8080".into(),
             token: String::new(),
         }

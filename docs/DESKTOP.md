@@ -91,6 +91,15 @@ for rTorrent, qBittorrent, Transmission, or Deluge. For those existing clients,
 open the Bridge's browser WebUI and configure its adapter there; the original
 client continues to own transfers and storage. See [deployment paths](DEPLOYMENT.md).
 
+In **Settings → Another machine → Saved servers**, enter a profile name,
+HTTPS endpoint (HTTP is allowed on loopback), server download root and
+private token file. Save, select **Use profile**, then apply Settings.
+Desktop and [the operator tools](OPERATOR_JOBS.md) share `targets.toml` in
+the Desktop configuration directory. A saved profile records a reference.
+Reconnecting reads the current credential, so replacing the token file
+does not require editing Desktop settings. Reselect the server after an
+address change. Manual entry still saves a token in the local config.
+
 Change the connection in **Settings**. The close button offers **Minimize**
 to keep the local engine running or **Quit** to stop it. A remote daemon
 continues running when the app exits.
@@ -126,7 +135,8 @@ xvfb-run -a -s '-screen 0 1280x960x24' dbus-run-session -- \
 ```
 
 In the Linux guest, Orca announced the remote option, server address and
-protected token field at a measured pace. Rapid tabbing skipped intermediate
+protected token field at a measured pace. Forward and reverse bursts moved
+focus correctly and left the token masked. Rapid tabbing can skip intermediate
 announcements. These checks cover text sent for speech. Listening tests,
 VoiceOver, NVDA and navigation through a complete download remain open.
 
@@ -169,7 +179,7 @@ token, mode 0600) and `engine.log` live in the app data directory next to it
 (`~/.local/share/torrentng-desktop` on Linux). `TORRENTNG_DESKTOP_CONFIG_DIR`
 and `TORRENTNG_DESKTOP_DATA_DIR` override both.
 
-The remote API token is stored in `config.toml` in plain text, protected only
+An API token entered manually is stored in `config.toml` in plain text, protected only
 by file permissions. Use a dedicated token with the access you intend.
 
 ## Try it before adding your own files

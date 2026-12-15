@@ -1,12 +1,13 @@
 import importlib.util
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from practice_download import Session, encode, wait_for
 from tng_ops import API
-from tng_targets import compare, send, survey
+from tng_targets import compare, profile_token, send, survey
 
 
 class FakeCatalogue:
@@ -24,6 +25,27 @@ class FakeCatalogue:
 
 
 class Targets(unittest.TestCase):
+    def test_vault_is_endpoint_bound_and_never_substituted_for_inbox(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('tng_targets.subprocess.run') as lookup, \
+                patch('tng_targets.sys.platform', 'linux'):
+            root = Path(tmp)
+            profile = {'url': 'https://example.invalid/test', 'vault': True, 'inbox_file': 'inbox.key'}
+            lookup.return_value.stdout = 'sample-admin\n'
+            self.assertEqual(profile_token(root, profile), 'sample-admin')
+            self.assertEqual(lookup.call_args.args[0][-1], profile['url'])
+            key = root / profile['inbox_file']
+            key.write_text('sample-inbox')
+            key.chmod(0o600)
+            self.assertEqual(profile_token(root, profile, 'inbox_file'), 'sample-inbox')
+            if os.name == 'posix':
+                key.chmod(0o644)
+                with self.assertRaises(ValueError):
+                    profile_token(root, profile, 'inbox_file')
+            for url in ('http://nas.example', 'https://nas.example?query', 'https://user@nas.example'):
+                with self.assertRaises(ValueError):
+                    profile_token(root, dict(profile, url=url))
+            lookup.assert_called_once()
+
     def test_compare_rejects_partial_or_conflicting_catalogues(self):
         api = FakeCatalogue()
         self.assertEqual(compare(api)['status'], 'ok')
