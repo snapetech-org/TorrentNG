@@ -590,10 +590,14 @@ impl UploadBatchCompletion {
             && self.admitted > 0
             && self.admitted < UPLOAD_GROUP_BLOCKS
             && self.credit.is_some()
-            && matches!(
-                self.result,
-                Ok(UploadPayloadBatch::Contiguous { .. } | UploadPayloadBatch::Packed { .. })
-            )
+            && self.result.as_ref().is_ok_and(|batch| match batch {
+                UploadPayloadBatch::Contiguous { .. } | UploadPayloadBatch::Packed { .. } => true,
+                #[cfg(target_os = "linux")]
+                UploadPayloadBatch::Retained { .. } => true,
+                UploadPayloadBatch::Individual(_) => false,
+                #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
+                UploadPayloadBatch::Mapped { .. } => false,
+            })
     }
 
     fn live(&self, state: &InboundObligations) -> bool {

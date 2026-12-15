@@ -341,6 +341,32 @@ impl GlobalNetworkBudget {
         self.download_tree.retire_sync_demand(peer_id);
     }
 
+    /// A socket that goes Pending can otherwise leave a sibling upload
+    /// waiting for credit at the head of the fairness queue until timeout.
+    /// Notify both other peers and the parked futures. The latter will
+    /// request credit again when this peer returns to its select loop.
+    pub(crate) async fn drive_upload_write<F: std::future::Future>(
+        &self,
+        peer: RatePeerId,
+        has_siblings: bool,
+        write: F,
+    ) -> F::Output {
+        let mut write = std::pin::pin!(write);
+        let mut check = has_siblings;
+        std::future::poll_fn(|cx| {
+            let result = write.as_mut().poll(cx);
+            if check && result.is_pending() {
+                check = false;
+                let paused = self.upload_tree.lock_tree().pause_upload_demands(peer);
+                if paused {
+                    self.upload_tree.notify_demand_change(peer.torrent);
+                }
+            }
+            result
+        })
+        .await
+    }
+
     pub(crate) async fn acquire_upload(
         &self,
         peer_id: RatePeerId,
@@ -2207,6 +2233,60 @@ mod tests {
             credit_after_cancelled_attempt,
             credit_before_cancelled_attempt
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn blocked_upload_write_releases_only_unfunded_siblings_until_they_resume() {
+        let budget = GlobalNetworkBudget::unlimited();
+        let torrent = budget.new_transfer_torrent_key();
+        budget.register_upload_torrent(torrent, Some(1));
+        budget.register_download_torrent(torrent, None);
+        let active = rate_peer(torrent, 0);
+        let stalled = rate_peer(torrent, 1);
+        budget.register_transfer_peer(active);
+        budget.register_transfer_peer(stalled);
+        let control = RateLimitCancellation::default();
+        let grant =
+            |peer, bytes| budget.acquire_upload(peer, bytes, &control, control.generation());
+        let held = grant(stalled, 1).await.unwrap().unwrap();
+        let spent = 128 * 1024;
+        grant(active, spent).await.unwrap().unwrap().settle(spent);
+        let mut first = std::pin::pin!(grant(stalled, 1));
+        let mut second = std::pin::pin!(grant(stalled, 1));
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(futures::poll!(&mut second).is_pending());
+        budget.set_upload_torrent_limit(torrent, None);
+        // An unpolled demand now blocks an otherwise eligible peer.
+        let mut healthy = std::pin::pin!(grant(active, 1));
+        assert!(futures::poll!(&mut healthy).is_pending());
+        let wake = budget.upload_tree.demand_changes_for(torrent);
+        let generation = wake.generation();
+        budget
+            .drive_upload_write(stalled, true, std::future::ready(()))
+            .await;
+        assert_eq!(generation, wake.generation());
+        assert!(futures::poll!(&mut healthy).is_pending());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut write = std::pin::pin!(budget.drive_upload_write(stalled, true, rx));
+        assert!(futures::poll!(&mut write).is_pending());
+        assert_ne!(generation, wake.generation());
+        let next = wake.generation();
+        assert!(futures::poll!(&mut write).is_pending());
+        assert_eq!(next, wake.generation());
+        assert_eq!(
+            budget.upload_tree.lock_tree().waiting_peers(4),
+            vec![active]
+        );
+        let std::task::Poll::Ready(Ok(Some(granted))) = futures::poll!(&mut healthy) else {
+            panic!("a healthy peer must progress before the stalled socket recovers");
+        };
+        granted.settle(1);
+        tx.send(()).unwrap();
+        write.await.unwrap();
+        held.settle(1);
+        first.await.unwrap().unwrap().settle(1);
+        second.await.unwrap().unwrap().settle(1);
+        assert!(budget.upload_tree.lock_tree().waiting_peers(4).is_empty());
     }
 
     #[tokio::test(start_paused = true)]

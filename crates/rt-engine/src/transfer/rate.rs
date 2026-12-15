@@ -536,6 +536,21 @@ impl RateTree {
         self.clear_waiting_for(peer_id, WaitOwner::Demand(demand_id))
     }
 
+    /// The upload loop is the sole poller of this connection's read
+    /// futures. During a blocked write none of their ungranted demands
+    /// can make progress. Keep the peer, virtual time and all grants.
+    pub(crate) fn pause_upload_demands(&mut self, peer_id: RatePeerId) -> bool {
+        let Some(peer) = self.peers.get_mut(&peer_id) else {
+            return false;
+        };
+        if peer.demand_wake_at.is_empty() {
+            return false;
+        }
+        peer.demand_wake_at.clear();
+        self.refresh_waiting_index(peer_id);
+        true
+    }
+
     fn update_peer_vfinish(&mut self, peer_id: RatePeerId, vfinish: u128) {
         let Some(peer) = self.peers.get(&peer_id) else {
             return;

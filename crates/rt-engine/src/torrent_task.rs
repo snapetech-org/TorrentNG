@@ -10047,7 +10047,9 @@ where
                 // Do not wait for another completion. Only examine work
                 // already started by this peer, and yield after eight frames.
                 let control_pending = drain.enabled && (upload_choked || deferred_peer_message.is_some()
-                    || !peer_cmd_rx.is_empty() || peer_cmd_rx.is_closed());
+                    || !peer_cmd_rx.is_empty() || peer_cmd_rx.is_closed()
+                    // The codec may already hold a cancel or interest change.
+                    || matches!(&peer_io, PeerIo::Tcp(io) if !io.read_buffer().is_empty()));
                 let (all_ready, mut following) = drain.collect(
                     &mut upload_reads, &upload_completions, &upload_obligations,
                     &upload.upload_control, control_pending,
@@ -10147,8 +10149,11 @@ where
                         following: following.as_mut().and_then(|g| g.credit.take()),
                         ..Default::default()
                     };
-                    let (completed_frames, send_error) = match send_upload_batch(
+                    let write = send_upload_batch(
                         &mut peer_io, &upload_completions, following.as_ref(), &ready_uploads, &mut send_cursor,
+                    );
+                    let (completed_frames, send_error) = match upload.upload_rate.network_budget.drive_upload_write(
+                        upload.upload_rate.peer, !upload_reads.is_empty(), write,
                     ).await {
                         Ok(completed) => (completed, None),
                         Err((completed, error)) => (completed, Some(error)),
@@ -10933,20 +10938,22 @@ where
     let scatter_limit = read_context.storage.peer_scatter_target(preferred);
     while upload_reads.pending_request_count() < pending_limit {
         let available = pending_limit.saturating_sub(upload_reads.pending_request_count());
-        let Some(PlannedUpload {
-            batch,
-            batch_bytes,
-            boundary,
-        }) = obligations.with_requests(|state, _| {
-            plan_upload_group(
+        let (plan, queued) = obligations.with_requests(|state, _| {
+            let plan = plan_upload_group(
                 upload,
                 read_context,
                 state,
                 group_limit,
                 available,
                 scatter_limit,
-            )
-        })?
+            );
+            (plan, state.queued_len())
+        });
+        let Some(PlannedUpload {
+            batch,
+            batch_bytes,
+            boundary,
+        }) = plan?
         else {
             break;
         };
@@ -10958,7 +10965,7 @@ where
             wire_bytes = batch.iter().map(|s| u64::from(s.request.wire_length)).sum::<u64>(),
             blocks = request_count,
             bytes = batch_bytes,
-            queued_requests = obligations.queued_len(),
+            queued_requests = queued,
             in_flight_requests = upload_reads.pending_request_count(),
             "scheduled peer upload storage read batch"
         );
@@ -10966,7 +10973,7 @@ where
             make_upload_read_future(batch, Arc::clone(read_context)),
             request_count,
         );
-        if paced.is_some() {
+        if paced.is_some() || queued == 0 {
             break;
         }
     }
