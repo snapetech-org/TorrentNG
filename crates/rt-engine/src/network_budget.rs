@@ -308,17 +308,17 @@ impl GlobalNetworkBudget {
     }
 
     /// Reserve one bounded upload segment before its payload is materialized.
-    /// Limited buckets and competing waiters retain one-block grant geometry.
+    /// Only adjacent, already funded blocks can extend a limited grant.
     pub(crate) async fn acquire_upload_batch(
         &self,
         peer_id: RatePeerId,
-        bytes: u64,
-        first_block: u64,
+        lengths: &[u32],
         cancellation: &RateLimitCancellation,
         generation: u64,
     ) -> anyhow::Result<Option<RateAdmissionGrant>> {
+        let bytes = lengths.iter().copied().map(u64::from).sum();
         self.upload_tree
-            .acquire_sized(peer_id, bytes, Some(first_block), cancellation, generation)
+            .acquire_sized(peer_id, bytes, lengths, cancellation, generation)
             .await
     }
 
@@ -1092,7 +1092,7 @@ impl HierarchicalRateService {
         cancellation: &RateLimitCancellation,
         generation: u64,
     ) -> anyhow::Result<Option<RateAdmissionGrant>> {
-        self.acquire_sized(peer_id, bytes, None, cancellation, generation)
+        self.acquire_sized(peer_id, bytes, &[], cancellation, generation)
             .await
     }
 
@@ -1100,7 +1100,7 @@ impl HierarchicalRateService {
         self: &Arc<Self>,
         peer_id: RatePeerId,
         bytes: u64,
-        first_block: Option<u64>,
+        lengths: &[u32],
         cancellation: &RateLimitCancellation,
         generation: u64,
     ) -> anyhow::Result<Option<RateAdmissionGrant>> {
@@ -1118,9 +1118,7 @@ impl HierarchicalRateService {
         let now = self.now();
         let (grant, grant_id, wake_fairness_waiters, granted_bytes) = {
             let mut tree = self.lock_tree();
-            let bytes = first_block.map_or(bytes, |first| {
-                tree.upload_batch_bytes(peer_id, bytes, first)
-            });
+            let bytes = tree.upload_batch_bytes(peer_id, bytes, lengths, now);
             let (grant, grant_id) = tree.try_grant_probe_tracked(peer_id, bytes, now);
             let wake_fairness_waiters =
                 grant == Grant::Granted && tree.has_change_waiters(peer_id.torrent);
@@ -1170,9 +1168,7 @@ impl HierarchicalRateService {
             let now = self.now();
             let (grant, grant_id, wake_fairness_waiters, granted_bytes) = {
                 let mut tree = self.lock_tree();
-                let bytes = first_block.map_or(bytes, |first| {
-                    tree.upload_batch_bytes(peer_id, bytes, first)
-                });
+                let bytes = tree.upload_batch_bytes(peer_id, bytes, lengths, now);
                 let (grant, grant_id) =
                     tree.try_grant_demand_tracked(peer_id, demand_id, bytes, now);
                 let wake_fairness_waiters =
@@ -1346,7 +1342,7 @@ mod tests {
         budget.register_transfer_peer(peer);
         let cancel = RateLimitCancellation::default();
         let mut grant = budget
-            .acquire_upload_batch(peer, 128 * 1024, 16 * 1024, &cancel, 0)
+            .acquire_upload_batch(peer, &[16 * 1024; 8], &cancel, 0)
             .await
             .unwrap()
             .unwrap();
@@ -1356,14 +1352,14 @@ mod tests {
         budget.set_upload_limit(Some(1));
         drop(grant);
         let grant = budget
-            .acquire_upload_batch(peer, 128 * 1024, 16 * 1024, &cancel, 0)
+            .acquire_upload_batch(peer, &[16 * 1024; 8], &cancel, 0)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(grant.bytes(), 16 * 1024);
         drop(grant);
         let grant = budget
-            .acquire_upload_batch(peer, 128 * 1024, 16 * 1024, &cancel, 0)
+            .acquire_upload_batch(peer, &[16 * 1024; 8], &cancel, 0)
             .await
             .unwrap()
             .unwrap();

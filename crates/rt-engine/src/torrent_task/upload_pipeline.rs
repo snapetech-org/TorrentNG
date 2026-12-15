@@ -442,20 +442,14 @@ pub(super) fn upload_read_batch_future(
     async move {
         let read = async {
             let generation = read_context.upload_control.generation();
-            let total_bytes = specs
-                .iter()
-                .map(|spec| u64::from(spec.request.wire_length))
-                .sum();
-            let Some(first) = specs.first() else {
-                anyhow::bail!("empty upload batch");
-            };
+            let lengths: UploadBatch<u32> =
+                specs.iter().map(|spec| spec.request.wire_length).collect();
             let credit = read_context
                 .upload_rate
                 .network_budget
                 .acquire_upload_batch(
                     read_context.upload_rate.peer,
-                    total_bytes,
-                    u64::from(first.request.wire_length),
+                    &lengths,
                     &read_context.upload_control,
                     generation,
                 )
@@ -463,13 +457,20 @@ pub(super) fn upload_read_batch_future(
             let Some(credit) = credit else {
                 return Ok((None, 0, None));
             };
-            let admitted = if credit.bytes() == total_bytes {
-                specs.len()
-            } else {
-                1
-            };
-            // Rate-limited demand holds no payload while waiting. Credit remains
-            // bounded to one block; read cancellation/timeout refunds it by RAII.
+            let mut admitted = 0;
+            let mut remaining = credit.bytes();
+            for &length in &lengths {
+                if remaining == 0 {
+                    break;
+                }
+                remaining = remaining
+                    .checked_sub(u64::from(length))
+                    .ok_or_else(|| anyhow::anyhow!("partial upload block grant"))?;
+                admitted += 1;
+            }
+            anyhow::ensure!(remaining == 0 && admitted > 0, "invalid upload grant");
+            // The unfunded suffix retains only coordinates. Cancellation or
+            // short writes refund the unspent part of this reservation.
             let payload = timeout(
                 PEER_UPLOAD_READ_TIMEOUT,
                 read_upload_batch_blocks(&read_context, &specs[..admitted]),

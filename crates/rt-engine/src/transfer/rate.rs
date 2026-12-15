@@ -518,25 +518,67 @@ impl RateTree {
         }
     }
 
-    /// Choose a grant size under the same lock as the grant attempt. A
-    /// concurrent settings update cannot turn a large unlimited reservation
-    /// into a larger-than-before limited burst.
+    /// Reserve a whole prefix under the same lock and timestamp as the debit.
+    /// Only the first block may borrow from a bucket. A larger grant must be
+    /// fully paid at both levels and bounded in time for late arrivals.
     pub(crate) fn upload_batch_bytes(
-        &self,
+        &mut self,
         peer_id: RatePeerId,
         requested: u64,
-        first: u64,
+        lengths: &[u32],
+        now: Nanos,
     ) -> u64 {
-        let limited_or_competing = self.global.limit.is_some()
-            || self.torrents.get(&peer_id.torrent).is_none_or(|torrent| {
-                torrent.bucket.limit.is_some()
-                    || torrent.waiting.iter().any(|(_, _, peer)| *peer != peer_id)
-            });
-        if limited_or_competing {
-            first.min(requested)
-        } else {
-            requested
+        let Some(&first) = lengths.first() else {
+            return requested;
+        };
+        let first = u64::from(first);
+        if lengths.len() == 1 {
+            return first;
         }
+        let Some(torrent) = self.torrents.get(&peer_id.torrent) else {
+            return first;
+        };
+        let global = self.global.limit;
+        let local = torrent.bucket.limit;
+        if global.is_none() && local.is_none() {
+            return if torrent
+                .waiting
+                .iter()
+                .any(|(_, _, other)| *other != peer_id)
+            {
+                first
+            } else {
+                requested
+            };
+        }
+        // An existing waiter on a shared bucket takes precedence over batching.
+        // An unrelated torrent cannot contend for a local-only limiter.
+        if (global.is_some() && !self.wake_queue.is_empty()) || !torrent.waiting.is_empty() {
+            return first;
+        }
+        // At most half the 100 ms burst for one peer, or 1/64 s per
+        // competing grant. A newcomer never waits for speculative refill.
+        let quantum = |limit: Option<u64>, shared: bool| {
+            limit.map_or(u64::MAX, |rate| rate / if shared { 64 } else { 20 })
+        };
+        let max_bytes =
+            quantum(global, self.peers.len() > 1).min(quantum(local, torrent.peers.len() > 1));
+        if max_bytes <= first {
+            return first;
+        }
+        let funded = max_bytes.min(self.available_credit_bytes(peer_id, now));
+        if requested <= funded {
+            return requested;
+        }
+        let mut bytes = first;
+        for &len in &lengths[1..] {
+            let next = bytes + u64::from(len);
+            if next > funded {
+                break;
+            }
+            bytes = next;
+        }
+        bytes
     }
 
     /// Try to spend `bytes` for `peer_id` at every level at once.
@@ -879,6 +921,80 @@ mod tests {
 
     fn peer(torrent: u64, slot: u32) -> RatePeerId {
         RatePeerId::new(TorrentKey(torrent), conn(slot))
+    }
+
+    #[test]
+    fn batch_uses_whole_wire_prefix_and_only_one_block_can_borrow() {
+        let mut tree = RateTree::new(Some(16 * 1024 * 1024), 0);
+        let p = peer(1, 0);
+        tree.add_torrent(p.torrent, Some(800_000), 0);
+        tree.add_peer(p, 1);
+        let lens = [16_384, 8_192, 12_000, 9_000];
+        let request = 45_576;
+        assert_eq!(tree.upload_batch_bytes(p, request, &lens, 0), 36_576);
+        assert_eq!(tree.try_grant(p, 60_000, 0), Grant::Granted);
+        assert_eq!(tree.upload_batch_bytes(p, request, &lens, 0), BLOCK);
+        assert_eq!(
+            tree.upload_batch_bytes(p, request, &lens, 10_000_000),
+            24_576
+        );
+        assert_eq!(tree.upload_batch_bytes(p, request, &lens, SEC), 36_576);
+        tree.set_global_limit(Some(1), SEC);
+        assert_eq!(tree.upload_batch_bytes(p, request, &lens, SEC), BLOCK);
+    }
+
+    #[test]
+    fn batch_respects_cross_torrent_waiters_and_does_not_consume_refills_twice() {
+        let mut tree = RateTree::new(Some(64 * 1024 * 1024), 0);
+        let a = peer(1, 0);
+        let b = peer(2, 0);
+        for id in [a, b] {
+            tree.add_torrent(id.torrent, None, 0);
+            tree.add_peer(id, 1);
+        }
+        let lens = [BLOCK as u32; 8];
+        assert_eq!(tree.upload_batch_bytes(a, 8 * BLOCK, &lens, 0), 8 * BLOCK);
+        assert_eq!(tree.try_grant(a, 7 * 1024 * 1024, 0), Grant::Granted);
+        assert!(matches!(tree.try_grant(b, BLOCK, 0), Grant::Wait { .. }));
+        assert_eq!(tree.upload_batch_bytes(a, 8 * BLOCK, &lens, SEC), BLOCK);
+        assert_eq!(tree.try_grant(b, BLOCK, SEC), Grant::Granted);
+        assert_eq!(tree.upload_batch_bytes(a, 8 * BLOCK, &lens, SEC), 8 * BLOCK);
+        let before = tree.available_credit_bytes(a, SEC);
+        let (g, id) = tree.try_grant_tracked(a, 8 * BLOCK, SEC);
+        assert_eq!(g, Grant::Granted);
+        assert_eq!(tree.available_credit_bytes(a, SEC), before - 8 * BLOCK);
+        let id = id.unwrap();
+        assert_eq!(tree.settle_grant(a, id, BLOCK), BLOCK);
+        assert_eq!(tree.refund_grant(a, id, 8 * BLOCK, SEC), 7 * BLOCK);
+        assert_eq!(tree.refund_grant(a, id, 8 * BLOCK, SEC), 0);
+        assert_eq!(tree.available_credit_bytes(a, SEC), before - BLOCK);
+    }
+
+    #[test]
+    fn funded_batch_honors_rate_envelope_over_ten_seconds() {
+        for rate in [1, 1024, 100_000, 1_048_576, 4_194_304, 32_000_000] {
+            let mut tree = RateTree::new(Some(rate), 0);
+            let p = peer(1, 0);
+            tree.add_torrent(p.torrent, None, 0);
+            tree.add_peer(p, 1);
+            let mut sent = 0;
+            for step in 0..10_000 {
+                let now = step * SEC / 1000;
+                loop {
+                    let n = tree.upload_batch_bytes(p, 8 * BLOCK, &[BLOCK as u32; 8], now);
+                    if n > BLOCK {
+                        assert!(n <= tree.available_credit_bytes(p, now));
+                    }
+                    match tree.try_grant(p, n, now) {
+                        Grant::Granted => sent += n,
+                        Grant::Wait { .. } => break,
+                        Grant::Unknown => panic!("missing peer"),
+                    }
+                }
+                assert!(sent <= step * rate / 1000 + (rate / 10).max(BLOCK) + BLOCK);
+            }
+            assert!(sent + BLOCK + rate / 1000 >= 10 * rate);
+        }
     }
 
     /// Drive one peer for `seconds`, waiting exactly as told; return bytes granted.

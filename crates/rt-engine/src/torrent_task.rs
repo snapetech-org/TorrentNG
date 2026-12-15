@@ -2395,6 +2395,8 @@ struct UploadReadTasks<T> {
     slots: smallvec::SmallVec<[UploadReadSlot<T>; 2]>,
     pending_requests: usize,
     next_slot: usize,
+    funded_prefix: u8,
+    prefix_remaining: u8,
 }
 
 impl<T> Default for UploadReadTasks<T> {
@@ -2403,11 +2405,34 @@ impl<T> Default for UploadReadTasks<T> {
             slots: smallvec::SmallVec::new(),
             pending_requests: 0,
             next_slot: 0,
+            funded_prefix: 0,
+            prefix_remaining: 0,
         }
     }
 }
 
 impl<T> UploadReadTasks<T> {
+    // Leave unfunded coordinates in the obligation queue. Under a tight
+    // limiter, avoid rebuilding and requeueing a whole suffix at each wake.
+    // This hint never grants credit. Probe full geometry after 16 blocks.
+    fn observe_admission(&mut self, requested: usize, admitted: usize) {
+        if admitted > 0 && admitted < requested {
+            self.funded_prefix = admitted as u8;
+            self.prefix_remaining = MAX_PENDING_UPLOAD_READS as u8;
+        } else {
+            self.prefix_remaining = self.prefix_remaining.saturating_sub(admitted as u8);
+        }
+    }
+
+    fn dispatch_geometry(&self) -> (usize, usize) {
+        if self.prefix_remaining == 0 {
+            (MAX_UPLOAD_READ_BATCH_BLOCKS, MAX_PENDING_UPLOAD_READS)
+        } else {
+            let group = usize::from(self.funded_prefix);
+            (group, (2 * group).min(MAX_PENDING_UPLOAD_READS))
+        }
+    }
+
     fn push_batch<F>(&mut self, future: F, request_count: usize)
     where
         F: std::future::Future<Output = T> + Send + 'static,
@@ -9875,6 +9900,9 @@ where
                     upload_obligations.close();
                     anyhow::bail!("upload read future panicked; closing peer");
                 }
+                if upload_completions.result.is_ok() {
+                    upload_reads.observe_admission(upload_completions.requests.len(), upload_completions.admitted);
+                }
                 let mut ready_uploads = UploadBatch::new();
                 // Requeue an unmaterialized suffix in reverse order so front
                 // insertion preserves the peer's contiguous request sequence.
@@ -10540,7 +10568,8 @@ where
     MakeUploadReadFuture: Fn(UploadBatch<UploadReadSpec>, Arc<UploadReadContext>) -> F + Copy,
     F: std::future::Future<Output = UploadBatchCompletion> + Send + 'static,
 {
-    while upload_reads.pending_request_count() < MAX_PENDING_UPLOAD_READS {
+    let (group_limit, pending_limit) = upload_reads.dispatch_geometry();
+    while upload_reads.pending_request_count() < pending_limit {
         let Some(block) = obligations.next_request() else {
             break;
         };
@@ -10555,10 +10584,9 @@ where
             .span
             .as_ref()
             .map_or(batch[0].request.length as usize, |span| span.length);
-        let available_slots =
-            MAX_PENDING_UPLOAD_READS.saturating_sub(upload_reads.pending_request_count());
+        let available_slots = pending_limit.saturating_sub(upload_reads.pending_request_count());
         while batch.len() < available_slots
-            && batch.len() < MAX_UPLOAD_READ_BATCH_BLOCKS
+            && batch.len() < group_limit
             && batch_bytes < MAX_UPLOAD_READ_BATCH_BYTES
         {
             let Some(next_block) = obligations.peek_request() else {
@@ -10600,6 +10628,20 @@ where
         );
     }
     Ok(())
+}
+
+#[test]
+fn upload_geometry_reprobes_after_a_tight_rate_window() {
+    let mut reads = UploadReadTasks::<()>::default();
+    let normal = reads.dispatch_geometry();
+    reads.observe_admission(8, 3);
+    assert_eq!(reads.dispatch_geometry(), (3, 6));
+    reads.observe_admission(3, 1);
+    assert_eq!(reads.dispatch_geometry(), (1, 2));
+    for _ in 0..MAX_PENDING_UPLOAD_READS {
+        reads.observe_admission(1, 1);
+    }
+    assert_eq!(reads.dispatch_geometry(), normal);
 }
 
 fn abort_upload_reads<F>(upload_reads: &mut UploadReadTasks<F>) {
