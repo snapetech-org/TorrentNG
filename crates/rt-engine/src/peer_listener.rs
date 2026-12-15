@@ -406,6 +406,7 @@ async fn handle_incoming(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
+    peer_ingress.record_handshake(peer_addr.ip(), false);
     let command = TorrentCmd::AcceptPeer {
         stream,
         peer_addr,
@@ -464,6 +465,7 @@ async fn handle_incoming_utp(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
+    peer_ingress.record_handshake(peer_addr.ip(), true);
     let command = TorrentCmd::AcceptUtpPeer {
         stream: Box::new(stream),
         peer_addr,

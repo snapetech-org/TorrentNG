@@ -803,7 +803,18 @@ export interface CrashSafetyView {
   report: CrashSafetyReport
 }
 
+export interface HandshakeCounts {
+  since_ms: number
+  listen_port: number | null
+  tcp4: number
+  tcp6: number
+  utp4: number
+  utp6: number
+}
+
 export interface BackendInfo {
+  peer_listener_healthy?: boolean
+  inbound_handshakes?: HandshakeCounts | null
   type: string
   status?: string
   capabilities: BackendCapabilities

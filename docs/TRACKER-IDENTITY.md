@@ -278,3 +278,21 @@ printenv TNG_USER_AGENT RTNG_USER_AGENT
 Expected result: `-lt101C-` is present, `-lt1011-` is absent, and any
 `TNG_USER_AGENT` or `RTNG_USER_AGENT` override is
 `rtorrent/0.16.28/0.16.28`.
+
+## Check an installation
+
+In WebUI settings, review the advertised HTTP user agent, build and peer ID
+family. The family is just the prefix. The UI omits the persisted suffix.
+Restoring the same session also restores its identity. Start an independent
+session for a second simultaneous installation. Keep the original client
+stopped during migration cutover.
+
+Use **Settings → Backend → Incoming connections** to watch one minute of TCP
+and µTP greetings by address family. Leave a torrent active during this check.
+The counter advances on a parsed BitTorrent handshake, before torrent matching
+or peer admission. A connection that sends no handshake does not count.
+The test uses local engine evidence and sends no public probe. A local peer
+can also produce a successful result. A silent swarm cannot establish a
+firewall problem. Check the listening port against your router or VPN provider
+if you expect incoming traffic. The check makes no forwarding changes and does
+not establish that a VPN is carrying all traffic.

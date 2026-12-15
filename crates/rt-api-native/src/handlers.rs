@@ -5860,6 +5860,17 @@ pub async fn engine_diagnostics(State(state): State<AppState>) -> impl IntoRespo
         }
         _ => None,
     };
+    let observation = if let Some(engine) = state.engine.as_ref().filter(|_| engine_alive) {
+        let port = tokio::time::timeout(Duration::from_millis(500), engine.listen_port())
+            .await
+            .ok()
+            .and_then(Result::ok);
+        engine.inbound_handshakes().map(|(since,[tcp4,tcp6,utp4,utp6])|serde_json::json!({
+            "since_ms":since,"listen_port":port, "tcp4":tcp4,"tcp6":tcp6,"utp4":utp4,"utp6":utp6,
+        }))
+    } else {
+        None
+    };
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -5870,6 +5881,7 @@ pub async fn engine_diagnostics(State(state): State<AppState>) -> impl IntoRespo
                 "connected": engine_alive,
                 "alive": engine_alive,
                 "peer_listener_healthy": peer_listener_healthy,
+                "inbound_handshakes": observation,
                 "capabilities": torrentng_client_webui_capabilities(),
             },
             "provenance": {

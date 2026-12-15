@@ -24,6 +24,33 @@ class NativeControls(unittest.TestCase):
         self.binary = Path(os.environ['TORRENTNGD_BIN']).resolve(strict=True)
         self.admin = Session(self.root / 'admin')
 
+    def test_listener_evidence_and_separate_install_identity(self):
+        import socket
+        env = {'TORRENTNG_PEER_ID': '', 'TNG_PEER_ID': ''}
+        with patch.dict(os.environ, env):
+            with self.admin.run(self.binary):
+                def snapshot():
+                    return self.admin.call('/api/v1/engine')['backend']['inbound_handshakes']
+                start = snapshot()
+                self.assertEqual(start['listen_port'], self.admin.peer)
+                self.assertEqual(start['tcp4'], 0)
+                suffix = (self.root / 'admin/state/peer_id_suffix').read_bytes()
+                self.assertEqual(len(suffix), 12)
+                identity = self.admin.call('/api/v1/settings/user-agent')
+                self.assertNotIn(suffix.decode(), json.dumps(identity))
+                # A well-formed peer greeting to this fixture's own listener.
+                with socket.create_connection(('127.0.0.1', self.admin.peer), timeout=3) as peer:
+                    peer.sendall(b'\x13BitTorrent protocol' + bytes(8) + secrets.token_bytes(40))
+                wait_for(lambda: snapshot()['tcp4'] == 1, 'local incoming observation', 6)
+                self.assertEqual(snapshot()['utp4'], 0)
+                self.assertNotIn('127.0.0.1', json.dumps(snapshot()))
+            with self.admin.run(self.binary):
+                self.assertEqual(snapshot()['tcp4'], 0)
+                self.assertNotEqual(start['since_ms'], snapshot()['since_ms'])
+                self.assertEqual(suffix, (self.root / 'admin/state/peer_id_suffix').read_bytes())
+            with Session(self.root / 'second').run(self.binary):
+                self.assertNotEqual(suffix, (self.root / 'second/state/peer_id_suffix').read_bytes())
+
     def rejected(self, code, api, *args):
         with self.assertRaises(HTTPError) as caught:
             api.call(*args)

@@ -66,6 +66,8 @@ pub struct PeerIngressBudget {
     global: Arc<Semaphore>,
     per_ip: Arc<Mutex<PerIpReservations>>,
     next_reservation_id: AtomicU64,
+    started_ms: u64,
+    wire: [AtomicU64; 4],
     accepted: AtomicU64,
     rejected_global_budget: AtomicU64,
     rejected_ip_budget: AtomicU64,
@@ -90,6 +92,11 @@ impl PeerIngressBudget {
             global: Arc::new(Semaphore::new(config.max_global_handshakes.max(1))),
             per_ip: Arc::new(Mutex::new(HashMap::new())),
             next_reservation_id: AtomicU64::new(1),
+            started_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            wire: std::array::from_fn(|_| AtomicU64::new(0)),
             accepted: AtomicU64::new(0),
             rejected_global_budget: AtomicU64::new(0),
             rejected_ip_budget: AtomicU64::new(0),
@@ -135,6 +142,19 @@ impl PeerIngressBudget {
                 Err(PeerIngressReject::GlobalBudget)
             }
         }
+    }
+
+    // Count parsed handshakes separately from slot reservations. Only keep
+    // family and transport. IPv4-mapped addresses count as IPv4.
+    pub(crate) fn record_handshake(&self, addr: std::net::IpAddr, utp: bool) {
+        let v6 = matches!(addr,std::net::IpAddr::V6(ip) if ip.to_ipv4_mapped().is_none());
+        self.wire[usize::from(utp) * 2 + usize::from(v6)].fetch_add(1, Ordering::Relaxed);
+    }
+    pub(crate) fn observations(&self) -> (u64, [u64; 4]) {
+        (
+            self.started_ms,
+            std::array::from_fn(|i| self.wire[i].load(Ordering::Relaxed)),
+        )
     }
 
     pub fn stats(&self) -> PeerIngressStats {
@@ -439,6 +459,22 @@ mod tests {
         assert!(budget
             .try_begin(addr(3), now + Duration::from_secs(31))
             .is_ok());
+    }
+
+    #[test]
+    fn parsed_handshakes_are_separate_from_attempts_and_track_transport_family() {
+        let b = PeerIngressBudget::new(PeerIngressConfig::default());
+        b.record_malformed_handshake();
+        assert_eq!(b.observations().1, [0; 4]);
+        for (ip, utp) in [
+            ("127.0.0.1", false),
+            ("::ffff:192.0.2.1", false),
+            ("::1", true),
+            ("::1", false),
+        ] {
+            b.record_handshake(ip.parse().unwrap(), utp);
+        }
+        assert_eq!(b.observations().1, [2, 1, 0, 1]);
     }
 
     #[test]

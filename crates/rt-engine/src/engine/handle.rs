@@ -23,6 +23,15 @@ impl EngineHandle {
             .unwrap_or(true)
     }
 
+    /// Listener epoch in milliseconds and parsed inbound handshake counters
+    /// (TCP v4, TCP v6, uTP v4, uTP v6). No source addresses are retained.
+    pub fn inbound_handshakes(&self) -> Option<(u64, [u64; 4])> {
+        self.task
+            .peer_ingress
+            .as_ref()
+            .map(|budget| budget.observations())
+    }
+
     /// Snapshot counters for inbound peer-handshake admission and failures.
     /// Handles without a running listener expose an all-zero snapshot.
     pub fn peer_ingress_stats(&self) -> PeerIngressStats {
