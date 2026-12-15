@@ -3,7 +3,8 @@ import { formatRegionalNumber, getRegionalLocale } from '../lib/localeFormat'
 import { useInterfaceLanguage } from '../lib/interfaceLocale'
 import { useState, useRef, useCallback } from 'react'
 import { useQueryClient, useQuery } from '@tanstack/react-query'
-import { api } from '../api/client'
+import { api, AlreadyAddedError } from '../api/client'
+import { pendingReviews, storeReviews } from '../lib/pendingReviews'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 
 import { ChooseFiles } from './ChooseFiles'
@@ -30,7 +31,10 @@ export function AddTorrentDialog({ onClose, native }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
-  const [review, setReview] = useState('')
+  const [queue, setQueue] = useState<string[]>([])
+  const [previous, setPrevious] = useState(pendingReviews)
+  const review = queue[0]
+  const [progress, setProgress] = useState('')
   const dialogRef = useDialogFocus(() => { if (!busy) onClose() })
   const { t, textProps } = useInterfaceLanguage()
 
@@ -61,60 +65,63 @@ export function AddTorrentDialog({ onClose, native }: Props) {
     if (!busy) addFiles(e.dataTransfer.files)
   }
 
-  async function preview() {
-    setBusy(true)
-    setError(null)
-    try {
-      const result = files.length
-        ? await api.torrents.addFile(files[0], effectiveSavePath, category, false)
-        : await api.torrents.addMagnet(url.trim(), effectiveSavePath, category, false, true)
-      if (!result.info_hash) throw new Error('missing hash')
-      setReview(result.info_hash)
-    } catch {
-      setError(t('Could not open for selection. Check the source, destination and library for duplicates.'))
-    } finally {
-      void qc.invalidateQueries({ queryKey: ['torrents'] })
-      setBusy(false)
-    }
+  function nextReview() {
+    if (!review) return
+    const receipts = pendingReviews().filter(hash => hash !== review)
+    storeReviews(receipts)
+    setPrevious(receipts)
+    setQueue(queue.slice(1))
+    if (queue.length === 1 && !error && !canSubmit) onClose()
   }
 
-  async function submit() {
-    if (!url.trim() && files.length === 0) {
-      setError(t('Enter a URL or drag a .torrent file.'))
-      return
-    }
+  async function submit(choose = false) {
+    if (!canSubmit) return
     setBusy(true)
     setError(null)
     const failedFiles: File[] = []
     const failedUrls: string[] = []
     const failures: string[] = []
-    let added = 0
-    for (const [index, file] of files.entries()) {
+    const duplicates: string[] = []
+    const added: string[] = []
+    let successes = 0
+    const items: (File | string)[] = [...files, ...url.split('\n').map(v => v.trim()).filter(Boolean)]
+    for (const [index, item] of items.entries()) {
+      const label = typeof item === 'string' ? t('Line {number}', {number: index - files.length + 1}) : t('File {number}', {number: index + 1})
+      setProgress(t('Adding {number} of {total}', {number: index + 1, total: items.length}))
       try {
-        await api.torrents.addFile(file, effectiveSavePath, category, start)
-        added++
-      } catch {
-        failedFiles.push(file)
-        failures.push(t('File {number}', { number: index + 1 }))
-      }
-    }
-    for (const [index, line] of url.split('\n').entries()) {
-      const value = line.trim()
-      if (!value) continue
-      try {
-        await api.torrents.addMagnet(value, effectiveSavePath, category, start)
-        added++
-      } catch {
-        failedUrls.push(value)
-        failures.push(t('Line {number}', { number: index + 1 }))
+        const result = typeof item === 'string'
+          ? await api.torrents.addMagnet(item, effectiveSavePath, category, !choose && start, choose)
+          : await api.torrents.addFile(item, effectiveSavePath, category, !choose && start)
+        if (choose) {
+          if (!result?.info_hash) throw new Error('Missing hash')
+          added.push(result.info_hash)
+          storeReviews([...previous, ...added])
+        }
+        successes++
+      } catch (e) {
+        if (e instanceof AlreadyAddedError) {
+          duplicates.push(label)
+          continue
+        }
+        if (typeof item === 'string') failedUrls.push(item)
+        else failedFiles.push(item)
+        failures.push(label)
       }
     }
     void qc.invalidateQueries({ queryKey: ['torrents'], exact: false })
+    setProgress('')
     setBusy(false)
-    if (failures.length === 0) { onClose(); return }
     setFiles(failedFiles)
     setUrl(failedUrls.join('\n'))
-    setError(t('Added {added}. Only failed items remain for retry. Check for duplicates or invalid links.', { added }) + ' ' + failures.slice(0, 8).join(', '))
+    if (failures.length || duplicates.length) {
+      setError([
+        t('Added {added}.', { added: successes }),
+        duplicates.length ? t('Already in this library ({count})', {count: duplicates.length}) + ' · ' + duplicates.slice(0, 8).join(', ') : '',
+        failures.length ? t('Only failed items remain for retry.') + ' ' + failures.slice(0, 8).join(', ') : '',
+      ].filter(Boolean).join(' '))
+    }
+    if (added.length) setQueue(added)
+    else if (!failures.length && !duplicates.length) onClose()
   }
 
   return (
@@ -144,7 +151,16 @@ export function AddTorrentDialog({ onClose, native }: Props) {
           >✕</button>
         </div>
 
-        {review ? <ChooseFiles hash={review} start={start} path={effectiveSavePath} busy={busy} setBusy={setBusy} onClose={onClose} /> : <>
+        {review ? <>
+          {queue.length > 1 && <span role="status">{t('{count} paused items to review', {count: queue.length})}</span>}
+          <ChooseFiles key={review} hash={review} start={start} path={effectiveSavePath} busy={busy} setBusy={setBusy} onClose={nextReview} />
+        </> : <>
+        {native && previous.length > 0 && <div className="tng-picker">
+          <button type="button" disabled={busy} onClick={() => setQueue(previous)}>{t('Resume file review ({count})', {count: previous.length})}</button>
+          <button type="button" disabled={busy} onClick={() => { storeReviews([]); setPrevious([]) }}>{t('Clear review list')}</button>
+          <small>{t('Clearing this list keeps your torrents and files.')}</small>
+        </div>}
+        {progress && <span role="status">{progress}</span>}
         {/* Drag-drop zone */}
         <div
           className="tng-dropzone"
@@ -327,8 +343,8 @@ export function AddTorrentDialog({ onClose, native }: Props) {
             color: 'var(--faint)', padding: '6px 16px', fontSize: 13, cursor: 'pointer',
             opacity: busy ? 0.5 : 1,
           }} {...textProps('Cancel')}>{t('Cancel')}</button>
-          {native && urlCount + files.length === 1 && <button type="button" disabled={busy} className="tng-picker-open" onClick={preview}>{t('Choose files')}</button>}
-          <button type="button" onClick={submit} disabled={!canSubmit} {...textProps(busy ? 'Adding…' : 'Add')} style={{
+          {native && urlCount + files.length > 0 && <button type="button" disabled={busy} className="tng-picker-open" onClick={() => void submit(true)}>{t('Choose files')}</button>}
+          <button type="button" onClick={() => void submit()} disabled={!canSubmit} {...textProps(busy ? 'Adding…' : 'Add')} style={{
             background: 'var(--accent-soft)', border: '1px solid var(--accent)', borderRadius: 5,
             color: 'var(--accent-text)', padding: '6px 20px', fontSize: 13,
             cursor: canSubmit ? 'pointer' : 'not-allowed', opacity: canSubmit ? 1 : 0.55,

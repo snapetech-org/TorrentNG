@@ -1870,3 +1870,19 @@ summary:hover {
   .tng-shell .tng-topbar h1 { font-size: 12px !important; gap: 4px !important; }
   .tng-shell .tng-topbar nav span[aria-hidden="true"] { display: none; }
 }
+
+.tng-picker-branch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+.tng-picker-branch button:first-child {
+  flex: 1 1 7rem;
+  overflow-wrap: anywhere;
+  text-align: start;
+  font-weight: 650;
+}
+.tng-picker bdi { overflow-wrap: anywhere; }
+.tng-delete-dialog { overflow-y: auto; max-height: 88dvh; }

@@ -1,3 +1,4 @@
+import { storeReviews } from './lib/pendingReviews'
 import { LocalizedErrorText, LocalizedRichText, LocalizedText } from './lib/LocalizedText'
 import { interfaceTextProps, selectedTorrentCountSource, translateInterface } from './lib/interfaceLocale'
 import { Fragment, Suspense, lazy, useState, useCallback, useEffect, useId, type ReactNode } from 'react'
@@ -946,6 +947,7 @@ export function App() {
   }
 
   async function handleLogout() {
+    storeReviews([])
     await api.auth.logout()
     setAuthState('unauthenticated')
     clearSelection()

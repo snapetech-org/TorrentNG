@@ -9,6 +9,8 @@ function appPath(path: string): string {
   return `${appBasePath}${path.startsWith('/') ? path : `/${path}`}`
 }
 
+export class AlreadyAddedError extends Error {}
+
 export class AuthError extends Error {
   constructor(message = 'Unauthorized') {
     super(message)
@@ -299,6 +301,13 @@ async function post<T = void>(path: string, body?: FormData | object): Promise<T
     credentials: 'same-origin',
   })
   if (res.status === 401) throw new AuthError()
+  if (!res.ok && path === '/torrents' && (res.status === 400 || res.status === 409)) {
+    const body = await res.json().catch(() => null)
+    const failure = body?.error ?? body
+    if (failure?.code === 'ALREADY_ADDED' || /^torrent [0-9a-f]{40,64} already added$/i.test(failure?.message ?? '')) {
+      throw new AlreadyAddedError('Already in this library')
+    }
+  }
   if (!res.ok) throw new Error(`API ${res.status}: ${path}`)
   const ct = res.headers.get('content-type') ?? ''
   if (ct.includes('application/json')) return res.json() as Promise<T>
@@ -1070,8 +1079,10 @@ export const api = {
     liveStats: async (hashes: string[]): Promise<LiveTorrentStatsResponse> =>
       normalizeLiveStats(await get<unknown>('/torrents/live', { hashes: hashes.join(',') })),
 
-    get: (hash: string): Promise<TorrentSummary> =>
-      get(`/torrents/${hash}`),
+    get: async (hash: string): Promise<TorrentSummary> => {
+      const row = await get<TorrentSummary | TorrentNgTorrentSummary>(`/torrents/${hash}`)
+      return 'info_hash' in row ? normalizeTorrentNgTorrent(row) : row
+    },
 
     start:      (hash: string) => post(`/torrents/${hash}/start`),
     stop:       (hash: string) => post(`/torrents/${hash}/stop`),

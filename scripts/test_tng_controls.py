@@ -62,6 +62,18 @@ class NativeControls(unittest.TestCase):
         with self.admin.run(self.binary):
             self.assertEqual(totals(), {'cover': 11000, 'new': 0})
 
+    def test_duplicate_add_has_specific_error_and_preserves_paused_state(self):
+        raw = encode({'info': {'length': 16384, 'name': 'duplicate.bin', 'piece length': 16384,
+                               'pieces': bytes(20), 'private': 1}})
+        with self.admin.run(self.binary):
+            key = self.admin.add(raw)
+            with self.assertRaises(HTTPError) as error:
+                self.admin.add(raw)
+            self.assertEqual(error.exception.code, 409)
+            body = json.loads(error.exception.read())
+            self.assertEqual(body.get('error', body)['code'], 'ALREADY_ADDED')
+            self.assertEqual(self.admin.call('/api/v1/torrents/' + key)['state'], 'paused')
+
     def test_bulk_ownership_review(self):
         api = self.admin.call
         route = '/api/v1/torrents/removal-impact'

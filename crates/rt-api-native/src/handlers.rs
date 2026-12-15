@@ -1449,6 +1449,17 @@ pub async fn add_torrent(
             Json(serde_json::to_value(AddTorrentResponse { info_hash }).unwrap()),
         )
             .into_response(),
+        Err(e) if e.starts_with("torrent ") && e.ends_with(" already added") => (
+            StatusCode::CONFLICT,
+            Json(
+                serde_json::to_value(ApiError::new(
+                    "ALREADY_ADDED",
+                    "Torrent already in this library",
+                ))
+                .unwrap(),
+            ),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::to_value(ApiError::bad_request(e)).unwrap()),
