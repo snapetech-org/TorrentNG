@@ -2,8 +2,8 @@
 
 TorrentNG is a self-hosted torrent manager with a native desktop app, a
 headless server and browser interface, and a bridge for clients you already
-run. Your torrents and files stay on the storage you configure; TorrentNG has
-no hosted account.
+run. Your torrents and files stay on the storage you choose. No hosted
+account is required.
 
 ![TorrentNG showing Linux downloads](docs/assets/torrentng-default-dark-linux-isos.png)
 
@@ -17,11 +17,17 @@ may lack features added since their tag.
 
 | Task | Guide |
 |---|---|
+| Try a download without finding a torrent | [Desktop practice download](docs/DESKTOP.md#try-it-before-adding-your-own-files) |
+| Find a finished file or change a transfer | [Desktop controls](docs/DESKTOP.md#find-finished-downloads) |
+| Install, verify or roll back a Linux bundle | [Portable upgrades and signatures](docs/DESKTOP.md#portable-linux-upgrades) |
 | Check what works and what needs testing | [Client readiness and remaining work](docs/CLIENT_READINESS.md) |
 | Protect a library before moving or upgrading | [Encrypted backup and restore](docs/BACKUP_RESTORE.md) |
-| Create torrents or find existing data | [Creation and migration rehearsal](docs/LIBRARY_TOOLS.md) |
+| Create torrents, seed existing files or recover data | [Creation and migration rehearsal](docs/LIBRARY_TOOLS.md) |
 | Check an integration, run a watch folder or schedule quiet hours | [Operator jobs](docs/OPERATOR_JOBS.md) |
 | Assign API roles or require a specific disk | [Server access and resource checks](docs/SERVER_GUARDS.md) |
+| Test an automated download and import | [qBittorrent client rehearsal](docs/OPERATOR_JOBS.md#rehearse-a-qbittorrent-import) |
+| Test downloads during a recheck, move and media read | [Mixed storage workload](docs/MIXED_WORKLOAD.md) |
+| Check TCP and µTP with libtorrent | [Independent client test](docs/PRACTICE.md#independent-client-check) |
 
 ## Table of contents
 
