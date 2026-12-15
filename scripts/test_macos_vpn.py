@@ -52,13 +52,23 @@ class MacBoundary(unittest.TestCase):
 
     def test_no_shadowing_or_disabled_pf(self):
         for status, rules in [
-            ("Disabled", 'anchor "org.torrentng" all'),
-            ("Enabled", 'pass all\nanchor "org.torrentng" all'),
+            ("Disabled", 'anchor "org.torrentng" quick all'),
+            ("Enabled", 'pass all\nanchor "org.torrentng" quick all'),
+            ("Enabled", 'anchor "org.torrentng" all'),
+            ("Enabled", 'anchor "org.torrentng" quick on en0 all'),
+            ("Enabled", 'anchor "org.torrentng"'),
+            ("Enabled", 'anchor "org.torrentng/*" quick all'),
         ]:
             with (
                 patch.object(vpn, "command", side_effect=["Status: " + status, rules]),
                 self.assertRaises(RuntimeError),
             ):
+                vpn.preflight()
+
+    def test_unconditional_quick_anchor_must_be_first(self):
+        for suffix in ("quick", "all quick", "quick all"):
+            rules = f'anchor "org.torrentng" {suffix}\npass all'
+            with patch.object(vpn, "command", side_effect=["Status: Enabled", rules]):
                 vpn.preflight()
 
     @unittest.skipUnless(

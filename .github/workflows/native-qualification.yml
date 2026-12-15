@@ -28,7 +28,7 @@ jobs:
             platform: windows
             suffix: windows-x86_64
             ext: .exe
-          - runner: macos-15
+          - runner: macos-26
             platform: macos
             suffix: macos-aarch64
             ext: ''
@@ -96,6 +96,11 @@ jobs:
           & $bin vpn verify $adapter.Name
           if (-not $LASTEXITCODE) { throw 'Removed filters still verified' }
           exit 0
+      - name: Require a blocked outbound socket, working loopback and recovery
+        if: "!cancelled() && runner.os == 'Windows' && steps.native.outcome == 'success'"
+        env:
+          TNG_WFP_DISPOSABLE: '1'
+        run: cargo test --locked -p torrentngd --bin torrentngd wfp::wrong_interface_denied -- --ignored --exact
       - name: Check the Apple PF parser without loading rules
         if: runner.os == 'macOS' && !cancelled()
         run: |

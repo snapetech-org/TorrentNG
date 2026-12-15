@@ -131,9 +131,30 @@ pub(super) fn apply(op: &str, alias: &str) -> Result<()> {
     if !matches!(op, "install" | "verify" | "remove") || (op != "remove" && alias.is_empty()) {
         bail!("usage: torrentngd vpn install|verify ADAPTER or torrentngd vpn remove");
     }
+    let mut luid = NET_LUID_LH::default();
+    if op != "remove" {
+        let alias: Vec<u16> = alias.encode_utf16().chain([0]).collect();
+        // SAFETY: the terminated alias and output slot live through the call.
+        unsafe {
+            ok(ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid))?;
+            ensure!(
+                luid.Value != 0 && (luid.Value >> 48) != 24,
+                "select a non-loopback adapter"
+            );
+        }
+    }
+    // SAFETY: default zero for removal, otherwise initialized by IP Helper.
+    let value = unsafe { luid.Value };
+    transact(op, value)?;
+    if op == "install" {
+        transact("verify", value)?;
+    }
+    Ok(())
+}
+
+fn transact(op: &str, mut value: u64) -> Result<()> {
     let path = std::env::current_exe()?;
     let executable: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let alias: Vec<u16> = alias.encode_utf16().chain([0]).collect();
     let mut name: Vec<u16> = "TorrentNG VPN boundary".encode_utf16().chain([0]).collect();
     // The strings, application identity, LUID and condition arrays stay
     // alive during all synchronous API calls. WFP copies on insertion.
@@ -148,15 +169,6 @@ pub(super) fn apply(op: &str, alias: &str) -> Result<()> {
             "empty application identity"
         );
         let app = slice::from_raw_parts(blob.data, blob.size as usize);
-        let mut luid = NET_LUID_LH::default();
-        if op != "remove" {
-            ok(ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid))?;
-            ensure!(
-                luid.Value != 0 && (luid.Value >> 48) != 24,
-                "select a non-loopback adapter"
-            );
-        }
-        let mut value = luid.Value;
         let mut handle = null_mut();
         ok(FwpmEngineOpen0(null(), 10, null(), null(), &mut handle))?;
         let engine = Engine(handle);
@@ -268,8 +280,54 @@ pub(super) fn apply(op: &str, alias: &str) -> Result<()> {
         }
         ok(FwpmTransactionCommit0(engine.0))?;
     }
-    if op == "install" {
-        apply("verify", &String::from_utf16(&alias[..alias.len() - 1])?)?;
-    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "uses WFP on a disposable elevated Windows runner and makes TCP connections to GitHub"]
+fn wrong_interface_denied() -> Result<()> {
+    use std::{
+        net::{TcpListener, TcpStream, ToSocketAddrs},
+        time::Duration,
+    };
+    use windows_sys::Win32::NetworkManagement::IpHelper::ConvertInterfaceIndexToLuid;
+
+    // Never target an installed daemon. WFP sees the identity of the unit
+    // test executable. Do not alter the host's interfaces or default route.
+    ensure!(std::env::var("TNG_WFP_DISPOSABLE").as_deref() == Ok("1"));
+    let mut local = NET_LUID_LH::default();
+    // SAFETY: local is writable, the API initializes the full LUID.
+    let loopback = unsafe {
+        ok(ConvertInterfaceIndexToLuid(1, &mut local))?;
+        local.Value
+    };
+    ensure!(loopback >> 48 == 24, "expected a loopback LUID");
+    let endpoint = ("github.com", 443)
+        .to_socket_addrs()?
+        .find(|a| a.is_ipv4() && !a.ip().is_loopback())
+        .ok_or_else(|| anyhow::anyhow!("no public IPv4 endpoint"))?;
+    let connect = || TcpStream::connect_timeout(&endpoint, Duration::from_secs(8));
+    drop(connect()?);
+    // Model a VPN with no route to the destination. This exercises the
+    // same native policy without requiring a provider or a second NIC.
+    transact("install", loopback)?;
+    let check = (|| -> Result<()> {
+        transact("verify", loopback)?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let stream = TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(3))?;
+        drop(stream);
+        let error = connect()
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("wrong-interface connection succeeded"))?;
+        ensure!(
+            error.raw_os_error() == Some(10013),
+            "expected WSAEACCES, got {error}"
+        );
+        Ok(())
+    })();
+    transact("remove", 0)?;
+    check?;
+    drop(connect()?);
     Ok(())
 }

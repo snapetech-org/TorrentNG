@@ -94,9 +94,11 @@ def preflight():
         raise RuntimeError("PF is disabled")
     root = command(PF, "-sr").splitlines()
     if not root or not re.fullmatch(
-        r'anchor "org\.torrentng"(?: all)?(?: quick)?(?: all)?', root[0]
+        r'anchor "org\.torrentng"(?: quick(?: all)?| all quick)', root[0]
     ):
-        raise RuntimeError("Install the TorrentNG anchor before every filter rule")
+        raise RuntimeError(
+            "Install the quick TorrentNG anchor before every filter rule"
+        )
 
 
 def readback():
