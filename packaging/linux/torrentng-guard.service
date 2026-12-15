@@ -1,0 +1,20 @@
+[Unit]
+Description=TorrentNG guarded service
+After=network-online.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/torrentng/tng_guard.py --daemon /usr/local/bin/torrentngd --config /etc/torrentng/daemon.toml --policy /etc/torrentng/guard.json --user torrentng
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=45
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+# The supervisor must observe host mount changes. It creates a private mount
+# namespace for each service process after validating the host's mount.
+PrivateMounts=no
+
+[Install]
+WantedBy=multi-user.target

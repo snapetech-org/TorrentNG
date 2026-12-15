@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Run as root on a disposable Linux test VM. Creates private network and mount namespaces."""
+
+import argparse
+import json
+import os
+import pwd
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import tng_guard as guard
+
+
+def run(*args, stdin=None):
+    return guard.command(*(str(arg) for arg in args), stdin=stdin)
+
+
+def inside(script):
+    return run("ip", "netns", "exec", "tng-test", sys.executable, "-I", "-c", script)
+
+
+def wait(condition, description, timeout=90):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if condition():
+            return
+        time.sleep(0.5)
+    raise RuntimeError("timeout waiting for " + description)
+
+
+def test(root, args):
+    guard.check(not os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"), "need private network")
+    guard.check(not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt"), "need private mounts")
+    account = pwd.getpwnam(args.user)
+    root.chmod(0o755)
+
+    def ip(*params):
+        return run("ip", *params)
+
+    def vpn(*params):
+        return ip("-n", "tng-test", *params)
+
+    # All mounts and network changes are confined to this disposable process tree.
+    run("mount", "-t", "tmpfs", "tmpfs", "/run")
+    Path("/run/netns").mkdir()
+    ip("link", "set", "lo", "up")
+    ip("netns", "add", "tng-test")
+    vpn("link", "set", "lo", "up")
+    keys = {}
+    for name in ("wg0", "wg1"):
+        ip("link", "add", name, "type", "wireguard")
+        private = run("wg", "genkey")
+        keys[name] = run("wg", "pubkey", stdin=private).strip()
+        run(
+            "wg",
+            "set",
+            name,
+            "listen-port",
+            45000 + int(name[-1]),
+            "private-key",
+            "/dev/stdin",
+            stdin=private,
+        )
+    run(
+        "wg",
+        "set",
+        "wg0",
+        "peer",
+        keys["wg1"],
+        "allowed-ips",
+        "0.0.0.0/0,::/0",
+        "endpoint",
+        "127.0.0.1:45001",
+    )
+    run(
+        "wg",
+        "set",
+        "wg1",
+        "peer",
+        keys["wg0"],
+        "allowed-ips",
+        "10.9.0.1/32,fd09::1/128",
+        "endpoint",
+        "127.0.0.1:45000",
+    )
+    ip("link", "set", "wg0", "netns", "tng-test")
+    for fn, name, index in ((ip, "wg1", 2), (vpn, "wg0", 1)):
+        fn("link", "set", name, "up")
+        fn("address", "add", f"10.9.0.{index}/24", "dev", name)
+        fn("-6", "address", "add", f"fd09::{index}/64", "dev", name, "nodad")
+    for family in ("-4", "-6"):
+        vpn(family, "route", "add", "default", "dev", "wg0", "metric", "100")
+    data, wrong, mount, state = [root / k for k in ("volume", "wrong", "mount", "state")]
+    if args.storage:
+        data = args.storage / "volume"
+    for path in (data, wrong, mount, state):
+        path.mkdir()
+        if path.stat().st_uid != account.pw_uid:
+            os.chown(path, account.pw_uid, account.pw_gid)
+    (data / ".id").write_text("original")
+    (wrong / ".id").write_text("wrong")
+    run("mount", "--bind", data, mount)
+    policy = root / "policy"
+    policy.write_text(
+        json.dumps(
+            {
+                "volumes": [{"marker": str(mount / ".id"), "expected": "original"}],
+                "vpn": {
+                    "namespace": "tng-test",
+                    "interface": "wg0",
+                    "api_port": 18080,
+                    "dns": ["10.9.0.2"],
+                },
+            }
+        )
+    )
+    config = root / "config"
+    config.write_text(f'''[daemon]
+session_dir="{state}"
+api_bind="127.0.0.1:18080"
+[storage]
+download_dir="{mount}/payload"
+[dht]
+enabled=false
+[auth]
+api_tokens=["{secrets.token_hex(32)}"]
+''')
+    config.chmod(0o640)
+    os.chown(config, 0, account.pw_gid)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            str(Path(guard.__file__).resolve()),
+            "--user",
+            args.user,
+            "--config",
+            str(config),
+            "--daemon",
+            str(args.daemon),
+            "--policy",
+            str(policy),
+            "--interval",
+            "1",
+        ],
+        stdout=subprocess.DEVNULL,
+    )
+
+    def daemon():
+        guard.check(proc.poll() is None, "supervisor failed")
+        for entry in Path("/proc").glob("[0-9]*/comm"):
+            try:
+                if entry.read_text().strip() == "torrentngd" and os.path.samefile(
+                    entry.parent / "ns/net", "/run/netns/tng-test"
+                ):
+                    return int(entry.parent.name)
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                pass
+        return None
+
+    def healthy():
+        if not daemon():
+            return False
+        return (
+            inside("""import socket
+try:
+ with socket.create_connection(('127.0.0.1',18080),3) as sock:
+    sock.sendall(b'GET /health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n')
+    print('ok' if b'200' in sock.recv(128) else 'wait')
+except OSError:print('wait')""").strip()
+            == "ok"
+        )
+
+    try:
+        wait(healthy, "initial daemon")
+        first = daemon()
+        print("PASS service started in VPN namespace", flush=True)
+        guard.check(
+            f"Uid:\t{account.pw_uid}\t" in Path(f"/proc/{first}/status").read_text(), "wrong service UID"
+        )
+        for family, addr, port in ((socket.AF_INET, "10.9.0.2", 53), (socket.AF_INET6, "fd09::2", 9053)):
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(8)
+                sock.bind((addr, port))
+                inside(
+                    f"import socket;s=socket.socket({int(family)},socket.SOCK_DGRAM);s.sendto(b'proof',('{addr}',{port}))"
+                )
+                guard.check(sock.recv(1024) == b"proof", "tunnel payload")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as resolver:
+            resolver.bind(("10.9.0.2", 53))
+            resolver.settimeout(15)
+            client = subprocess.Popen(
+                [
+                    "nsenter",
+                    "--mount",
+                    "--net",
+                    "--target",
+                    str(first),
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    "import socket;raise SystemExit(0 if socket.gethostbyname('test.invalid')=='192.0.2.44' else 1)",
+                ]
+            )
+            try:
+                query, peer = resolver.recvfrom(512)
+                guard.check(peer[0] == "10.9.0.1" and b"test" in query, "wrong DNS route")
+                resolver.sendto(
+                    query[:2]
+                    + bytes.fromhex("81800001000100000000")
+                    + query[12:]
+                    + bytes.fromhex("c00c00010001000000010004c000022c"),
+                    peer,
+                )
+                guard.check(client.wait(12) == 0, "DNS response failed")
+            finally:
+                guard.stop(client)
+        print("PASS WireGuard IPv4, DNS resolution and IPv6 transfer", flush=True)
+        inside("""import subprocess,socket,errno
+def ip(*cmd):subprocess.run(['ip',*cmd],check=True)
+ip('link','add','fallback','type','dummy')
+ip('link','set','fallback','up')
+ip('addr','add','192.0.2.5/24','dev','fallback')
+ip('-6','addr','add','2001:db8::5/64','dev','fallback','nodad')
+for family,addr in ((socket.AF_INET,'192.0.2.2'),(socket.AF_INET6,'2001:db8::2')):
+ ip('-4' if family==socket.AF_INET else '-6','route','add','default','dev','fallback','metric','1')
+ for port in (53,443,6881):
+    try:socket.socket(family,socket.SOCK_DGRAM).sendto(b'blocked',(addr,port))
+    except OSError as e:
+        if e.errno!=errno.EPERM:raise
+    else:raise RuntimeError('fallback packet escaped')
+ip('link','set','wg0','down')""")
+        wait(lambda: not daemon(), "tunnel loss")
+        print("PASS alternate routes blocked for both families and service stopped", flush=True)
+        vpn("link", "del", "fallback")
+        vpn("link", "set", "wg0", "up")
+        for family in ("-4", "-6"):
+            vpn(family, "route", "replace", "default", "dev", "wg0", "metric", "100")
+        wait(healthy, "tunnel return")
+        second = daemon()
+        guard.check(second != first, "expected fresh instance")
+        print("PASS tunnel return", flush=True)
+        run("umount", mount)
+        # The daemon still sees the detached mount during the detection window.
+        old = Path(f"/proc/{second}/root") / mount.relative_to("/")
+        if old.exists():
+            guard.check((old / ".id").read_text() == "original", "private mount was lost")
+        run("mount", "--bind", wrong, mount)
+        wait(lambda: not daemon(), "storage stop")
+        time.sleep(5)
+        guard.check(not daemon() and list(wrong.iterdir()) == [wrong / ".id"], "wrong disk used")
+        run("umount", mount)
+        guard.check(not list(mount.iterdir()), "underlying directory was written")
+        run("mount", "--bind", data, mount)
+        run("mount", "-o", "remount,bind,ro", mount)
+        time.sleep(5)
+        guard.check(not daemon(), "read-only disk used")
+        run("mount", "-o", "remount,bind,rw", mount)
+        wait(healthy, "correct disk return")
+        print(
+            "PASS missing, foreign and read-only storage refused and original storage restored",
+            flush=True,
+        )
+    finally:
+        guard.stop(proc)
+        subprocess.run(["umount", "-l", str(mount)], check=False)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--daemon", type=Path, required=True)
+    parser.add_argument("--user", required=True)
+    parser.add_argument(
+        "--storage", type=Path, help="create a disposable volume fixture on this mounted filesystem"
+    )
+    parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
+    opts = parser.parse_args()
+    guard.check(
+        os.geteuid() == 0 and opts.daemon.is_absolute(), "run as root with an absolute daemon path"
+    )
+    if not opts.isolated:
+        os.execvp(
+            "unshare",
+            [
+                "unshare",
+                "--net",
+                "--mount",
+                "--propagation",
+                "private",
+                sys.executable,
+                *sys.argv,
+                "--isolated",
+            ],
+        )
+    with tempfile.TemporaryDirectory() as folder:
+        if opts.storage:
+            guard.check(opts.storage.is_absolute(), "use an absolute storage path")
+            with tempfile.TemporaryDirectory(dir=opts.storage) as export:
+                opts.storage = Path(export)
+                test(Path(folder), opts)
+        else:
+            test(Path(folder), opts)
