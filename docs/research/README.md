@@ -6,6 +6,15 @@ No tested configuration has established CPU and RAM parity with rTorrent.
 
 ## December transfer measurements
 
+The [rTorrent code and quota experiment](seed-turns-20261215.md) isolates
+the competitor's timer, tracks code and library PSS, and tests newly
+funded upload groups. With four simultaneous receivers under a shared
+16 MiB/s cap, the revised default used less CPU per GiB than the previous
+TorrentNG build in all ten pairs. The median paired reduction was 48.6%.
+Stock rTorrent still used much less CPU. Fast single-peer throughput
+remains a regression risk. See the report for the exact workload and
+a separate eight-receiver slot experiment.
+
 The [15 December architecture comparison](seed-rate-architecture-20261215.md)
 includes ten paired rounds against rTorrent under a high upload cap,
 a separate binding-cap test, measured download windows, a direct-write

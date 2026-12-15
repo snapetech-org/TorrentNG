@@ -1,0 +1,88 @@
+{
+  "platform": "Linux x86-64",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "release_args": [
+    "--release",
+    "--locked",
+    "--offline",
+    "-p",
+    "torrentngd",
+    "--bin",
+    "torrentngd"
+  ],
+  "torrentng_source": "snapetech-org/TorrentNG",
+  "common_source_commit": "7d52fe707f8d7857bf0c0f16cb0fcc83292b1cb9",
+  "starting": {
+    "sha256": "192004f9e0af571aa7fc600c83210352033acc8ebea085adae2feb5c88b0858c"
+  },
+  "first_stage": {
+    "sha256": "459b84aa661c468b86ff988a063d80bb3cd333cec20ecdb8ad3a2b85cd81a44c",
+    "file_blobs_over_common": {
+      "crates/rt-engine/src/network_budget.rs": "e9e2aacf871188afad86d7dd0c5281c84353d299",
+      "crates/rt-engine/src/transfer/rate.rs": "1cd4fb8578e608b4e58acf7fda5bc2ad039d3416",
+      "crates/rt-storage/src/backend.rs": "d1152c35301eb3d010da665d4fbe02b27c08b337"
+    },
+    "source": "ae34606db2a08dad9ff5207c1b2168c5e2f08a24"
+  },
+  "revised": {
+    "sha256": "dbc94ded4795c6d5e5d5347e0c07fbe28ee69a011c2b895dea6206d5ffc4a9c3",
+    "file_blobs_over_common": {
+      "crates/rt-engine/src/network_budget.rs": "bc2ac6a2a8be17a85c27beab45ba7ae62eed040a",
+      "crates/rt-engine/src/transfer/rate.rs": "4d06bec277b8ddecc42cb2081b86484ecdf88ebe",
+      "crates/rt-storage/src/backend.rs": "d1152c35301eb3d010da665d4fbe02b27c08b337",
+      "crates/rt-storage/src/open.rs": "3a4e70e7adf6d17b0fc79340d4a27b5ac2557f8a",
+      "crates/rt-storage/src/scheduler.rs": "a2a54b727fc2af64497ce0e53f73f8635ab86094",
+      "crates/rt-storage/src/warm_read.rs": "4094d818ec5ff085c55cb260acb616ac88dd0ea8"
+    },
+    "source": "d438a9b56c85e994f1c9f16fb5373e2f777365ab",
+    "scheduler": "Apply f41ed7d4 to the scheduler at ae34606"
+  },
+  "ordered": {
+    "sha256": "feba24046e4283455041f04f12186b8b5bcf00af9e78161b72b7293073519d38",
+    "same_objects_as": "revised",
+    "input_order_sha256": "a7797c23fb381b6f536fadda7fd7e4bf39e146ff86a42acd9f03259076b64313",
+    "planner_commit": "78d66e7d7491e38d218bc069f7523a6ecb62e368",
+    "selected_sha256": "7ced1e992c428680ab58784c000c04ee6567bb78eac150e6deac065fa9bfc0ad",
+    "selected": 5453,
+    "input": 6020,
+    "shared_warnings": [
+      "__udivti3",
+      "__floattidf",
+      "round"
+    ]
+  },
+  "rtorrent_source": "rakshasa/rtorrent",
+  "libtorrent_source": "rakshasa/libtorrent",
+  "rtorrent_commit": "0c23d278a7838402d4cec9689bf71e051332be67",
+  "libtorrent_commit": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+  "rtorrent_builds": {
+    "stock": {
+      "sha256": "b8aed210184252f4197ccb7ba94bb89277b40a7f9efa1a7920564d69100d06f7",
+      "libtorrent_sha256": "7f7b249a14dee7ef13ecc248c0061d19d76b9ad88daa3e3adc79d10cd1b78c7a"
+    },
+    "exact": {
+      "sha256": "22f25ac43899e1bf42554032fac6eac454ad93db565848d1519ac2e65a5b89a5",
+      "libtorrent_sha256": "33e7dad5321b1c8095fbbd2cd1597a847c7c3bb81a65539b5141fc8ef8550de8"
+    },
+    "fixed": {
+      "sha256": "2751450fad197bc4a1421efd39b0676c2b84aea170f649bee06181a201d5e255",
+      "libtorrent_sha256": "e0642a9019165add9ea30f91a80c49739a9bc33e3c76ee308dd547185229bb20"
+    }
+  },
+  "slot_trial": {
+    "sha256": "9ada40f81cf5cff268d26259b57d1b170b48123e4dffd643e61391765a7b9f81",
+    "source_change": "58bef2a3eee5045f4378596be3191597555e9966",
+    "file_blobs_over_common": {
+      "crates/rt-engine/src/network_budget.rs": "3eb13d174556d7c8b0d34f00dccc6a644c9c4718",
+      "crates/rt-engine/src/torrent_task/peer_transfer.rs": "b11fb8730fb7edf4587bddfed571167f1c4818b8",
+      "crates/rt-engine/src/torrent_task_v2.rs": "e42a8bfea3d831c76fd2d330891fd4ed73c09d99",
+      "crates/rt-engine/src/transfer/rate.rs": "c78b62e5d8b4e93af363b5d849d3ae7f263b3e17",
+      "crates/rt-peer-manager/src/choker.rs": "4c28e3b085c21b7c09c6c1a48faf333cd64c75d4",
+      "crates/rt-storage/src/backend.rs": "d1152c35301eb3d010da665d4fbe02b27c08b337",
+      "crates/rt-storage/src/open.rs": "3a4e70e7adf6d17b0fc79340d4a27b5ac2557f8a",
+      "crates/rt-storage/src/scheduler.rs": "a2a54b727fc2af64497ce0e53f73f8635ab86094",
+      "crates/rt-storage/src/warm_read.rs": "4094d818ec5ff085c55cb260acb616ac88dd0ea8"
+    },
+    "recipe": "Revised source plus the five Rust file changes from 58bef2a3. Both slot policies use this executable."
+  }
+}
