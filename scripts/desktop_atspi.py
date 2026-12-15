@@ -33,7 +33,7 @@ def children(node):
 TOKEN_FIXTURE = "tngprivate438"
 
 
-def exercise(binary, screen_reader=False, large_text=False):
+def enable_accessibility():
     for prop in ("IsEnabled", "ScreenReaderEnabled"):
         subprocess.run(
             [
@@ -52,6 +52,10 @@ def exercise(binary, screen_reader=False, large_text=False):
             ],
             check=True,
         )
+
+
+def exercise(binary, screen_reader=False, large_text=False):
+    enable_accessibility()
     with tempfile.TemporaryDirectory() as home:
         env = {
             **os.environ,

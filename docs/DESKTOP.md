@@ -152,6 +152,24 @@ focus correctly and left the token masked. Rapid tabbing can skip intermediate
 announcements. These checks cover text sent for speech. Listening tests and
 navigation through a complete download remain open.
 
+### Test a private tracker edit with AT-SPI
+
+Use a disposable Linux desktop with pyatspi, xdotool, a US keyboard layout
+and an isolated Xvfb display and D-Bus session. Run from the repository
+root with the default Cargo target directories. The [tracker test](../scripts/desktop_tracker_atspi.py)
+creates two paused private torrents with fictional tracker addresses.
+It selects both, enters the URLs through the keyboard, checks the password
+roles and masked values, reviews the selected hashes and applies the
+changes. A reverse preview checks the result without another write.
+
+```sh
+cargo build --locked -p torrentngd
+cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
+xvfb-run -a -s '-screen 0 1720x1024x24' dbus-run-session -- \
+  /usr/bin/python3 scripts/desktop_tracker_atspi.py \
+  crates/torrentng-desktop/target/debug/torrentng-desktop target/debug/torrentngd
+```
+
 ### NVDA and VoiceOver qualification
 
 The [native reader workflow](../.github/workflows/desktop-screen-readers.yml)
