@@ -14,6 +14,7 @@ use crate::open::FileIdentity;
 pub(crate) struct Policy {
     enabled: bool,
     resident_only: bool,
+    recent: bool,
     skip: AtomicU32,
     misses: AtomicU32,
 }
@@ -24,13 +25,14 @@ impl Policy {
         let setting = setting.map(str::trim).map(str::to_ascii_lowercase);
         let enabled = !network
             && match setting.as_deref() {
-                Some("auto" | "resident") => eligible,
+                Some("auto" | "resident" | "recent") => eligible,
                 Some("1" | "true" | "yes" | "on") => true,
                 _ => false,
             };
         Self {
             enabled,
-            resident_only: setting.as_deref() == Some("resident"),
+            resident_only: matches!(setting.as_deref(), Some("resident" | "recent")),
+            recent: enabled && setting.as_deref() == Some("recent"),
             skip: AtomicU32::new(0),
             misses: AtomicU32::new(0),
         }
@@ -38,6 +40,10 @@ impl Policy {
 
     pub(crate) fn resident_only(&self) -> bool {
         self.resident_only
+    }
+
+    pub(crate) fn recent(&self) -> bool {
+        self.recent
     }
 
     pub(crate) fn probe(&self) -> bool {
@@ -78,6 +84,62 @@ impl Policy {
 /// Validate both pathname and extent without initiating a cold pathname
 /// lookup. Never substitute an ordinary stat on RESOLVE_CACHED failure.
 pub(crate) fn cached_extent(path: &Path, expected: FileIdentity, end: u64) -> io::Result<bool> {
+    cached_version(path, expected, end, None)
+}
+
+/// A completed read may serve followers in a single short interval. The
+/// deadline never slides on access. Check the pre-read file version, even
+/// when the inode and size survive a write in place.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RecentWindow {
+    created: std::time::Instant,
+    epoch: u64,
+    version: FileVersion,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileVersion {
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileVersion {
+    fn from_metadata(md: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            length: md.len(),
+            modified: (md.mtime(), md.mtime_nsec()),
+            changed: (md.ctime(), md.ctime_nsec()),
+        }
+    }
+}
+
+impl RecentWindow {
+    pub(crate) fn new(md: &std::fs::Metadata, epoch: u64) -> Self {
+        Self {
+            created: std::time::Instant::now(),
+            epoch,
+            version: FileVersion::from_metadata(md),
+        }
+    }
+
+    pub(crate) fn current(&self, epoch: u64) -> bool {
+        self.epoch == epoch && self.created.elapsed() <= Duration::from_millis(125)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire(&mut self) {
+        self.created -= Duration::from_secs(1);
+    }
+}
+
+pub(crate) fn cached_version(
+    path: &Path,
+    expected: FileIdentity,
+    end: u64,
+    recent: Option<RecentWindow>,
+) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: zeroed open_how specifies no options. All fields are integers.
@@ -100,7 +162,10 @@ pub(crate) fn cached_extent(path: &Path, expected: FileIdentity, end: u64) -> io
     // SAFETY: successful openat2 transferred ownership of a new descriptor.
     let file = unsafe { File::from_raw_fd(fd as libc::c_int) };
     let md = file.metadata()?;
-    Ok(md.is_file() && md.len() >= end && expected.matches_unix(md.dev(), md.ino()))
+    Ok(md.is_file()
+        && md.len() >= end
+        && expected.matches_unix(md.dev(), md.ino())
+        && recent.is_none_or(|r| r.version == FileVersion::from_metadata(&md)))
 }
 
 #[cfg(test)]
@@ -117,6 +182,7 @@ mod tests {
         ] {
             assert!(!Policy::new(Some("auto"), fs, false).probe());
             assert!(!Policy::new(Some("resident"), fs, false).probe());
+            assert!(!Policy::new(Some("recent"), fs, false).recent());
         }
         let resident = Policy::new(Some("resident"), Some("ext4"), false);
         assert!(resident.probe() && resident.resident_only());

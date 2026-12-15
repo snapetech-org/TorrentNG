@@ -1370,6 +1370,8 @@ struct PeerReadCacheEntry {
     consumed_prefix: usize,
     consumed_suffix: usize,
     consumed_granules: u64,
+    #[cfg(target_os = "linux")]
+    recent: Option<Box<crate::warm_read::RecentWindow>>,
     last_used: Instant,
 }
 
@@ -1378,6 +1380,12 @@ impl PeerReadCacheEntry {
     /// word covers a normal read-ahead window without allocating per hit.
     /// Partial, out-of-order granules remain conservatively cached.
     fn consume(&mut self, offset: u64, len: usize) -> bool {
+        // A recent range may be requested by several receivers. Its age
+        // and file version are checked separately on every inline lookup.
+        #[cfg(target_os = "linux")]
+        if self.recent.is_some() {
+            return false;
+        }
         if len == 0 {
             return false;
         }
@@ -1496,6 +1504,12 @@ impl PeerReadCache {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, entry)| {
+                    // These windows require the stronger cached_version
+                    // check. Neither the worker nor NOWAIT may shortcut it.
+                    #[cfg(target_os = "linux")]
+                    if entry.recent.is_some() {
+                        return None;
+                    }
                     let relative = usize::try_from(offset.checked_sub(entry.offset)?).ok()?;
                     let end = relative.checked_add(len)?;
                     (end <= entry.data.len()).then_some((index, relative, end, entry.data.len()))
@@ -1514,6 +1528,34 @@ impl PeerReadCache {
         // when the smallest covering window supplied the returned view.
         self.consume(path, result.0, offset, len);
         Some(result)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recent_candidate(
+        &self,
+        path: &Path,
+        offset: u64,
+        len: usize,
+        epoch: u64,
+    ) -> Option<(
+        FileIdentity,
+        bytes::Bytes,
+        Weak<LeasedFile>,
+        crate::warm_read::RecentWindow,
+    )> {
+        self.files.get(path)?.iter().rev().find_map(|entry| {
+            let stamp = *entry.recent.as_deref()?;
+            let begin = usize::try_from(offset.checked_sub(entry.offset)?).ok()?;
+            let end = begin.checked_add(len)?;
+            (end <= entry.data.len() && stamp.current(epoch)).then(|| {
+                (
+                    entry.identity,
+                    entry.data.slice(begin..end),
+                    entry.source.clone(),
+                    stamp,
+                )
+            })
+        })
     }
 
     fn consume(&mut self, path: &Path, identity: FileIdentity, offset: u64, len: usize) {
@@ -2203,6 +2245,8 @@ struct PreparedPread {
     resources: Option<ResourceGovernor>,
     storage_root: StorageRootId,
     cache_generation: Option<u64>,
+    #[cfg(target_os = "linux")]
+    retain_recent: bool,
     readahead_bytes: usize,
     sequential_only: bool,
     readahead_cache_entries: usize,
@@ -2447,12 +2491,20 @@ impl PreparedPread {
         let file = self
             .file_pool
             .get_or_open_normalized(&key, OpenMode::Read, false)?;
+        #[cfg(target_os = "linux")]
+        let mut recent = None;
         let read_len =
             if class == IoClass::PeerRead && self.readahead_bytes > len {
-                let file_len = file
+                let md = file
                     .metadata()
-                    .map_err(|error| StorageError::io(key.display().to_string(), error))?
-                    .len();
+                    .map_err(|error| StorageError::io(key.display().to_string(), error))?;
+                let file_len = md.len();
+                #[cfg(target_os = "linux")]
+                if self.retain_recent {
+                    recent = self
+                        .cache_generation
+                        .map(|epoch| crate::warm_read::RecentWindow::new(&md, epoch));
+                }
                 let (sequential, recommended_bytes) = lock_recover(&self.peer_read_streams)
                     .observe(&key, offset, len, self.readahead_bytes, false);
                 if offset >= file_len || (self.sequential_only && !sequential) {
@@ -2546,7 +2598,11 @@ impl PreparedPread {
             .fetch_add(latency_ns, Ordering::Relaxed);
         record_latency_bucket(&self.counters.read_latency_buckets, latency_ns);
 
-        let result = if class == IoClass::PeerRead && read_len > len {
+        #[cfg(target_os = "linux")]
+        let keep_exact = recent.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let keep_exact = false;
+        let result = if class == IoClass::PeerRead && (read_len > len || keep_exact) {
             let backing_bytes = frame.charged_bytes();
             let bytes = frame.into_bytes();
             let Some(cache_generation) = self.cache_generation else {
@@ -2563,6 +2619,8 @@ impl PreparedPread {
                 self.resources.as_ref(),
                 &self.counters,
                 PeerReadCacheInsert {
+                    #[cfg(target_os = "linux")]
+                    recent,
                     generation: cache_generation,
                     key,
                     identity: file.identity(),
@@ -4755,24 +4813,37 @@ impl MountScheduler {
         }
         let end = offset.checked_add(len as u64)?;
         let epoch = self.peer_read_cache_epoch.load(Ordering::Acquire);
-        let (identity, bytes, weak) = self
-            .peer_read_cache
-            .try_lock()
-            .ok()?
-            .candidate(path, offset, len)?;
+        let (identity, bytes, weak, recent) = {
+            let mut cache = self.peer_read_cache.try_lock().ok()?;
+            if self.warm_read.recent() {
+                let (identity, bytes, weak, stamp) =
+                    cache.recent_candidate(path, offset, len, epoch)?;
+                (identity, bytes, weak, Some(stamp))
+            } else {
+                let (identity, bytes, weak) = cache.candidate(path, offset, len)?;
+                (identity, bytes, weak, None)
+            }
+        };
         // A new file can reuse an inode number. Keep the original source
         // alive until we have validated the current path and file extent.
         let source = LeasedFileHandle::new(weak.upgrade()?);
         if source.identity() != identity
-            || !crate::warm_read::cached_extent(path, identity, end).ok()?
+            || !crate::warm_read::cached_version(path, identity, end, recent).ok()?
+            || recent.is_some_and(|stamp| !stamp.current(epoch))
             || self.peer_read_cache_epoch.load(Ordering::Acquire) != epoch
         {
             return None;
         }
-        self.peer_read_streams
-            .try_lock()
-            .ok()?
-            .observe(path, offset, len, window, true);
+        if recent.is_some() {
+            self.counters
+                .peer_read_shared_hits
+                .fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.peer_read_streams
+                .try_lock()
+                .ok()?
+                .observe(path, offset, len, window, true);
+        }
         let index = class_index(IoClass::PeerRead);
         self.counters
             .peer_read_cache_hits
@@ -4929,6 +5000,8 @@ impl MountScheduler {
             resources: self.resources.clone(),
             storage_root: self.storage_root,
             cache_generation: None,
+            #[cfg(target_os = "linux")]
+            retain_recent: false,
             readahead_bytes: 0,
             sequential_only: true,
             readahead_cache_entries: self.io_config.peer_read_cache_entries,
@@ -5108,6 +5181,8 @@ impl MountScheduler {
                 resources: self.resources.clone(),
                 storage_root: self.storage_root,
                 cache_generation,
+                #[cfg(target_os = "linux")]
+                retain_recent: self.warm_read.recent(),
                 readahead_bytes,
                 sequential_only,
                 readahead_cache_entries,
@@ -5362,6 +5437,8 @@ impl MountScheduler {
                     let exact = bytes.slice(..len);
                     let identity = file.identity();
                     let cached_exact = self.peer_read_cache_store(PeerReadCacheInsert {
+                        #[cfg(target_os = "linux")]
+                        recent: None,
                         generation: cache_generation.expect("peer-read cache generation is set"),
                         key,
                         identity,
@@ -6668,6 +6745,8 @@ fn peer_read_cache_invalidate(cache: &Mutex<PeerReadCache>, epoch: &AtomicU64, k
 }
 
 struct PeerReadCacheInsert {
+    #[cfg(target_os = "linux")]
+    recent: Option<crate::warm_read::RecentWindow>,
     generation: u64,
     key: PathBuf,
     identity: FileIdentity,
@@ -6689,6 +6768,8 @@ fn peer_read_cache_store_parts(
     insert: PeerReadCacheInsert,
 ) -> Option<bytes::Bytes> {
     let PeerReadCacheInsert {
+        #[cfg(target_os = "linux")]
+        recent,
         generation,
         key,
         identity,
@@ -6700,6 +6781,14 @@ fn peer_read_cache_store_parts(
         backing_bytes,
         result_len,
     } = insert;
+    // Charge the complete backing to the existing manager and resource
+    // governor. Never create a second pool for cross-peer reuse.
+    #[cfg(target_os = "linux")]
+    let (max_entries, max_bytes) = if recent.is_some() {
+        (max_entries.min(4), max_bytes.min(512 * 1024))
+    } else {
+        (max_entries, max_bytes)
+    };
     if max_entries == 0 || max_bytes == 0 || data.len() > max_bytes || result_len > data.len() {
         return None;
     }
@@ -6739,6 +6828,8 @@ fn peer_read_cache_store_parts(
             consumed_prefix,
             consumed_suffix,
             consumed_granules: 0,
+            #[cfg(target_os = "linux")]
+            recent: recent.map(Box::new),
             last_used: Instant::now(),
         },
         max_entries,
@@ -7292,6 +7383,8 @@ mod tests {
                     consumed_prefix: 0,
                     consumed_suffix: length,
                     consumed_granules: 0,
+                    #[cfg(target_os = "linux")]
+                    recent: None,
                     last_used: Instant::now(),
                 },
                 8,
@@ -7441,6 +7534,8 @@ mod tests {
                 consumed_prefix: 0,
                 consumed_suffix,
                 consumed_granules: 0,
+                #[cfg(target_os = "linux")]
+                recent: None,
                 last_used: Instant::now(),
             },
             8,
@@ -7526,6 +7621,8 @@ mod tests {
             Some(&governor),
             &counters,
             PeerReadCacheInsert {
+                #[cfg(target_os = "linux")]
+                recent: None,
                 source: Weak::new(),
                 generation: 0,
                 key: path,
@@ -7585,6 +7682,8 @@ mod tests {
             Some(&first_governor),
             &first_counters,
             PeerReadCacheInsert {
+                #[cfg(target_os = "linux")]
+                recent: None,
                 source: Weak::new(),
                 generation: 0,
                 key: first_path,
@@ -7605,6 +7704,8 @@ mod tests {
             Some(&second_governor),
             &second_counters,
             PeerReadCacheInsert {
+                #[cfg(target_os = "linux")]
+                recent: None,
                 source: Weak::new(),
                 generation: 0,
                 key: second_path,
@@ -10258,6 +10359,8 @@ mod tests {
                     consumed_prefix: 0,
                     consumed_suffix: 5,
                     consumed_granules: 0,
+                    #[cfg(target_os = "linux")]
+                    recent: None,
                     last_used: Instant::now(),
                 },
                 1,
@@ -10586,6 +10689,137 @@ mod tests {
             .await
             .is_err());
         assert_eq!(scheduler.stats().peer_read_cache_hits, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recent_test_seed() -> MountScheduler {
+        let mut scheduler = MountScheduler::new(
+            StorageRootId::new(),
+            &SchedulerConfig {
+                profile: StorageProfile::Hdd,
+                storage_io: StorageIoConfig {
+                    peer_read_readahead_bytes: 16,
+                    peer_read_readahead_sequential_only: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(
+            Some("recent"),
+            Some("ext4"),
+            false,
+        ));
+        scheduler
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn recent_window_reuses_exact_reads_but_never_refreshes_its_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recent.bin");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        let scheduler = recent_test_seed();
+        let held = scheduler
+            .read_owned_at(IoClass::PeerRead, &path, 0, 8)
+            .await
+            .unwrap();
+        let source = scheduler
+            .file_pool
+            .get_or_open_normalized(&path, OpenMode::Read, false)
+            .unwrap();
+        let supported =
+            crate::warm_read::cached_extent(&path, source.identity(), 8).unwrap_or(false);
+        let jobs = || {
+            scheduler
+                .counters
+                .prepared_pread_operations
+                .load(Ordering::Relaxed)
+        };
+        let first = jobs();
+        for (offset, bytes) in [(0, b"abcd"), (2, b"cdef"), (4, b"efgh")] {
+            let result = scheduler
+                .read_owned_at(IoClass::PeerRead, &path, offset, 4)
+                .await
+                .unwrap();
+            assert_eq!(result.as_slice(), bytes);
+        }
+        if supported {
+            assert_eq!(jobs(), first);
+            assert_eq!(scheduler.stats().peer_read_shared_hits, 3);
+        }
+        {
+            let mut cache = lock_reset_derived_cache(&scheduler.peer_read_cache);
+            for entry in cache.files.get_mut(&path).unwrap() {
+                entry.recent.as_mut().unwrap().expire();
+            }
+            assert!(cache.candidate(&path, 0, 4).is_none());
+        }
+        assert!(scheduler.try_resident_peer_read(&path, 0, 4).is_none());
+        let result = scheduler
+            .read_owned_at(IoClass::PeerRead, &path, 0, 4)
+            .await
+            .unwrap();
+        assert_eq!(result.as_slice(), b"abcd");
+        assert!(jobs() > first);
+        assert_eq!(held.as_slice(), b"abcdefgh");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn recent_window_revalidates_writes_truncation_replacement_and_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changed.bin");
+        std::fs::write(&path, b"abcdefgh").unwrap();
+        let scheduler = recent_test_seed();
+        let read = || scheduler.read_owned_at(IoClass::PeerRead, &path, 0, 8);
+        let first = read().await.unwrap();
+        scheduler
+            .peer_read_cache_epoch
+            .fetch_add(1, Ordering::AcqRel);
+        assert!(scheduler.try_resident_peer_read(&path, 0, 8).is_none());
+        assert_eq!(read().await.unwrap().as_slice(), b"abcdefgh");
+        std::fs::write(&path, b"12345678").unwrap();
+        File::open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(scheduler.try_resident_peer_read(&path, 0, 8).is_none());
+        assert_eq!(read().await.unwrap().as_slice(), b"12345678");
+        std::fs::rename(&path, dir.path().join("old")).unwrap();
+        std::fs::write(&path, b"QRSTUVWX").unwrap();
+        assert!(scheduler.try_resident_peer_read(&path, 0, 8).is_none());
+        assert_eq!(read().await.unwrap().as_slice(), b"QRSTUVWX");
+        std::fs::write(&path, b"Q").unwrap();
+        assert!(scheduler.try_resident_peer_read(&path, 0, 8).is_none());
+        assert!(read().await.is_err());
+        assert_eq!(first.as_slice(), b"abcdefgh");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn recent_windows_have_a_separate_small_ceiling_within_the_cache_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("several.bin");
+        std::fs::write(&path, [0x2e; 128]).unwrap();
+        let scheduler = recent_test_seed();
+        for offset in (0..128).step_by(16) {
+            scheduler
+                .read_owned_at(IoClass::PeerRead, &path, offset, 8)
+                .await
+                .unwrap();
+        }
+        let cache = lock_reset_derived_cache(&scheduler.peer_read_cache);
+        assert!(cache.entry_count() <= 4);
+        assert!(cache.cached_bytes() <= 32);
+        assert!(cache
+            .recent_candidate(
+                &path,
+                0,
+                8,
+                scheduler.peer_read_cache_epoch.load(Ordering::Acquire)
+            )
+            .is_none());
     }
 
     #[cfg(target_os = "linux")]
@@ -11186,6 +11420,8 @@ mod tests {
                     consumed_prefix: 0,
                     consumed_suffix: 5,
                     consumed_granules: 0,
+                    #[cfg(target_os = "linux")]
+                    recent: None,
                     last_used: Instant::now(),
                 },
                 1,

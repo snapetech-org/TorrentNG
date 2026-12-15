@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 from statistics import median
 
-from native_seed_trace import common_service
+from native_seed_trace import common_service, first_piece
 from seed_sweep_report import interval, validate_counters, validate_threads
 
 
@@ -17,7 +17,13 @@ def live_metrics(row):
             or row["cancel_every"] or row["verified"] is not True
             or len(peers) < 2 or row["mib"] <= 0):
         raise ValueError("Require simultaneous verified live sessions with fixed limits")
-    for peer in peers:
+    spread = row.get("spread_pieces", False)
+    if type(spread) is not bool:
+        raise ValueError("Invalid layout")
+    for index, peer in enumerate(peers):
+        expected = first_piece(index, len(peers), row["mib"]) if spread else 0
+        if type(peer.get("start_piece", 0)) is not int or peer.get("start_piece", 0) != expected:
+            raise ValueError("Receiver used the wrong starting piece")
         counts = peer["quarter_blocks"]
         if (peer["verified"] is not True or peer["blocks"] != row["mib"] * 64
                 or any(type(value) is not int or value < 0 for value in counts)
@@ -76,9 +82,10 @@ def report(rows, labels, repeats, candidate=None):
             label = row["client"]
             identity = tuple(row[k] for k in ("kind", "binary_sha256", "anon", "share", "paced", "fair"))
             identity += (row.get("unpaced", False), row.get("wide", False),
-                         row.get("resident", False), row.get("seed_slots", False))
+                         row.get("resident", False), row.get("recent", False), row.get("seed_slots", False))
             if (not identity[1] or identity != identities.setdefault(label, identity)
                     or any(type(flag) is not bool for flag in identity[2:]) or sum(identity[4:8]) > 1
+                    or (identity[8] and identity[9])
                     or (row.get("seed_slots", False) and any(identity[4:7]))
                     or row["kind"] not in ("rtorrent", "torrentngd")
                     or (row["kind"] == "rtorrent" and any(identity[2:]))):
@@ -88,7 +95,7 @@ def report(rows, labels, repeats, candidate=None):
                 validate_counters(counters)
             case = (row["fixture_sha256"], row["mib"], len(row["peers"]), row["limit"],
                     row["client_cpus"], row.get("threads") is not None, row.get("pages") is not None,
-                    counters["ticks_per_second"] if counters is not None else None)
+                    row.get("spread_pieces", False), counters["ticks_per_second"] if counters is not None else None)
             if not case[0] or (context is not None and case != context):
                 raise ValueError("Transfer workload, CPU placement or instrumentation changed")
             context = case

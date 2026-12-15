@@ -25,6 +25,25 @@ import seed_phase_symbols as symbols
 
 
 class TransferProbes(unittest.TestCase):
+    def test_spread_pieces_wraps_once_without_missing_or_repeating_blocks(self):
+        for pieces, peers in [(4, 4), (13, 3), (16, 4)]:
+            starts = [trace.first_piece(i, peers, pieces) for i in range(peers)]
+            self.assertEqual(len(set(starts)), peers)
+            total = pieces * trace.seed.PIECE // trace.seed.BLOCK
+            for piece in starts:
+                order = []
+                for sent in range(0, total, trace.BURST):
+                    index = (piece * trace.seed.PIECE // trace.seed.BLOCK + sent) % total
+                    wire, count, race = trace.burst(index, total, 0)
+                    self.assertEqual(count, trace.BURST)
+                    self.assertFalse(race)
+                    for _, _, p, off, _ in struct.iter_unpack(">IBIII", wire):
+                        order.append((p * trace.seed.PIECE + off) // trace.seed.BLOCK)
+                self.assertEqual(sorted(order), list(range(total)))
+        with self.assertRaises(ValueError):
+            trace.first_piece(0, 5, 4)
+
+
     def test_global_cap_requires_active_mode_even_when_stored_value_matches(self):
         item = {"api_port": 1234}
         with patch.object(trace.urllib.request, "urlopen") as put, patch.object(trace.seed, "api_json") as read:
@@ -63,7 +82,7 @@ class TransferProbes(unittest.TestCase):
         for patch in (dict(join_ms=1), dict(request_lag_ms=100), dict(torrent_limit=True),
                       dict(limit=16), dict(client="new"), dict(fair=True),
                       dict(verified=False), dict(unpaced=True), dict(wide=True), dict(process={}),
-                      dict(seed_slots=True), dict(resident=True), dict(common_service=[]), dict(session_cpu_ns=1),
+                      dict(seed_slots=True), dict(resident=True), dict(recent=True), dict(spread_pieces=True), dict(common_service=[]), dict(session_cpu_ns=1),
                       dict(fixture_sha256="changed"), dict(client_cpus="0"), dict(mode="clock")):
             broken = copy.deepcopy(rows)
             broken[0].update(patch)

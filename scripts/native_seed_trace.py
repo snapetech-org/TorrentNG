@@ -86,7 +86,14 @@ def connect(item, ih, pieces, peer, deadline):
         raise
 
 
-def receive(sock, args, start, expected, last, target):
+def first_piece(peer, peers, pieces):
+    """Evenly space the first requested pieces. Each peer still verifies the whole file."""
+    if not 0 <= peer < peers <= pieces:
+        raise ValueError("Each receiver needs a distinct first piece")
+    return peer * pieces // peers
+
+
+def receive(sock, args, start, expected, last, target, start_piece=0):
     blocks = args.mib * MIB // seed.BLOCK
     end = start + args.timeout
     period = BURST * seed.BLOCK / (args.rate * MIB)
@@ -101,13 +108,17 @@ def receive(sock, args, start, expected, last, target):
             due = start + (sent // BURST) * period if args.mode == "clock" else start
             ready = sent < blocks and len(outstanding) <= WINDOW - BURST
             if ready and now >= due:
-                data, count, race = burst(sent, blocks, args.cancel_every)
+                # The fixture has whole pieces and an integral number of
+                # request bursts per piece. Rotation never splits a burst.
+                index = ((start_piece * seed.PIECE // seed.BLOCK + sent) % blocks
+                         if start_piece else sent)
+                data, count, race = burst(index, blocks, args.cancel_every)
                 cancels += int(race)
                 stamp = CLOCK()
                 sock.sendall(data)
                 if args.mode == "clock":
                     late.append(stamp - due)
-                outstanding.update((k, stamp) for k in range(sent, sent + count))
+                outstanding.update((k, stamp) for k in range(index, index + count))
                 sent += count
                 continue
             wait = min(end - now, max(0, due - now)) if ready else end - now
@@ -142,7 +153,7 @@ def receive(sock, args, start, expected, last, target):
         out.seek(0)
         if hashlib.file_digest(out, "sha256").hexdigest() != expected:
             raise RuntimeError("Wrong receiver SHA-256")
-    return dict(seconds=elapsed, quarter_blocks=[intervals.get(i, 0) for i in range(int(elapsed * 4) + 1)],
+    return dict(seconds=elapsed, start_piece=start_piece, quarter_blocks=[intervals.get(i, 0) for i in range(int(elapsed * 4) + 1)],
                 mib_s=args.mib / elapsed, blocks=done, cancels=cancels,
                 cancel_replies=late_replies, p99_ms=percentile(latency, .99) * 1000,
                 p99_late_ms=percentile(late, .99) * 1000 if late else None,
@@ -261,6 +272,8 @@ def trial(args, root):
                                     ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable}
     if args.seed_slots:
         env["TNG_UPLOAD_SEED_SLOTS"] = "auto"
+    if args.recent:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "recent"
     if args.resident:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "resident"
     if args.unpaced:
@@ -307,7 +320,8 @@ def trial(args, root):
                     # retaining the same clock for every delivery interval.
                     if args.request_lag_ms and peer == args.peers - 1:
                         time.sleep(max(0, due + args.request_lag_ms / 1000 - CLOCK()))
-                    row = receive(sock, args, due, digest, last, root / f"copy-{peer}")
+                    offset = first_piece(peer, args.peers, args.mib) if args.spread_pieces else 0
+                    row = receive(sock, args, due, digest, last, root / f"copy-{peer}", offset)
                     return dict(row, join_delay_ms=ready * 1000)
 
             clock = (~item["proc_pid"] << 3) | 2
@@ -343,6 +357,7 @@ def trial(args, root):
                                     if args.ready_together and changes else None),
                     seed_slots=args.seed_slots, share=args.share, paced=args.pace, fair=args.fair, unpaced=args.unpaced, resident=args.resident,
                     cancel_every=args.cancel_every, peers=rows,
+                    recent=args.recent, spread_pieces=args.spread_pieces,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads, process=counters, wide=args.wide,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
     finally:
@@ -386,7 +401,11 @@ def main():
     p.add_argument("--pages", action="store_true", help="Observe main executable residency on Linux")
     p.add_argument("--seed-slots", action="store_true",
                    help="Allow up to eight seed slots when the shared limit funds them")
-    p.add_argument("--resident", action="store_true", help="Reuse validated retained peer bytes inline on Linux")
+    p.add_argument("--spread-pieces", action="store_true",
+                   help="Rotate each receiver's initial piece, then wrap and verify the whole payload")
+    reuse = p.add_mutually_exclusive_group()
+    reuse.add_argument("--recent", action="store_true", help="Try serving recent ranges across Linux peer uploads")
+    reuse.add_argument("--resident", action="store_true", help="Reuse validated retained peer bytes inline on Linux")
     p.add_argument("--anon", action="store_true", help="Use Linux anonymous verification frames")
     p.add_argument("--share", action="store_true")
     p.add_argument("--batches", action="store_true", help="Diagnostic JSON batch events, requires seed-diagnostics")
@@ -403,10 +422,12 @@ def main():
             and 0 <= a.limit <= 1024 and 0 <= a.change <= 1024 and 0 <= a.cancel_every <= 65536
             and 0 <= a.join_ms <= 10000 and 1 <= a.timeout <= 3600):
         p.error("Invalid workload size, concurrency, timing or rate")
+    if a.spread_pieces and (a.mib < a.peers or a.peers < 2 or a.cancel_every or seed.PIECE % (seed.BLOCK * BURST)):
+        p.error("--spread-pieces needs at least two peers, one MiB per peer and no cancellation injection")
     if a.seed_slots and (a.rtorrent or a.pace or a.fair or a.unpaced):
         p.error("--seed-slots requires TorrentNG with automatic upload pacing")
-    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.resident or a.pace or a.fair or a.unpaced or a.wide or a.batches)) or (a.torrent_limit and not a.change):
-        p.error("Only TorrentNG supports --batches, --pace, --fair, --wide, --unpaced, --share, --resident, --anon and --torrent-limit. Use --torrent-limit with --change")
+    if (a.rtorrent and (a.share or a.torrent_limit or a.anon or a.resident or a.recent or a.pace or a.fair or a.unpaced or a.wide or a.batches)) or (a.torrent_limit and not a.change):
+        p.error("Only TorrentNG supports --batches, --pace, --fair, --wide, --unpaced, --share, --recent, --resident, --anon and --torrent-limit. Use --torrent-limit with --change")
     if a.request_lag_ms and (not 0 < a.request_lag_ms < a.timeout * 1000 or a.peers < 2
                              or not a.ready_together or a.mode != "live" or a.change):
         p.error("Use --request-lag-ms with at least two preconnected live peers and a fixed cap")

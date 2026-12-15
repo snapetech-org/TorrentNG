@@ -388,6 +388,21 @@ force ordinary admission. The following alternatives are opt-in.
   registered peer or a faster rate restores normal read concurrency.
   Short blocks still settle against their actual payload bytes.
 
+- `TNG_STORAGE_PEER_READ_NOWAIT=recent` also allows reuse of exact
+  completed reads across connections on eligible local Linux mounts.
+  The fixed 125 ms window begins with the pre-read metadata sample.
+  A hit requires the original handle to be alive, a cached path lookup
+  without symlinks, matching device, inode, size, modification and change
+  times, and the same invalidation generation. An unavailable check or a
+  miss sends the read to a worker. This experiment shares the existing
+  read cache and admission budget. Each insertion limits the cache to
+  four entries and 512 KiB, subject to tighter existing limits. Expiry
+  prevents reuse. Eviction or reclamation frees retained storage.
+  Compare `--recent LABEL` in a sweep or `--recent` in a trace. For the
+  latter, use `--spread-pieces` on all clients to stagger each receiver's
+  starting piece while checking the full payload. Shared hits also count
+  as cache hits.
+
 - `TNG_STORAGE_PEER_READ_NOWAIT=resident` tries to reuse an immutable slice
   from the bounded read-ahead cache on eligible local Linux mounts. The
   original source must still be live. The current non-symlink path, file
