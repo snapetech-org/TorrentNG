@@ -27,6 +27,20 @@ class Fake:
 
 
 class Operations(unittest.TestCase):
+    def test_desktop_login_stays_on_loopback_and_port_rotation_keeps_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            config = Path(d) / 'private.toml'
+            opts = types.SimpleNamespace(desktop_config=config, url='https://outside.example', token_file=None)
+            def connect(bound):
+                config.write_text(f'[daemon]\napi_bind="{bound}"\nsession_dir="local"\n[auth]\napi_tokens=["secret"]')
+                return ops.connect(opts)
+            api = connect('127.0.0.1:9999')
+            self.assertEqual(api.url, 'http://127.0.0.1:9999')
+            self.assertEqual(api.scope, connect('127.0.0.1:1234').scope)
+            for bound in ['0.0.0.0:80', '127.0.0.1:1@external.test', '127.0.0.1:80000', 'localhost:777']:
+                with self.assertRaises(ValueError):
+                    connect(bound)
+
     def test_no_private_fields_in_support_report(self):
         report = json.dumps(ops.doctor(Fake()))
         for text in ('sensitive', 'secret', 'private'):
@@ -119,6 +133,45 @@ class Operations(unittest.TestCase):
             ops.schedule(api, config, state, True, inactive)
             self.assertEqual(api.limits['download_limit'], 300)
             state.close()
+
+    def test_dst_and_marker_precedence(self):
+        from datetime import timezone
+        rule = dict(days=[7], start='01:30', end='02:30', download_kib=100, upload_kib=5)
+        schedule = dict(timezone='America/New_York', window=[rule])
+        utc = datetime(2026, 3, 8, 6, 45, tzinfo=timezone.utc)
+        self.assertEqual(ops.schedule_view(schedule, utc)[1]['next_window_change'], '2026-03-08T03:00-04:00')
+        utc = datetime(2026, 11, 1, 5, 45, tzinfo=timezone.utc)
+        self.assertEqual(ops.schedule_view(schedule, utc)[1]['next_window_change'], '2026-11-01T01:00-05:00')
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / 'meter'
+            marker.touch()
+            schedule.update(playback=dict(rule,flag=str(marker)),metered=dict(rule,flag=str(marker)))
+            self.assertEqual(ops.schedule_view(schedule,utc)[1]['override'], 'metered')
+
+    def test_lost_reply_requires_explicit_reconciliation_before_retry(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder/'case.torrent').write_bytes(b'case')
+            state = ops.Ledger(folder/'history','watch',True)
+            other = ops.Ledger(folder/'history','watch',True)
+            self.addCleanup(state.close)
+            self.addCleanup(other.close)
+            args=types.SimpleNamespace(folder=folder, marker=None, destination='/data', category=None,
+                                       start=False, stable=0,apply=True,retry=True)
+            def timeout(*args):
+                raise TimeoutError
+            with self.assertRaises(TimeoutError):
+                ops.watch(timeout,args,state)
+            api = Fake()
+            after = ops.watch(api,args,other)
+            self.assertEqual(after['unconfirmed'],1)
+            key, = after['receipts']
+            self.assertFalse(other.reserve(key,True))
+            self.assertFalse(api.jobs)
+            other.resolve(key,'retry')
+            self.assertEqual(ops.watch(api,args,state),{'added':1})
+            with self.assertRaises(ValueError):
+                other.resolve(key,'retry')
 
     def test_watch_deduplication_and_volume_gate(self):
         with tempfile.TemporaryDirectory() as tmp:

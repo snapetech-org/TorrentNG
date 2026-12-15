@@ -11,7 +11,7 @@ import sys
 import time
 from urllib import error
 
-from tng_ops import API, Ledger, V1
+from tng_ops import connection_args, connect, Ledger, V1
 
 
 def estimate(samples, length):
@@ -115,8 +115,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('hash', help='Native info hash')
     parser.add_argument('index', type=int, help='Original file index from the native files API')
-    parser.add_argument('--url', default='http://127.0.0.1:8080')
-    parser.add_argument('--token-file', required=True, type=Path)
+    connection_args(parser)
     parser.add_argument('--ledger', required=True, type=Path)
     parser.add_argument('--minutes', type=int, default=30)
     mode = parser.add_mutually_exclusive_group()
@@ -126,8 +125,8 @@ def main():
     key = args.hash.lower()
     if not re.fullmatch(r'[a-f0-9]{40}(?:[a-f0-9]{24})?', key) or args.index < 0 or not 1 <= args.minutes <= 1440:
         parser.error('Use a 40 or 64 digit hash, nonnegative index and 1 to 1440 minutes')
-    api = API(args.url, args.token_file.read_text().strip())
-    ledger = Ledger(args.ledger, f'{api.url}/finish/{key}/{args.index}', args.apply or args.restore)
+    api = connect(args)
+    ledger = Ledger(args.ledger, f'{api.scope}/finish/{key}/{args.index}', args.apply or args.restore)
     def emit(row):
         print(json.dumps(row), flush=True)
     cancelled = False

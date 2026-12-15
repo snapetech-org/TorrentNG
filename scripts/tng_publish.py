@@ -13,7 +13,7 @@ import tempfile
 from urllib.error import HTTPError
 
 import tng_library as library
-from tng_ops import API, V1
+from tng_ops import connection_args, connect, V1
 
 
 def sync_directory(path):
@@ -151,11 +151,10 @@ def main():
     parser.add_argument('--staging', type=Path, required=True)
     parser.add_argument('--inbox', type=Path, required=True)
     parser.add_argument('--reserve-bytes', type=int, default=0)
-    parser.add_argument('--url', default='http://127.0.0.1:8080')
-    parser.add_argument('--token-file', type=Path, required=True)
+    connection_args(parser)
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
-    api = API(args.url, args.token_file.read_text().strip())
+    api = connect(args)
     print(json.dumps(publish(api, args.torrent, args.source, args.staging, args.inbox, args.apply, args.reserve_bytes)))
 
 

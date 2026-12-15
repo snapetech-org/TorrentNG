@@ -248,3 +248,60 @@ The command exits successfully only for a clear result. It never contacts a
 tracker, sends a public search, stops a torrent or deletes files. Run it as
 a precondition in your automation. Other clients and the daemon do not
 enforce this local policy file.
+
+## Interrupted imports and concurrent runs
+
+Watch and feed jobs reserve a receipt in their SQLite ledger before submitting
+an item. A second worker using the same server and ledger cannot claim that
+item at the same time. If the process stops or loses a reply, the next run
+lists an unconfirmed receipt instead of submitting the item again.
+
+Check the server's library and recent jobs first. For an item already present,
+use the receipt key printed in the report to record acceptance. If you have
+confirmed that nothing was added and the old job has stopped, use the retry
+decision and explicitly pass `--retry` on the next matching job. The receipt
+command only updates the ledger. These examples show separate cases.
+
+```sh
+tng_ops receipt watch "$accepted_key" accepted --ledger /private/jobs.db
+tng_ops receipt feed "$missing_key" retry --ledger /private/jobs.db
+tng_ops feed /private/feed-url --ledger /private/jobs.db --retry --apply
+```
+
+Keep the same ledger when rotating the feed URL or API token. An item with
+the same exact topics remains deduplicated. Invalid feed entries without a
+title or magnet are counted separately. A feed result can still require
+review if some of its matching rules failed.
+
+## Time zones and network conditions
+
+Put `timezone = "America/Regina"` before the first table in the schedule
+to follow that zone even when the host travels. Without it the host's
+local time applies. The preview displays local time and the next weekly
+window change, including the offset. It checks elapsed minutes across
+daylight saving transitions. A change to an external flag can take effect
+earlier than the next window boundary.
+
+The optional tables below work like the playback flag. A host power or
+network hook must maintain each regular file. A metered connection takes
+precedence over battery power, then playback, then the weekly windows.
+
+```toml
+[battery]
+name = "On battery"
+flag = "/run/user/1000/on-battery"
+download_kib = 1024
+upload_kib = 128
+
+[metered]
+name = "Mobile connection"
+flag = "/run/user/1000/metered"
+download_kib = 256
+upload_kib = 32
+```
+
+When targeting the local desktop engine, `--desktop-config` can replace
+`--token-file` in the operator, media publication and temporary priority
+tools. Pass the generated `engine-config.toml`. This mode uses only the
+numeric loopback listener from that file and keys history to the session
+directory, even if the port changes after a restart.
