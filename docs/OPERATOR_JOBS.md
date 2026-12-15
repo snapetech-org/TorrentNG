@@ -144,3 +144,35 @@ A submission with `--apply` stays paused. It checks the returned identity,
 state and path and never switches destinations. If the result is
 `unconfirmed_check_target`, inspect that server before retrying. No file
 space is reserved on the server by this preflight.
+
+## Give one file temporary priority
+
+`scripts/tng_finish.py` runs in the foreground for a bounded time. Choose
+the native torrent hash and original `file_index` from the files API. Its
+index can differ from the displayed row when a torrent contains padding.
+Preview first, then repeat with `--apply` to raise the priority from normal
+to high. The default duration is 30 minutes.
+
+```sh
+python3 scripts/tng_finish.py "$HASH" 3 --token-file /private/tng.token --ledger /private/priority.db --minutes 20
+python3 scripts/tng_finish.py "$HASH" 3 --token-file /private/tng.token --ledger /private/priority.db --minutes 20 --apply
+```
+
+The command operates on an active download and leaves skipped, paused and
+already high-priority files alone. It leaves the rest of the queue and
+sequential mode unchanged. Every five seconds it reads the selected file's
+verified bytes. After at least three consecutive intervals of positive
+progress it reports a range based on the observed rates. Unknown, stalled,
+widely varying or stale observations suppress the estimate. This is a
+recent trend. It cannot predict whether a peer will stay connected.
+
+Completion, expiry, pausing, Ctrl+C and normal termination restore the
+original priority if the entry still matches and remains high. The command
+preserves a manual change to normal or skipped priority. Avoid running
+competing priority rules. A service outage, force kill or power loss can
+leave high priority set. Inspect the same server and use the same URL,
+hash, index and ledger to reconcile the interrupted job.
+
+```sh
+python3 scripts/tng_finish.py "$HASH" 3 --token-file /private/tng.token --ledger /private/priority.db --restore
+```
