@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import random
 import subprocess
 import tempfile
 import threading
@@ -16,6 +17,7 @@ import time
 
 import native_seed_cpu_ram_probe as seed
 from seed_efficiency_tools import balanced_orders
+from seed_sweep_report import check_limit_pair
 
 MIB = 1 << 20
 
@@ -214,6 +216,39 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest):
             item["log"].close()
 
 
+def crossover_orders(count, repeats, seed):
+    """Pair rotations with their reverse to balance both slot and precedence."""
+    if count < 2 or count % 2 or repeats < 1:
+        raise ValueError("Need paired treatments and positive repeats")
+    rng = random.Random(seed)
+    orders = []
+    while len(orders) < repeats:
+        base = list(range(count))
+        rng.shuffle(base)
+        shifts = list(range(0, count, 2))
+        rng.shuffle(shifts)
+        for shift in shifts:
+            # Even shifts visit one parity. Reversal visits the other,
+            # placing each treatment in each slot once per full cycle.
+            order = base[shift:] + base[:shift]
+            if rng.randrange(2):
+                order.reverse()
+            orders.extend([order, order[::-1]])
+    return orders[:repeats]
+
+
+def run_order(indices, client_count, repeats, seed):
+    """Rotate all client/limit combinations, preserving per-case positions."""
+    entries = [(index, k) for index in indices for k in range(client_count)]
+    plan = crossover_orders if len(indices) > 1 else balanced_orders
+    for pair, order in enumerate(plan(len(entries), repeats, seed + indices[0]), 1):
+        positions = dict.fromkeys(indices, 0)
+        for slot, entry in enumerate(order, 1):
+            index, client = entries[entry]
+            positions[index] += 1
+            yield index, pair, positions[index], client, slot
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--client", action="append", type=seed.parse_client, required=True)
@@ -236,6 +271,8 @@ def main():
     p.add_argument("--seed", type=int, default=20261215)
     p.add_argument("--timeout", type=int, default=90)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--interleave-limits", action="store_true",
+                   help="Rotate two otherwise identical upload-limit cases in every round on one fixture")
     p.add_argument("--case", type=int, action="append", help="1-based validation workload index")
     args = p.parse_args()
     labels = {label for label, _, _ in args.client}
@@ -255,23 +292,31 @@ def main():
     indices = args.case or list(range(1, len(cases) + 1))
     if len(set(indices)) != len(indices) or any(not 1 <= i <= len(cases) for i in indices):
         p.error("Choose distinct validation cases")
+    if args.interleave_limits:
+        try:
+            check_limit_pair([cases[i - 1] for i in indices])
+        except ValueError as error:
+            p.error(str(error))
+    schedules = [indices] if args.interleave_limits else [[i] for i in indices]
     with args.output.open("x", encoding="utf8") as output:
-        for index in indices:
-            case = cases[index - 1]
+        for schedule in schedules:
+            size = cases[schedule[0] - 1]["mib"] * MIB
             with tempfile.TemporaryDirectory(dir=args.output.parent) as scratch:
                 root = Path(scratch)
                 fixture = root / "fixture"
-                _, torrent, ih, digest = seed.make_fixture(fixture, case["mib"] * MIB, args.seed)
-                orders = balanced_orders(len(args.client), args.repeats, args.seed + index)
-                for pair, order in enumerate(orders, 1):
-                    for position, k in enumerate(order, 1):
-                        client = args.client[k]
-                        print(index, pair, position, client[0], flush=True)
-                        with tempfile.TemporaryDirectory(dir=root) as run:
-                            row = measure(args, client, case, Path(run), fixture, torrent, ih, digest)
-                        row.update(case=index, workload=case, round=pair, position=position,
-                                   seed=args.seed, client_cpus=args.client_cpus)
-                        print(json.dumps(row, sort_keys=True), file=output, flush=True)
+                _, torrent, ih, digest = seed.make_fixture(fixture, size, args.seed)
+                for index, pair, position, k, slot in run_order(
+                        schedule, len(args.client), args.repeats, args.seed):
+                    case = cases[index - 1]
+                    client = args.client[k]
+                    print(index, pair, position, client[0], flush=True)
+                    with tempfile.TemporaryDirectory(dir=root) as run:
+                        row = measure(args, client, case, Path(run), fixture, torrent, ih, digest)
+                    row.update(case=index, workload=case, round=pair, position=position,
+                               seed=args.seed, client_cpus=args.client_cpus)
+                    if args.interleave_limits:
+                        row["interleaved_position"] = slot
+                    print(json.dumps(row, sort_keys=True), file=output, flush=True)
 
 
 if __name__ == "__main__":

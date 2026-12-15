@@ -1,6 +1,7 @@
 import copy
 import unittest
 
+import native_seed_sweep as probe
 import seed_sweep_report as sweep
 
 
@@ -14,6 +15,52 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_crossover_balances_positions_and_both_orders(self):
+        for size in (4, 6, 8):
+            orders = probe.crossover_orders(size, size, 42)
+            self.assertEqual(orders, probe.crossover_orders(size, size, 42))
+            for slot in range(size):
+                self.assertEqual({row[slot] for row in orders}, set(range(size)))
+                for other in range(slot):
+                    earlier = sum(row.index(slot) < row.index(other) for row in orders)
+                    self.assertEqual(earlier, size // 2)
+        self.assertEqual(len(probe.crossover_orders(4, 5, 3)), 5)
+        plain = list(probe.run_order([5], 3, 4, 1))
+        orders = probe.balanced_orders(3, 4, 6)
+        self.assertEqual([i[3] for i in plain], sum(orders, []))
+
+    def test_interleaved_limits_share_a_fixture_and_keep_pairs_together(self):
+        rows = []
+        for case, pair, pos, client, slot in probe.run_order([1, 5], 2, 4, 42):
+            r = sample()[client]
+            r.update(case=case, round=pair, position=pos, interleaved_position=slot)
+            if case == 1:
+                r["workload"]["upload_limit"] = 1 << 30
+                r["cpu_s_gib"] *= 2
+                r["cpu_ns"] *= 2
+            rows.append(r)
+        def compare(data):
+            return sweep.report(data, "new", ["new", "old"], 4, [1, 5])
+        result = compare(rows)["limit_comparison"]
+        self.assertEqual(result["clients"]["new"]["cpu_s_gib"]["median_ratio"], 2)
+        self.assertEqual(result["clients"]["old"]["cpu_s_gib"]["above_one"], 4)
+        for field, value in (("fixture_sha256", "other"), ("client_cpus", "0"),
+                             ("workload", {"mib": 1024, "peers": 1, "pattern": "other"})):
+            broken = copy.deepcopy(rows)
+            for r in broken:
+                if r["case"] == 5:
+                    r[field] = value
+            with self.assertRaises(ValueError):
+                compare(broken)
+        with self.assertRaises(ValueError):
+            compare(rows[::-1])
+        del rows[1]["interleaved_position"]
+        with self.assertRaises(ValueError):
+            compare(rows)
+        for specs in [[{}], [{}, {"upload_limit": 0}], [{"upload_limit": -1}, {}]]:
+            with self.assertRaises(ValueError):
+                sweep.check_limit_pair(specs)
+
     def test_intervals_use_full_family(self):
         self.assertEqual(sweep.interval(range(10), 1), [1, 8])
         self.assertEqual(sweep.interval(range(10), 6), [0, 9])

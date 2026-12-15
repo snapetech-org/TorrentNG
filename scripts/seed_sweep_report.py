@@ -50,15 +50,56 @@ def validate_threads(threads, cpu_ns):
         raise ValueError("Thread CPU does not reconcile with process clock")
 
 
+def check_limit_pair(specs):
+    if len(specs) != 2:
+        raise ValueError("Choose exactly two upload-limit cases")
+    first, second = (dict(spec) for spec in specs)
+    values = (first.pop("upload_limit", 0), second.pop("upload_limit", 0))
+    if first != second or values[0] == values[1] or any(type(v) is not int or v < 0 for v in values):
+        raise ValueError("Only the upload limit may differ between the selected cases")
+
+
+def compare_limits(config, groups, labels, cases, repeats):
+    check_limit_pair([config[k][1] for k in cases])
+    a, b = cases
+    if config[a][0] != config[b][0] or config[a][2:] != config[b][2:]:
+        raise ValueError("Interleaved limits require identical fixtures and probes")
+    ratios = {}
+    for label in labels:
+        ratios[label] = {}
+        for metric in groups[a, 1][label][1]:
+            values = [groups[a, i][label][1][metric] / groups[b, i][label][1][metric]
+                      for i in range(1, repeats + 1)]
+            ratios[label][metric] = dict(median_ratio=median(values), below_one=sum(v < 1 for v in values),
+                                        above_one=sum(v > 1 for v in values), range=[min(values), max(values)])
+    return dict(numerator_case=a, denominator_case=b, clients=ratios)
+
+
 def report(rows, candidate, labels, repeats, cases):
     if len(labels) != len(set(labels)) or len(labels) < 2 or candidate not in labels:
         raise ValueError("Declare all distinct clients including the candidate")
     if repeats not in range(1, 101) or not cases or len(cases) != len(set(cases)):
         raise ValueError("Declare distinct cases and a valid round count")
     by_client, config, groups = {}, {}, {}
+    interleaved = None
+    last_slot = 0
+    case_positions = {}
     for row in rows:
         label, case, pair = row["client"], row["case"], row["round"]
         key = case, pair
+        indexed = "interleaved_position" in row
+        if interleaved is None:
+            interleaved = indexed
+        if interleaved != indexed:
+            raise ValueError("Missing limit comparison position")
+        if indexed:
+            width = len(labels) * len(cases)
+            slot = row["interleaved_position"]
+            case_positions[key] = case_positions.get(key, 0) + 1
+            if (type(slot) is not int or slot != last_slot % width + 1
+                    or pair != last_slot // width + 1 or row["position"] != case_positions[key]):
+                raise ValueError("Inconsistent interleaved order")
+            last_slot += 1
         if label not in labels or case not in cases or pair not in range(1, repeats + 1):
             raise ValueError("Unexpected treatment, case or round")
         if row["verified"] is not True or label in groups.setdefault(key, {}):
@@ -116,7 +157,10 @@ def report(rows, candidate, labels, repeats, cases):
             by_metric[metric] = dict(medians={k: median(v) for k, v in series.items()},
                                      candidate_over=contrasts)
         result[case] = by_metric
-    return dict(candidate=candidate, rounds=repeats, family=family, cases=result)
+    output = dict(candidate=candidate, rounds=repeats, family=family, cases=result)
+    if interleaved:
+        output["limit_comparison"] = compare_limits(config, groups, labels, cases, repeats)
+    return output
 
 
 def main():

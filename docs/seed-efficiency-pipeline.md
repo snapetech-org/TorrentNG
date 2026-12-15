@@ -499,6 +499,17 @@ taskset -c 5-8 python3 scripts/native_seed_sweep.py \
   --output "$scratch/paired.jsonl"
 ```
 
+To isolate the high cap from the uncapped case, add
+`--case 1 --case 5 --interleave-limits` and set `--repeats 6` with
+three clients. Use a fresh output path. Both cases use the same fixture
+and must differ only in upload limit. A full cycle takes twice as many
+rounds as clients. Each client and cap combination occupies each position
+once. Pairing each order with its reverse balances which one runs first.
+Keep the output in execution order and pass `--cases 1 5 --repeats 6`
+to the report. The additional `limit_comparison` divides the first
+declared case by the second for the same client in each round. Its range
+and counts are descriptive.
+
 Each line includes the binary and fixture hashes, placement, round, workload,
 payload CPU time, elapsed time, verified bytes, per-peer first payload timing
 and memory samples. The sampler reads Linux process PSS every 125 ms. Brief
