@@ -57,6 +57,8 @@ pub(super) struct Read {
     started: Instant,
     #[cfg(target_os = "linux")]
     retain: Option<Box<Retain>>,
+    #[cfg(target_os = "linux")]
+    prefetch: bool,
     // Hold all credit, including the class permit, through completion
     // even when the receiver disconnects while a worker is running.
     _class: OwnedSemaphorePermit,
@@ -92,6 +94,36 @@ impl Read {
         self.submission.record_frame_pool_charge(&frame);
         let counters = &self.submission._queued_bytes.counters;
         let index = class_index(IoClass::PeerRead);
+        // Submit the whole funded group to the kernel before blocking on
+        // the first cold range. Hints never substitute for exact reads.
+        // Mount, device, queue and frame permits are already held.
+        #[cfg(target_os = "linux")]
+        if self.prefetch {
+            let mut issued = 0u64;
+            for &offset in &self.offsets[..self.count] {
+                issued += u64::from(advise_page_cache(
+                    file.as_file(),
+                    offset,
+                    self.block_len,
+                    PageCacheAdvice::WillNeed,
+                ));
+            }
+            counters
+                .page_cache_advise_willneed
+                .fetch_add(issued, Ordering::Relaxed);
+            if issued < self.count as u64 {
+                counters
+                    .page_cache_advise_failures
+                    .fetch_add(self.count as u64 - issued, Ordering::Relaxed);
+            }
+        }
+        // Publish the completed prefix once per group. A late EOF or other
+        // read failure must still count all earlier successful ranges.
+        let record_backend = |blocks: usize| {
+            counters.backend_read_ops_by_class[index].fetch_add(blocks as u64, Ordering::Relaxed);
+            counters.backend_bytes_read_by_class[index]
+                .fetch_add((blocks * self.block_len) as u64, Ordering::Relaxed);
+        };
         for (i, (block, &offset)) in frame
             .as_mut_slice()
             .chunks_exact_mut(self.block_len)
@@ -109,6 +141,7 @@ impl Read {
                 }),
             );
             crate::backend::read_exact_at(file.as_file(), block, offset).map_err(|error| {
+                record_backend(i);
                 if error.kind() == io::ErrorKind::UnexpectedEof {
                     StorageError::ShortIo {
                         path: self.path.display().to_string(),
@@ -119,10 +152,8 @@ impl Read {
                     StorageError::io(self.path.display().to_string(), error)
                 }
             })?;
-            counters.backend_read_ops_by_class[index].fetch_add(1, Ordering::Relaxed);
-            counters.backend_bytes_read_by_class[index]
-                .fetch_add(self.block_len as u64, Ordering::Relaxed);
         }
+        record_backend(self.count);
         current_file_identity(&self.path, file.as_ref(), "scattered_peer_read")?;
         // A failed range must never publish a partial or recycled frame.
         frame.mark_initialized();
@@ -216,6 +247,8 @@ impl MountScheduler {
             offsets: positions,
             #[cfg(target_os = "linux")]
             retain: self.retain_group(path, offsets.len() * block_len),
+            #[cfg(target_os = "linux")]
+            prefetch: self.scatter_prefetch && !priority.is_urgent(),
             count: offsets.len(),
             block_len,
             _class: class,
@@ -272,7 +305,7 @@ struct Retain {
 #[cfg(target_os = "linux")]
 impl MountScheduler {
     fn retain_group(&self, path: &Path, len: usize) -> Option<Box<Retain>> {
-        if !self.warm_read.retained()
+        if !self.warm_read.save_scatter()
             || !path.is_absolute()
             || self.io_config.peer_read_cache_entries == 0
             || len > self.io_config.peer_read_cache_bytes.min(512 * 1024)

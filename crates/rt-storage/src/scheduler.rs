@@ -1219,6 +1219,8 @@ impl FileSyncFenceRegistry {
 pub struct MountScheduler {
     peer_scatter_limit: scatter::Limit,
     #[cfg(target_os = "linux")]
+    scatter_prefetch: bool,
+    #[cfg(target_os = "linux")]
     shared_reads: Option<Arc<crate::shared_read::SharedReads>>,
     #[cfg(target_os = "linux")]
     warm_read: Arc<crate::warm_read::Policy>,
@@ -4253,6 +4255,11 @@ impl MountScheduler {
                 std::env::var("TNG_STORAGE_SCATTER_READS").ok().as_deref(),
             ),
             #[cfg(target_os = "linux")]
+            scatter_prefetch: std::env::var("TNG_STORAGE_SCATTER_PREFETCH").as_deref() == Ok("1")
+                && topology.as_ref().is_some_and(|t| {
+                    matches!(t.fs_type.as_deref(), Some("ext4" | "xfs" | "btrfs"))
+                }),
+            #[cfg(target_os = "linux")]
             shared_reads: (std::env::var("TNG_STORAGE_SHARE_PEER_READS").as_deref() == Ok("1")
                 && !matches!(profile, StorageProfile::Network)
                 && topology.as_ref().is_some_and(|t| {
@@ -5209,7 +5216,9 @@ impl MountScheduler {
                 storage_root: self.storage_root,
                 cache_generation,
                 #[cfg(target_os = "linux")]
-                retain_recent: self.warm_read.recent(),
+                // Versioned scatter frames must not replace the normal
+                // contiguous read-ahead window with exact one-use entries.
+                retain_recent: self.warm_read.recent() && !self.warm_read.retained(),
                 readahead_bytes,
                 sequential_only,
                 readahead_cache_entries,
@@ -11191,6 +11200,53 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retained_scatter_cold_stream_stops_replacing_frames_and_primes_the_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packed");
+        std::fs::write(&path, [0x5a; 256]).unwrap();
+        let scheduler = retained_scheduler();
+        let policy = &scheduler.warm_read;
+        for _ in 0..3 {
+            assert!(policy.probe());
+            policy.record(false, std::time::Duration::ZERO);
+        }
+        for i in 0..16 {
+            assert!(!policy.probe());
+            scheduler
+                .read_peer_scatter(&path, &[i * 8, i * 8 + 128], 4, IoRequestPriority::normal())
+                .await
+                .unwrap();
+            assert_eq!(
+                scheduler.stats().peer_read_cache_entries,
+                usize::from(i == 15)
+            );
+        }
+        assert!(policy.probe());
+        assert_storage_admission_released(&scheduler);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn retained_scatter_leaves_contiguous_readahead_in_the_normal_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("linear");
+        std::fs::write(&path, [7; 128]).unwrap();
+        let scheduler = retained_scheduler();
+        for slot in 0..32 {
+            let block = scheduler
+                .read_owned_at(IoClass::PeerRead, &path, slot * 4, 4)
+                .await
+                .unwrap();
+            assert_eq!(block.as_slice(), &[7; 4]);
+        }
+        let stats = scheduler.stats();
+        assert!(stats.peer_read_cache_hits > 0);
+        assert!(stats.backend_read_ops_by_class[class_index(IoClass::PeerRead)] < 32);
+        assert_storage_admission_released(&scheduler);
+    }
+
     fn scatter_scheduler() -> MountScheduler {
         let mut scheduler = saturated_pread_test_scheduler();
         scheduler.peer_scatter_limit = super::scatter::Limit::Auto;
@@ -11336,6 +11392,45 @@ mod tests {
         assert_storage_admission_released(&scheduler);
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn scatter_prefetch_hints_only_admitted_nonurgent_ranges_and_keeps_exact_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pieces");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        let mut scheduler = scatter_scheduler();
+        scheduler.scatter_prefetch = true;
+        assert!(scheduler
+            .read_peer_scatter(
+                &path,
+                &[12, 0, 8],
+                4,
+                IoRequestPriority::choke_critical(Instant::now())
+            )
+            .await
+            .is_err());
+        let data = scheduler
+            .read_peer_scatter(&path, &[12, 0, 8], 4, IoRequestPriority::normal())
+            .await
+            .unwrap();
+        assert_eq!(data.as_slice(), b"mnopabcdijkl");
+        drop(data);
+        let stats = scheduler.stats();
+        assert_eq!(
+            stats.page_cache_advise_willneed + stats.page_cache_advise_failures,
+            3
+        );
+        assert_eq!(
+            stats.backend_read_ops_by_class[class_index(IoClass::PeerRead)],
+            3
+        );
+        assert_eq!(
+            stats.backend_bytes_read_by_class[class_index(IoClass::PeerRead)],
+            12
+        );
+        assert_storage_admission_released(&scheduler);
+    }
+
     #[tokio::test]
     async fn scatter_late_eof_and_budget_denial_never_publish_a_partial_frame() {
         let root = tempfile::tempdir().unwrap();
@@ -11354,6 +11449,11 @@ mod tests {
             })
         ));
         assert_storage_admission_released(&scheduler);
+        let index = class_index(IoClass::PeerRead);
+        let stats = scheduler.stats();
+        assert_eq!(stats.backend_read_ops_by_class[index], 2);
+        assert_eq!(stats.backend_bytes_read_by_class[index], 8);
+        assert_eq!(stats.read_ops_by_class[index], 0);
         let retry = scheduler
             .read_peer_scatter(&path, &[8, 0, 4], 4, IoRequestPriority::normal())
             .await

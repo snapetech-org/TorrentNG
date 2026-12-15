@@ -52,6 +52,13 @@ impl Policy {
         self.retained
     }
 
+    /// A cold stream has no consumers for retained scatter frames. Avoid the
+    /// metadata call, allocation and eviction while lookups are backed off.
+    /// The last skipped request primes a candidate for the next probe.
+    pub(crate) fn save_scatter(&self) -> bool {
+        self.retained && self.skip.load(Ordering::Relaxed) == 0
+    }
+
     pub(crate) fn probe(&self) -> bool {
         if !self.enabled {
             return false;
