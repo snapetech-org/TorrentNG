@@ -26,6 +26,19 @@ pub enum ApiError {
     Decode(String),
 }
 
+#[derive(serde::Deserialize, Debug)]
+pub struct Impact {
+    pub shared_files: usize,
+    pub shared_with_selection: usize,
+    pub linked_files: usize,
+    pub unmeasured_files: usize,
+    pub estimated_reclaim_bytes: Option<u64>,
+}
+impl Impact {
+    pub fn can_delete(&self) -> bool {
+        self.shared_files == 0 && self.shared_with_selection == 0
+    }
+}
 impl ApiError {
     /// Snapshot cursors expire server-side (410); callers restart pagination.
     pub fn is_gone(&self) -> bool {
@@ -331,6 +344,14 @@ impl Client {
             });
         }
         self.finish_storage_job(Self::check(response).await?).await
+    }
+
+    pub async fn impact(&self, hashes: &[String]) -> Result<Impact, ApiError> {
+        Self::json(
+            self.req(Method::POST, "/api/v1/torrents/removal-impact")
+                .json(&serde_json::json!({"hashes":hashes})),
+        )
+        .await
     }
 
     pub async fn remove(&self, hash: &str, delete_files: bool) -> Result<(), ApiError> {

@@ -258,6 +258,11 @@ async fn local_engine_lifecycle_and_delta_stream() {
         client.detail(&staged).await.unwrap().summary.save_path,
         edit.value
     );
+    assert!(client
+        .impact(std::slice::from_ref(&staged))
+        .await
+        .unwrap()
+        .can_delete());
     client.remove(&staged, false).await.unwrap();
 
     reader.abort();

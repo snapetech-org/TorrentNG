@@ -63,6 +63,10 @@ pub struct SettingsDraft {
 pub struct RemoveDialog {
     pub hashes: Vec<String>,
     pub delete_files: bool,
+    pub checking: bool,
+    pub impact: Option<crate::api::Impact>,
+    pub deadline: Option<Instant>,
+    pub names: Vec<String>,
 }
 
 pub struct App {
@@ -216,6 +220,7 @@ impl App {
     /// (Re)establish the backend from the current config.
     pub fn connect(&mut self, ctx: &egui::Context) {
         self.stop_controller();
+        self.remove = None;
         self.editor = None;
         self.review = None;
         self.diagnosis = None;
@@ -394,8 +399,26 @@ impl App {
     pub fn ask_remove(&mut self) {
         let hashes = self.selected_hashes();
         if !hashes.is_empty() {
+            if self.remove.is_some() {
+                return;
+            }
+            self.send(Command::PreviewRemoval(hashes.clone()));
+            let visible: std::collections::HashMap<_, _> = self
+                .view
+                .rows
+                .iter()
+                .map(|r| (&r.t.info_hash, &r.t.name))
+                .collect();
+            let names = hashes
+                .iter()
+                .map(|h| visible.get(h).copied().unwrap_or(h).clone())
+                .collect();
             self.remove = Some(RemoveDialog {
                 hashes,
+                names,
+                checking: true,
+                impact: None,
+                deadline: None,
                 delete_files: false,
             });
         }
@@ -475,6 +498,12 @@ impl App {
                 Event::Diagnosis(hash, message) => {
                     if self.selected.len() == 1 && self.selected.contains(&hash) {
                         self.diagnosis = Some(message);
+                    }
+                }
+                Event::RemovalChecked(hashes, impact) => {
+                    if let Some(dlg) = self.remove.as_mut().filter(|d| d.hashes == hashes) {
+                        dlg.impact = impact;
+                        dlg.checking = false;
                     }
                 }
                 Event::FolderPicked(path) => {

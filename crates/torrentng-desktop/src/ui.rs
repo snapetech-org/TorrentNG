@@ -1053,18 +1053,34 @@ fn remove_dialog(app: &mut App, ctx: &egui::Context) {
                 "Remove {} torrent(s) from the engine?",
                 dlg.hashes.len()
             ));
-            ui.checkbox(
-                &mut dlg.delete_files,
-                "Also delete downloaded data from disk",
-            );
+            egui::ScrollArea::vertical().max_height(110.0).show(ui,|ui|{
+                for name in &dlg.names{ ui.add(egui::Label::new(name).wrap()); }
+            });
+            if let Some(deadline)=dlg.deadline{
+                let left=deadline.saturating_duration_since(std::time::Instant::now());
+                ui.label(format!("Keeping files. Removing entries in {} s.",left.as_secs_f32().ceil()));
+                if ui.button("Undo").clicked() || app.conn!=Conn::Online {flow=Flow::Cancel;}
+                else if left.is_zero(){flow=Flow::Submit;}
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                return;
+            }
+            let allowed=dlg.impact.as_ref().is_some_and(|i|i.can_delete());
+            if dlg.checking {ui.label("Checking file ownership…");}
+            else if let Some(impact)=&dlg.impact{
+                if !allowed {ui.label("Shared files protected. Only the library entries can be removed.");}
+                else if let Some(bytes)=impact.estimated_reclaim_bytes{
+                    ui.label(format!("Estimated space recovered if deleted: {}",fmt::size(bytes.min(i64::MAX as u64) as i64)));
+                    ui.small(format!("Excludes {} hardlinked and {} unmeasured files. Snapshots may reduce savings.",impact.linked_files,impact.unmeasured_files));
+                }else{ui.label("Space recovered is unknown on this file system.");}
+            }else{ui.label("Ownership check unavailable. Files will stay on disk.");}
+            ui.add_enabled(allowed,egui::Checkbox::new(&mut dlg.delete_files,"Also permanently delete downloaded files"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Remove").clicked() {
-                    flow = Flow::Submit;
+                if ui.add_enabled(app.conn==Conn::Online,egui::Button::new(if dlg.delete_files{"Delete files permanently"}else{"Remove and keep files"})).clicked(){
+                    if dlg.delete_files&&allowed{flow=Flow::Submit;}
+                    else {dlg.delete_files=false;dlg.deadline=Some(std::time::Instant::now()+std::time::Duration::from_secs(8));}
                 }
-                if ui.button("Cancel").clicked() {
-                    flow = Flow::Cancel;
-                }
+                if ui.button("Cancel").clicked() {flow=Flow::Cancel;}
             });
         });
     match flow {

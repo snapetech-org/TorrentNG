@@ -117,6 +117,16 @@ using a local tracker. The test restarts the receiver partway through, checks th
 bytes and removes both temporary libraries on exit. Normal peer listener settings
 still apply. It does not join a public swarm. [Practice details](PRACTICE.md)
 
+## Remove entries safely
+
+Check the names in the removal window. **Remove and keep files** gives you
+eight seconds to undo before the request is sent. **Delete files permanently**
+has no undo. Desktop checks ownership before enabling deletion and again before
+submitting. If the server cannot check the whole selection, or any file is
+shared, you can still remove entries while keeping their files. Preview up to
+1,024 torrents at a time. Free-space estimates exclude unmeasured files and
+hardlinks. Snapshots and reflinks can reduce actual savings.
+
 ## Edit a transfer
 
 Select one torrent and open **Details → Edit**. You can change the library

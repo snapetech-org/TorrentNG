@@ -66,6 +66,7 @@ pub enum Command {
         index: u32,
         priority: u8,
     },
+    PreviewRemoval(Vec<String>),
     Remove {
         hashes: Vec<String>,
         delete_files: bool,
@@ -102,6 +103,7 @@ pub enum Event {
     Rates(crate::api::Rates),
     EditReady(Box<crate::editor::Editor>),
     Diagnosis(String, String),
+    RemovalChecked(Vec<String>, Option<crate::api::Impact>),
     FolderPicked(String),
     ReviewStarted(String, bool),
     ReviewFiles(String, Vec<crate::model::FileInfo>),
@@ -511,10 +513,26 @@ impl Controller {
                     .out
                     .send(Event::Notice(format!("Priority update failed: {e}"))),
             },
+            Command::PreviewRemoval(hashes) => {
+                let impact = self.client.impact(&hashes).await.ok();
+                self.out.send(Event::RemovalChecked(hashes, impact));
+            }
             Command::Remove {
                 hashes,
                 delete_files,
             } => {
+                if delete_files
+                    && !self
+                        .client
+                        .impact(&hashes)
+                        .await
+                        .is_ok_and(|i| i.can_delete())
+                {
+                    self.out.send(Event::Notice(
+                        "Cannot confirm ownership. Nothing removed.".to_owned(),
+                    ));
+                    return true;
+                }
                 let mut failed = 0;
                 let mut first_error = String::new();
                 for h in &hashes {
