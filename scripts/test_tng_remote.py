@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -22,7 +23,7 @@ class Remote(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.s = Session(self.root)
         self.plan = self.root / "jobs.json"
         self.plan.write_text("{}")
@@ -94,7 +95,7 @@ class Remote(unittest.TestCase):
             self.s.call(path + "/laptop", "DELETE")
             self.denied(401, device, "/api/v1/torrents")
             expired = self.s.call(path, "POST", {"actor": "old", "role": "viewer"})
-            with sqlite3.connect(store) as db:
+            with closing(sqlite3.connect(store)) as db, db:
                 db.execute("UPDATE devices SET expires=1")
             self.denied(
                 401, self.client(expired["invitation"]), path + "/claim", "POST"
@@ -123,7 +124,12 @@ class Remote(unittest.TestCase):
                 "live speed cap",
             )
             self.assertEqual(self.s.call(base + "inbox", "POST", {"query": "abc"}), [])
-            with sqlite3.connect(self.root / "state" / "automation.sqlite") as db:
+            with (
+                closing(
+                    sqlite3.connect(self.root / "state" / "automation.sqlite")
+                ) as db,
+                db,
+            ):
                 db.execute("INSERT INTO receipts VALUES ('item','a','feed','review',0)")
             self.assertEqual(
                 self.s.call(base + "status")["review"][0]["receipt"], "item"

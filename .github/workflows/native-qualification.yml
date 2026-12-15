@@ -65,6 +65,7 @@ jobs:
           }
           $nsis | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: Build native client and daemon
+        id: native
         run: |
           cargo build --locked -p torrentngd
           cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
@@ -73,9 +74,9 @@ jobs:
           export TORRENTNGD_BIN="$PWD/target/debug/torrentngd$EXT"
           if [[ "$PLATFORM" == windows ]]; then TORRENTNGD_BIN="$(cygpath -w "$TORRENTNGD_BIN")"; fi
           cd scripts
-          python3 -m unittest -v test_guarded_start test_tng_remote test_tng_rotation
+          python3 -m unittest -v test_guarded_start test_tng_remote test_tng_rotation test_tng_staging
       - name: Exercise the WFP transaction and verify cleanup
-        if: runner.os == 'Windows'
+        if: "!cancelled() && runner.os == 'Windows' && steps.native.outcome == 'success'"
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

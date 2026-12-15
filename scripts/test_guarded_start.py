@@ -14,7 +14,7 @@ from practice_download import Session
 class GuardStartup(unittest.TestCase):
     def test_refuses_system_dns_and_missing_firewall(self):
         with tempfile.TemporaryDirectory() as tmp:
-            session = Session(Path(tmp))
+            session = Session(Path(tmp).resolve())
             original = session.config.read_text()
             for keys in [
                 {"vpn_dns_https": "https://resolver.invalid/query"},

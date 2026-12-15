@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -24,7 +25,7 @@ class Rotation(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.s = Session(self.root)
         self.binary = Path(os.environ["TORRENTNGD_BIN"]).resolve(strict=True)
 
@@ -105,7 +106,10 @@ class Rotation(unittest.TestCase):
                     self.s.call("/api/v1/torrents/" + key + "/trackers"),
                     [SECOND, NEW, THIRD],
                 )
-                with sqlite3.connect(self.root / "state" / "library.db") as db:
+                with (
+                    closing(sqlite3.connect(self.root / "state" / "library.db")) as db,
+                    db,
+                ):
                     tiers = dict(
                         db.execute(
                             "SELECT url,tier FROM torrent_trackers WHERE info_hash=?",
