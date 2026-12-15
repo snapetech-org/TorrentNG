@@ -139,9 +139,12 @@ VoiceOver, NVDA and navigation through a complete download remain open.
    entries advertise file and magnet support.
 2. For a local engine use **Browse** to choose a folder under the configured
    download root. A remote server expects paths on the server itself.
-3. Use **Choose files** for a single item. The entry is added paused. Magnets
-   can contact peers for metadata. Filter the file list, check your selection
-   and start it. **Leave paused** keeps the entry.
+3. Use **Choose files** to stage a batch paused. Magnets can contact peers
+   for metadata. Narrow the list by folder and text before selecting matches.
+   **Leave paused** finishes review for one item. **Review later** keeps a
+   reminder in **Reviews & jobs**. Recovered reviews default to saving paused.
+   Only acknowledged hashes persist. Check the library before retrying an
+   upload interrupted before acknowledgement.
 4. Use **Speed** for global rates and **Queue** to move selected items.
    The Files tab shows verified progress and lets you change priorities.
    **Check transfer** in General requests diagnostics. You can copy a location,
@@ -186,11 +189,19 @@ the hash. A recheck that rediscovers existing data does not create an alert.
 
 Enable **Alert me when selected files are ready** in Settings for a check every
 30 seconds, including while minimized. The first successful check sets a
-baseline. A high volume of events or a long disconnect may exceed the history
-window. Alerts request attention from the desktop and omit file names. On Linux
+baseline. Desktop saves the last alert position for each backend. A gap
+beyond the latest 1,000 stored state changes can cause missed alerts. Alerts request attention from the desktop and omit file names. On Linux
 they also use /usr/bin/notify-send when available. On macOS they request a
-notification through the system. On Windows the taskbar signals attention.
+notification through the system. On Windows the taskbar signals attention
+and Windows PowerShell requests a notification without file names.
 Desktop must be running. System settings may suppress alerts.
+
+## Check a previous operation
+
+**Reviews & jobs** keeps the latest 100 accepted storage job IDs on this
+device. Use **Check status** to read the server result without submitting a
+second move or removal. A server that has pruned the job may be unable to
+supply a result. Check the library and destination before retrying.
 
 ## Remove entries safely
 

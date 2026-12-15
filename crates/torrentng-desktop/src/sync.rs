@@ -60,7 +60,8 @@ pub enum Command {
     ReadRates,
     SetRates(crate::api::Rates),
     Order(Vec<String>, &'static str),
-    Stage(AddSource, String, bool),
+    Stage(AddSource, String, bool, usize),
+    Job(String),
     Review(String),
     ApplySelection(String, Vec<crate::model::FileInfo>, bool),
     FilePriority {
@@ -109,7 +110,9 @@ pub enum Event {
     History(Vec<crate::history::Transition>),
     Completed,
     FolderPicked(String),
-    ReviewStarted(String, bool),
+    ReviewStarted(String, bool, usize),
+    Reviewed(String),
+    JobStatus(String, String),
     ReviewFiles(String, Vec<crate::model::FileInfo>),
     Notice(String),
     // Not produced by the controller: results of UI-spawned async work that
@@ -481,15 +484,28 @@ impl Controller {
                     },
                 ));
             }
-            Command::Stage(source, path, start) => {
+            Command::Job(id) => {
+                let result = self.client.storage_status(&id).await.unwrap_or_else(|_| {
+                    "Status unavailable. Check the server before retrying.".to_owned()
+                });
+                self.out.send(Event::JobStatus(id, result));
+            }
+            Command::Stage(source, path, start, ordinal) => {
                 match self.client.stage(source, &path, false, true).await {
                     Ok(hash) => {
-                        self.out.send(Event::ReviewStarted(hash, start));
+                        if let Some(j) = &self.client.journal {
+                            if j.update(|s| s.stage(&hash)).is_err() {
+                                self.out.send(Event::Notice(
+                                    "Could not save review progress. Check disk space.".into(),
+                                ));
+                            }
+                        }
+                        self.out.send(Event::ReviewStarted(hash, start, ordinal));
                         self.fetch_page().await;
                     }
-                    Err(e) => self
-                        .out
-                        .send(Event::Notice(format!("Could not stage this torrent: {e}"))),
+                    Err(e) => self.out.send(Event::Notice(format!(
+                        "Source {ordinal} could not be staged. {e}"
+                    ))),
                 }
             }
             Command::Review(hash) => match self.client.detail(&hash).await {
@@ -500,7 +516,10 @@ impl Controller {
             },
             Command::ApplySelection(hash, files, start) => {
                 let message = match self.client.apply_selection(&hash, &files, start).await {
-                    Ok(()) => "File selection confirmed".into(),
+                    Ok(()) => {
+                        self.out.send(Event::Reviewed(hash));
+                        "File selection confirmed".into()
+                    }
                     Err(e) => format!("Selection not confirmed. Review the Files tab. {e}"),
                 };
                 self.out.send(Event::Notice(message));
@@ -593,8 +612,15 @@ impl Controller {
                 ))),
             },
             Command::Alerts(language) => {
-                if self.alerts.is_none() || language.is_none() {
+                if language.is_none() {
                     self.cursor = None;
+                    self.checkpoint_cursor();
+                } else if self.alerts.is_none() {
+                    self.cursor = self
+                        .client
+                        .journal
+                        .as_ref()
+                        .and_then(|j| j.snapshot().cursor);
                 }
                 self.alerts = language;
             }
@@ -613,6 +639,15 @@ impl Controller {
     fn finish_err(&mut self, e: ApiError) -> bool {
         self.handle_err(e);
         !self.dead
+    }
+
+    fn checkpoint_cursor(&self) {
+        if let Some(j) = &self.client.journal {
+            if j.update(|s| s.cursor = self.cursor).is_err() {
+                self.out
+                    .send(Event::Notice("Could not save notification history.".into()));
+            }
+        }
     }
 
     async fn on_tick(&mut self) {
@@ -690,8 +725,13 @@ pub async fn run(client: Client, mut cmds: UnboundedReceiver<Command>, out: Out)
                 None => { c.sse_rx = None; c.sse = None; c.sse_up = false; }
             },
             _=alerts.tick(),if c.alerts.is_some() && c.online=>{
-                if let Ok(events)=c.client.transitions().await{
-                    if crate::history::advance(&mut c.cursor,&events)>0{
+                if let Ok(events)=c.client.alert_events().await{
+                    if crate::history::gap(c.cursor,&events){
+                        c.out.send(Event::Notice("Some activity since your last visit is outside the available history.".into()));
+                    }
+                    let completed=crate::history::advance(&mut c.cursor,&events);
+                    c.checkpoint_cursor();
+                    if completed>0{
                         if let Some(lang)=c.alerts { crate::history::notify(lang); }
                         c.out.send(Event::Completed);
                     }

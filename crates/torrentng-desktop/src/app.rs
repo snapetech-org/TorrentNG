@@ -49,6 +49,7 @@ pub struct AddDialog {
 }
 
 pub struct Review {
+    pub folder: String,
     pub hash: String,
     pub start: bool,
     pub files: Vec<crate::model::FileInfo>,
@@ -73,6 +74,11 @@ pub struct App {
     pub rt: tokio::runtime::Runtime,
     pub cfg: Config,
     pub cfg_path: PathBuf,
+    pub journal: crate::recovery::Journal,
+    pub activity: bool,
+    pub job_states: HashMap<String, String>,
+    pub review_start: HashMap<String, bool>,
+    pub source_results: Vec<String>,
     pub conn: Conn,
     pub cmd: Option<UnboundedSender<Command>>,
     ctrl: Option<JoinHandle<()>>,
@@ -131,6 +137,11 @@ impl App {
         let mut app = Self {
             rt,
             conn: Conn::Setup,
+            journal: crate::recovery::Journal::open(&config::config_dir(), &cfg),
+            activity: false,
+            job_states: HashMap::new(),
+            review_start: HashMap::new(),
+            source_results: Vec::new(),
             cfg_path,
             cmd: None,
             ctrl: None,
@@ -226,6 +237,13 @@ impl App {
     /// (Re)establish the backend from the current config.
     pub fn connect(&mut self, ctx: &egui::Context) {
         self.stop_controller();
+        // Queued responses from the previous backend cannot change this session.
+        (self.ev_tx, self.events) = channel();
+        self.journal = crate::recovery::Journal::open(&config::config_dir(), &self.cfg);
+        self.review_start.clear();
+        self.source_results.clear();
+        self.job_states.clear();
+        self.activity = false;
         self.history = None;
         self.remove = None;
         self.editor = None;
@@ -274,7 +292,8 @@ impl App {
 
     fn start_controller(&mut self, ctx: &egui::Context, url: &str, token: &str) {
         match Client::new(url, token) {
-            Ok(client) => {
+            Ok(mut client) => {
+                client.journal = Some(self.journal.clone());
                 let (tx, rx) = unbounded_channel();
                 self.cmd = Some(tx);
                 self.conn = Conn::Connecting;
@@ -535,14 +554,22 @@ impl App {
                     }
                 }
                 Event::Rates(rates) => self.rates = Some(rates),
-                Event::ReviewStarted(hash, start) => {
-                    self.review = Some(Review {
-                        hash,
-                        start,
-                        files: vec![],
-                        next_poll: Instant::now(),
-                        filter: String::new(),
-                    });
+                Event::ReviewStarted(hash, start, ordinal) => {
+                    let duplicate = self.review_start.insert(hash.clone(), start).is_some();
+                    let status = if duplicate {
+                        "already queued"
+                    } else {
+                        "staged"
+                    };
+                    self.source_results
+                        .push(format!("Source {ordinal} · {status} · {hash}"));
+                    if self.review.is_none() {
+                        self.open_review(hash);
+                    }
+                }
+                Event::Reviewed(hash) => self.finish_review(&hash),
+                Event::JobStatus(id, state) => {
+                    self.job_states.insert(id, state);
                 }
                 Event::ReviewFiles(hash, files) => {
                     if let Some(d) = self
@@ -553,7 +580,12 @@ impl App {
                         d.files = files;
                     }
                 }
-                Event::Notice(m) => self.toast(m),
+                Event::Notice(m) => {
+                    if m.starts_with("Source ") {
+                        self.source_results.push(m.clone());
+                    }
+                    self.toast(m);
+                }
                 Event::EngineReady { url, token } => {
                     self.start_controller(ctx, &url, &token);
                 }
@@ -732,6 +764,27 @@ impl App {
         });
     }
 
+    pub fn open_review(&mut self, hash: String) {
+        self.review = Some(Review {
+            start: self.review_start.get(&hash).copied().unwrap_or(false),
+            hash,
+            files: vec![],
+            next_poll: Instant::now(),
+            filter: String::new(),
+            folder: String::new(),
+        });
+    }
+    pub fn finish_review(&mut self, hash: &str) {
+        if self.journal.update(|s| s.reviewed(hash)).is_err() {
+            self.toast("Could not save review progress.");
+        }
+        self.review_start.remove(hash);
+        if self.review.is_none() {
+            if let Some(next) = self.journal.snapshot().reviews.first() {
+                self.open_review(next.clone());
+            }
+        }
+    }
     pub fn submit_add(&mut self) {
         let Some(dlg) = self.add.take() else { return };
         let mut n = 0;

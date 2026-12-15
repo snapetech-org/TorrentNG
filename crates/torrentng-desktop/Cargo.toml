@@ -39,13 +39,12 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+tempfile = "3"
 
 # Keep the native bridge on for Windows and macOS even in minimal builds.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["accesskit"] }
 
-[dev-dependencies]
-tempfile = "3"
 
 [profile.release]
 opt-level = 3

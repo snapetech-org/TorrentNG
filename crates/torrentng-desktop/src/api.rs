@@ -68,6 +68,7 @@ pub struct Client {
     http: reqwest::Client,
     base: String,
     token: String,
+    pub(crate) journal: Option<crate::recovery::Journal>,
 }
 
 impl std::fmt::Debug for Client {
@@ -212,6 +213,7 @@ impl Client {
             http,
             base: normalize_base(base),
             token: token.trim().to_owned(),
+            journal: None,
         })
     }
 
@@ -298,6 +300,35 @@ impl Client {
         Self::json(self.req(Method::GET, "/api/v1/transfer/info")).await
     }
 
+    pub async fn storage_status(&self, id: &str) -> Result<String, ApiError> {
+        if !crate::recovery::valid_id(id) {
+            return Err(ApiError::Decode("invalid storage job id".into()));
+        }
+        #[derive(serde::Deserialize)]
+        struct Status {
+            kind: String,
+            state: String,
+            done: i64,
+            total: i64,
+            verified_bytes: i64,
+        }
+        let row: Status = Self::json(self.req(Method::GET, &format!("/api/v1/jobs/{id}"))).await?;
+        Ok(format!(
+            "{} · {} · {}/{} · {} verified",
+            row.kind,
+            row.state,
+            row.done,
+            row.total,
+            crate::fmt::size(row.verified_bytes)
+        ))
+    }
+    pub async fn alert_events(&self) -> Result<Vec<crate::history::Transition>, ApiError> {
+        Self::json(
+            self.req(Method::GET, "/api/v1/session-events")
+                .query(&[("kind", "torrent_state_changed"), ("limit", "1000")]),
+        )
+        .await
+    }
     pub async fn transitions(&self) -> Result<Vec<crate::history::Transition>, ApiError> {
         Self::json(
             self.req(Method::GET, "/api/v1/session-events")
@@ -386,13 +417,11 @@ impl Client {
             error: Option<String>,
         }
         let id = response.json::<Receipt>().await?.job_id;
-        if id.is_empty()
-            || id.len() > 256
-            || !id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-        {
+        if !crate::recovery::valid_id(&id) {
             return Err(ApiError::Decode("invalid storage job id".into()));
+        }
+        if let Some(journal) = &self.journal {
+            journal.update(|s|s.job(&id)).map_err(|_|ApiError::Cleanup(format!("Job {id} was accepted but its receipt could not be saved. Check its status before retrying.")))?;
         }
         for _ in 0..20 {
             let job: Job = Self::json(self.req(Method::GET, &format!("/api/v1/jobs/{id}"))).await?;

@@ -37,6 +37,9 @@ pub fn advance(cursor: &mut Option<i64>, events: &[Transition]) -> usize {
     count
 }
 
+pub fn gap(cursor: Option<i64>, events: &[Transition]) -> bool {
+    cursor.is_some_and(|id| id > 0 && events.iter().all(|e| e.id > id))
+}
 pub fn notify(language: Language) {
     // Do not include names, paths, tracker URLs, or any server strings.
     #[cfg(target_os = "linux")]
@@ -54,7 +57,23 @@ pub fn notify(language: Language) {
             r#"display notification "Selected files are ready." with title "TorrentNG""#,
         ])
         .spawn();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os="windows")]
+    let child=tokio::process::Command::new(
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(||r"C:\Windows".into()))
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .creation_flags(0x08000000)
+        .args(["-NoLogo","-NoProfile","-NonInteractive","-Command",r#"
+        Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -AssemblyName System.Drawing
+        $n = New-Object System.Windows.Forms.NotifyIcon
+        try {
+            $n.Icon = [System.Drawing.SystemIcons]::Information
+            $n.Visible = $true
+            $n.ShowBalloonTip(4000,'TorrentNG','Selected files are ready.',[System.Windows.Forms.ToolTipIcon]::Info)
+            Start-Sleep -Seconds 5
+        } finally { $n.Dispose() }
+        "#]).spawn();
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     if let Ok(mut process) = child {
         tokio::spawn(async move {
             if tokio::time::timeout(std::time::Duration::from_secs(10), process.wait())
@@ -153,6 +172,9 @@ mod tests {
         assert_eq!(advance(&mut cursor, &events), 1);
         assert_eq!(advance(&mut cursor, &events), 0);
         assert_eq!(cursor, Some(5));
+        assert!(!gap(cursor, &events));
+        assert!(gap(Some(1), &events));
+        assert!(!gap(None, &events));
         let mut invalid = event(6, "downloading", 0);
         invalid.torrent = Some("unknown".into());
         assert_eq!(advance(&mut cursor, &[invalid]), 0);

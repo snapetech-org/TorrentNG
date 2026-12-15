@@ -45,6 +45,9 @@ static TOOLS: &[Tool] = &[
     tool("Create a backup key","Save the private identity outside the download and session folders. Keep a separate secure copy. The public recipient will fill in automatically.","tng_state","keygen $newkey",Some(("Create private key",""))),
     tool("Back up my library","Inspect the configuration and state first. The encrypted backup includes credentials and resume information. Downloaded files are excluded. Keep the private key separately.","tng_state","inspect $config",Some(("Encrypt backup","=backup $config $newarchive --recipient $recipient"))),
     tool("Verify or restore","Check the archive and database first. Restore creates a new staging folder only. Keep the old session and check paths and payloads before switching.","tng_state","verify $archive --identity $identity",Some(("Restore into new folder","=restore $archive --identity $identity $target"))),
+    tool("Import an existing library","Stop the source client. Choose its metadata folder, an approved download root and a new private staging folder. Existing files stay in place. Resume hints are verified.","tng_state","stage $daemon $client $source $root $target ?remap",Some(("Stage paused","--confirm @review"))),
+    tool("Switch libraries","Stop the original engine first. Select its configuration and the staged folder. Rechecks each existing payload. Unverified bytes may need downloading. Leave the original folder in place.","tng_state","cutover $config $staging",Some(("Select staged library","--confirm @review"))),
+    tool("Roll back library","Stop the engine. Choose the original configuration. The next launch uses the original library. Changes to downloaded files are shared and cannot be undone here.","tng_state","rollback $config",Some(("Select original library","--confirm @review"))),
     tool("Compare servers","Read each named server's capacity and destination from a local profiles file. Tokens stay in their own files.","tng_targets","$profiles list",None),
     tool("Send to a server","Check for duplicates, space and the destination on the named server. The new entry will stay paused.","tng_targets","$profiles send $server $torrent",Some(("Send paused","--apply"))),
     tool("Test integration","Compare native and qBittorrent catalogues, paths, labels and identities on one server. This is read only.","tng_targets","$profiles compare $server",None),
@@ -70,7 +73,9 @@ fn label(key: &str) -> &str {
         "private" => "Private torrent",
         "root" => "Data folder",
         "staging" => "Staging folder",
-        "target" => "New restore folder",
+        "target" => "New staging folder",
+        "client" => "Source client",
+        "remap" => "Optional old path=new path",
         "torrent" => "Torrent file",
         "newkey" => "New private key file",
         "identity" => "Private key file",
@@ -339,6 +344,7 @@ impl Default for Toolbox {
             repeating: Vec::new(),
             values: [
                 ("format", "hybrid"),
+                ("client", "qbittorrent"),
                 ("event", "torrent_added"),
                 ("days", "7"),
                 ("minutes", "30"),
@@ -486,7 +492,7 @@ impl Toolbox {
                             }
                         }
                     }
-                    if tool.args.starts_with("seed ") && ready {
+                    if tool.write.is_some_and(|(_, args)| args.contains("@review")) && ready {
                         let preview = serde_json::from_str::<serde_json::Value>(&self.output).ok();
                         match preview
                             .as_ref()
@@ -607,6 +613,10 @@ impl Toolbox {
                             if key=="private" {
                                 let mut active=!val.is_empty();
                                 if ui.checkbox(&mut active,"Only use the specified trackers").changed(){*val=if active{"yes".into()}else{String::new()};}
+                            }else if key=="client"{
+                                egui::ComboBox::from_id_salt(key).selected_text(val.as_str()).show_ui(ui,|ui|{
+                                    for option in ["qbittorrent","transmission","rtorrent","deluge","utorrent","biglybt","tixati","generic"] {ui.selectable_value(val,option.into(),option);}
+                                });
                             }else if matches!(key,"format"|"action"){
                                 let choices=if key=="format"{["v1","hybrid","v2"]}else{["stop","remove","compare"]};
                                 egui::ComboBox::from_id_salt(key).selected_text(val.as_str()).show_ui(ui,|ui|{
@@ -616,7 +626,7 @@ impl Toolbox {
                                 ui.add(egui::TextEdit::singleline(val).desired_width(250.0)).labelled_by(title.id);
                                 let folder=matches!(key,"root"|"staging"|"inbox");
                                 let save=matches!(key,"newkey"|"newarchive"|"output"|"target"|"ledger");
-                                let text=matches!(key,"url"|"recipient"|"server"|"hash"|"index"|"minutes"|"ratio"|"days"|"event"|"destination");
+                                let text=matches!(key,"remap"|"url"|"recipient"|"server"|"hash"|"index"|"minutes"|"ratio"|"days"|"event"|"destination");
                                 if !text && ui.button(if folder{"Folder…"}else if save{"Choose…"}else{"File…"}).clicked(){self.pick(key,folder,save,ctx)}
                                 if key=="source" && ui.button("Folder…").clicked(){self.pick(key,true,false,ctx)}
                             }
@@ -694,6 +704,9 @@ mod tests {
                 assert!(arguments(tool, &values, false).is_err());
                 values.insert("desktop_config", "/private/my settings".into());
                 assert!(arguments(tool, &values, true).is_err());
+                values.insert("seed_review", "a".repeat(64));
+            }
+            if tool.write.is_some_and(|(_, args)| args.contains("@review")) {
                 values.insert("seed_review", "a".repeat(64));
             }
             let write_only = tool.write.is_some_and(|(_, arg)| arg.is_empty());

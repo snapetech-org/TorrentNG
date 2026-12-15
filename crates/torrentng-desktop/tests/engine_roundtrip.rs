@@ -67,7 +67,7 @@ async fn local_engine_lifecycle_and_delta_stream() {
         binary: bin,
         data_dir: dir.path().join("data").display().to_string(),
         download_dir: dir.path().join("dl").display().to_string(),
-        listen_port: backend::free_port().unwrap(),
+        listen_port: 0,
         ..LocalConfig::default()
     };
 

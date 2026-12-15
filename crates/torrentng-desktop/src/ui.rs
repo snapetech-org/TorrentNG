@@ -85,6 +85,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             Conn::Setup => {}
         });
     add_dialog(app, ctx, &p);
+    activity(app, ctx);
     review_dialog(app, ctx);
     rates_dialog(app, ctx);
     remove_dialog(app, ctx);
@@ -199,6 +200,12 @@ fn toolbar(app: &mut App, ctx: &egui::Context, p: &Palette) {
                                 .clicked()
                             {
                                 app.send(Command::History);
+                            }
+                            if ui
+                                .add_enabled(online, egui::Button::new("Reviews & jobs"))
+                                .clicked()
+                            {
+                                app.activity = true;
                             }
                             let mut d = app.cfg.show_detail;
                             if ui
@@ -1121,18 +1128,28 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 {
                     flow = Flow::Submit;
                 }
-                let count =
-                    dlg.files.len() + dlg.text.lines().filter(|s| !s.trim().is_empty()).count();
-                if can
-                    && count == 1
-                    && app.review.is_none()
-                    && ui.button(lang.text("Choose files…")).clicked()
+                if can && app.review.is_none() && ui.button(lang.text("Choose files…")).clicked()
                 {
-                    let source = match dlg.files.pop() {
-                        Some((name, bytes)) => crate::api::AddSource::File { name, bytes },
-                        None => crate::api::AddSource::Magnet(dlg.text.trim().to_owned()),
-                    };
-                    app.send(Command::Stage(source, dlg.save_path.clone(), dlg.start));
+                    let sources = dlg
+                        .files
+                        .drain(..)
+                        .map(|(name, bytes)| crate::api::AddSource::File { name, bytes })
+                        .chain(
+                            dlg.text
+                                .lines()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| crate::api::AddSource::Magnet(s.to_owned())),
+                        );
+                    app.source_results.clear();
+                    for (i, source) in sources.enumerate() {
+                        app.send(Command::Stage(
+                            source,
+                            dlg.save_path.clone(),
+                            dlg.start,
+                            i + 1,
+                        ));
+                    }
                     flow = Flow::Cancel;
                 }
                 if ui.button(lang.text("Cancel")).clicked() {
@@ -1569,12 +1586,54 @@ fn rates_dialog(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+fn activity(app: &mut App, ctx: &egui::Context) {
+    if !app.activity {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new("Reviews & jobs").open(&mut open).default_width(500.).vscroll(true).show(ctx,|ui|{
+        let state=app.journal.snapshot();
+        ui.heading("Waiting for file selection");
+        ui.label("Recovered items stay paused until you choose Start. Dismiss removes only this reminder.");
+        if state.reviews.is_empty(){ui.label("No pending reviews.");}
+        for h in state.reviews{
+            ui.push_id(&h,|ui|ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(app.review.is_none(),egui::Button::new("Review")).clicked(){
+                    app.open_review(h.clone());
+                }
+                if ui.add_enabled(app.review.is_none(),egui::Button::new("Dismiss")).clicked(){
+                    if app.journal.update(|s|s.reviewed(&h)).is_err(){app.toast("Could not save progress.");}
+                    app.review_start.remove(&h);
+                }
+                ui.label(&h);
+            }));
+        }
+        for item in &app.source_results{ui.label(item);}
+        ui.separator();
+        ui.heading("Storage jobs");
+        ui.label("Check an accepted move or removal before retrying. Only the last 100 job IDs are saved.");
+        if state.jobs.is_empty(){ui.label("No receipts on this device.");}
+        for id in state.jobs{
+            ui.push_id(&id,|ui|ui.horizontal_wrapped(|ui|{
+                if ui.button("Check status").clicked(){
+                    app.job_states.insert(id.clone(),"Checking…".into());
+                    app.send(Command::Job(id.clone()));
+                }
+                ui.monospace(&id);
+                if let Some(s)=app.job_states.get(&id){ui.label(s);}
+            }));
+        }
+    });
+    app.activity = open;
+}
+
 fn review_dialog(app: &mut App, ctx: &egui::Context) {
     let lang = app.cfg.language;
     let Some(mut review) = app.review.take() else {
         return;
     };
     let mut close = false;
+    let mut later = false;
     let mut save = false;
     egui::Window::new(lang.text("Choose files"))
         .collapsible(false)
@@ -1583,6 +1642,11 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
             ui.label(
                 lang.text("Added paused. Closing this dialog leaves the torrent in your library."),
             );
+            ui.label(format!(
+                "{} pending · {}",
+                app.journal.snapshot().reviews.len(),
+                review.hash
+            ));
             if review.files.is_empty() {
                 ui.label(lang.text("Waiting for file names. No payload will start automatically."));
                 if std::time::Instant::now() >= review.next_poll && app.conn == Conn::Online {
@@ -1600,12 +1664,38 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
                     lang.text("Filter files"),
                 );
                 let filter = review.filter.to_lowercase();
+                let subfolders = crate::recovery::folders(&review.files, &review.folder, &filter);
+                ui.horizontal_wrapped(|ui| {
+                    if !review.folder.is_empty() && ui.button("Up one folder").clicked() {
+                        review.folder = review
+                            .folder
+                            .trim_end_matches('/')
+                            .rsplit_once('/')
+                            .map_or_else(String::new, |(p, _)| format!("{p}/"));
+                    }
+                    egui::ComboBox::from_id_salt("folders")
+                        .selected_text(if review.folder.is_empty() {
+                            "All folders"
+                        } else {
+                            &review.folder
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut review.folder, String::new(), "All folders");
+                            for (path, n) in subfolders {
+                                ui.selectable_value(
+                                    &mut review.folder,
+                                    path.clone(),
+                                    format!("{path} ({n})"),
+                                );
+                            }
+                        });
+                });
                 let visible = review
                     .files
                     .iter()
                     .enumerate()
                     .filter(|(_, file)| {
-                        filter.is_empty() || file.path.to_lowercase().contains(&filter)
+                        crate::recovery::matches(&file.path, &review.folder, &filter)
                     })
                     .map(|(i, _)| i)
                     .collect::<Vec<_>>();
@@ -1669,6 +1759,9 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
                     save = true;
                 }
             }
+            if ui.button("Review later").clicked() {
+                later = true;
+            }
             if ui.button(lang.text("Leave paused")).clicked() {
                 close = true;
             }
@@ -1679,7 +1772,9 @@ fn review_dialog(app: &mut App, ctx: &egui::Context) {
             review.files,
             review.start,
         ));
-    } else if !close {
+    } else if close {
+        app.finish_review(&review.hash);
+    } else if !later {
         app.review = Some(review);
     }
 }

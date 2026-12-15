@@ -41,11 +41,12 @@ pub fn new_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Reserve a free loopback port. (Tiny race window; the daemon reports a
-/// clear bind error in its log if someone grabs it.)
-pub fn free_port() -> std::io::Result<u16> {
-    let l = std::net::TcpListener::bind("127.0.0.1:0")?;
-    Ok(l.local_addr()?.port())
+// Read only a complete response from our private startup directory.
+fn bound_port(text: &str) -> Option<u16> {
+    text.strip_suffix('\n')?
+        .parse::<u16>()
+        .ok()
+        .filter(|v| *v > 0)
 }
 
 /// Locate `torrentngd`: explicit setting, then beside this executable (the
@@ -236,7 +237,10 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
     let session_lock = crate::open::lock_file(&data, "engine.lock")
         .map_err(|e| format!("The local session is already open or cannot be locked: {e}"))?;
     reap_stale(&data, Duration::from_secs(15)).await;
-    let port = free_port().map_err(|e| format!("no free loopback port: {e}"))?;
+    // Let the child own the socket continuously from allocation through shutdown.
+    let startup = tempfile::tempdir_in(&data).map_err(|e| e.to_string())?;
+    let ready = startup.path().join("bound-port");
+    let port = 0;
     let token = new_token();
     let cfg_path = data.join("engine-config.toml");
     write_private(
@@ -251,6 +255,7 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
     let mut child = Command::new(&bin)
         .env("TORRENTNGD_CONFIG", &cfg_path)
+        .env("TORRENTNGD_DESKTOP_READY", &ready)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log2))
@@ -258,14 +263,9 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", bin.display()))?;
 
-    let url = format!("http://127.0.0.1:{port}");
     let pid_file = data.join(PID_FILE);
-    if let Some(pid) = child.id() {
-        let _ = write_private(&pid_file, format!("{pid}\n{url}\n{token}\n").as_bytes());
-    }
-    let client = Client::new(&url, &token).map_err(|e| e.to_string())?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
+    let url = loop {
         if let Ok(Some(status)) = child.try_wait() {
             let _ = std::fs::remove_file(&pid_file);
             return Err(format!(
@@ -273,8 +273,25 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
                 tail(&log_path, 12)
             ));
         }
-        if client.health().await.is_ok() {
-            break;
+        if let Some(port) = std::fs::read_to_string(&ready)
+            .ok()
+            .as_deref()
+            .and_then(bound_port)
+        {
+            let url = format!("http://127.0.0.1:{port}");
+            let client = Client::new(&url, &token).map_err(|e| e.to_string())?;
+            if client.health().await.is_ok() {
+                write_private(
+                    &cfg_path,
+                    render_config(local, port, &session, &download, &token).as_bytes(),
+                )
+                .map_err(|e| e.to_string())?;
+                if let Some(pid) = child.id() {
+                    write_private(&pid_file, format!("{pid}\n{url}\n{token}\n").as_bytes())
+                        .map_err(|e| e.to_string())?;
+                }
+                break url;
+            }
         }
         if tokio::time::Instant::now() >= deadline {
             let _ = child.kill().await;
@@ -285,7 +302,7 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
             ));
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
-    }
+    };
     Ok(LocalEngine {
         _session_lock: session_lock,
         child,
@@ -483,9 +500,38 @@ mod tests {
     }
 
     #[test]
-    fn free_port_is_usable() {
-        let p = free_port().unwrap();
-        assert!(p > 0);
-        std::net::TcpListener::bind(("127.0.0.1", p)).expect("port is free again");
+    fn child_must_report_a_complete_nonzero_bound_port() {
+        assert_eq!(bound_port("34567\n"), Some(34567));
+        for bad in [
+            "34",
+            "0\n",
+            "65536\n",
+            "34567\n9876\n",
+            "http://example.com\n",
+        ] {
+            assert_eq!(bound_port(bad), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_child_owns_bound_port_and_restarts() {
+        let Ok(binary) = std::env::var("TORRENTNGD_BIN") else {
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let local = LocalConfig {
+            binary,
+            data_dir: d.path().to_string_lossy().into_owned(),
+            download_dir: d.path().join("downloads").to_string_lossy().into_owned(),
+            listen_port: 0,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let engine = start(&local).await.unwrap();
+            let text = std::fs::read_to_string(d.path().join("engine-config.toml")).unwrap();
+            assert!(text.contains(engine.url.trim_start_matches("http://")));
+            assert!(!engine.url.ends_with(":0"));
+            engine.stop().await;
+        }
     }
 }
