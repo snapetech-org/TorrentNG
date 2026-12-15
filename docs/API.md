@@ -574,7 +574,7 @@ Implements the qBittorrent Web API v2. By default it advertises qBittorrent `5.0
 
 | Method | Path | Notes |
 |--------|------|-------|
-| `POST` | `/api/qb/v2/auth/login` | qBittorrent-compatible login probe; accepts credentials and returns a signed SID cookie. API-token logins without browser Origin, Referer, or Sec-Fetch-Site metadata receive a qB-scoped session for native clients; browser requests keep strict same-origin CSRF checks |
+| `POST` | `/api/qb/v2/auth/login` | For a token-protected native daemon, use a full API token in the password field. The returned `SID` cookie contains that credential. Protect it like the original token. Logging out clears the cookie and leaves the configured token valid. |
 | `POST` | `/api/qb/v2/auth/logout` | Expires the qBittorrent-compatible `SID` cookie |
 
 ### App
@@ -594,22 +594,34 @@ Implements the qBittorrent Web API v2. By default it advertises qBittorrent `5.0
 
 ### Torrents
 
+On the native daemon, read methods marked with both verbs accept GET query
+parameters or a URL-encoded POST form. Supply parameters in one place per
+request. The same filters, paging and access checks apply. Use the
+[client rehearsal](OPERATOR_JOBS.md#rehearse-a-qbittorrent-import) to check a
+Python consumer against a disposable local library.
+
+Upload metainfo using `torrents`, or use a file part where the field and
+filename match, as in `qbittorrent-api`. The daemon also accepts file parts
+named `torrent` and `torrents[]`. The upload name never determines the save
+path. The daemon rejects requests to skip verification, including
+`seedMode=true`. For existing files, add paused and recheck first.
+
 | Method | Path | Notes |
 |--------|------|-------|
 | `GET`, `POST` | `/api/qb/v2/torrents/info` | GET query or POST form params: `filter`, `category`, `tag`, `hashes`, `sort`, `reverse`, `limit`, `offset`, optional `snapshot`; default limit is 200 and the TorrentNG facade clamps it to 5,000; returns `X-TorrentNG-Snapshot` for stable offset pagination |
-| `GET`  | `/api/qb/v2/torrents/properties` | Query: `hash`; returns cached torrent properties |
-| `POST` | `/api/qb/v2/torrents/add` | Multipart: `urls`, `savepath`, `category`, `tags`, `paused`, `stopped`, `skip_checking`, `autoTMM`, `contentLayout`, `ratioLimit`, `seedingTimeLimit`, `torrents` (file) |
+| `GET`, `POST` | `/api/qb/v2/torrents/properties` | Query: `hash`; returns cached torrent properties |
+| `POST` | `/api/qb/v2/torrents/add` | Multipart fields include `urls`, `savepath`, `category`, `tags`, `paused`, `stopped`, `skip_checking`, `seedMode`, `autoTMM`, `contentLayout`, `ratioLimit`, `seedingTimeLimit`, `inactiveSeedingTimeLimit` and torrent files. See the restrictions below. |
 | `POST` | `/api/qb/v2/torrents/pause` / `/stop` | Form: `hashes` (pipe-separated or `all`) |
 | `POST` | `/api/qb/v2/torrents/resume` / `/start` | Form: `hashes` |
 | `POST` | `/api/qb/v2/torrents/delete` | Form: `hashes`, `deleteFiles` |
 | `POST` | `/api/qb/v2/torrents/recheck` | Form: `hashes` |
 | `POST` | `/api/qb/v2/torrents/reannounce` | Form: `hashes` |
 | `GET`, `POST` | `/api/qb/v2/torrents/trackers` | GET query or POST form: `hash` |
-| `GET`  | `/api/qb/v2/torrents/webseeds` | Query: `hash`; backend-backed where supported, otherwise `[]` |
+| `GET`, `POST` | `/api/qb/v2/torrents/webseeds` | Query: `hash`; backend-backed where supported, otherwise `[]` |
 | `GET`, `POST` | `/api/qb/v2/torrents/files` | GET query or POST form: `hash` |
-| `GET`  | `/api/qb/v2/torrents/pieceStates` | Query: `hash`; backend-backed where supported, otherwise `[]` |
-| `GET`  | `/api/qb/v2/torrents/pieceHashes` | Query: `hash`; backend-backed where supported, otherwise `[]` |
-| `GET`  | `/api/qb/v2/torrents/export` | Query: `hash`; streams `application/x-bittorrent` where the backend has the original torrent blob |
+| `GET`, `POST` | `/api/qb/v2/torrents/pieceStates` | Query: `hash`; backend-backed where supported, otherwise `[]` |
+| `GET`, `POST` | `/api/qb/v2/torrents/pieceHashes` | Query: `hash`; backend-backed where supported, otherwise `[]` |
+| `GET`, `POST` | `/api/qb/v2/torrents/export` | Query: `hash`; streams `application/x-bittorrent` where the backend has the original torrent blob |
 | `POST` | `/api/qb/v2/torrents/filePrio` | Form: `hash`, `id` (pipe-separated indices), `priority` |
 | `POST` | `/api/qb/v2/torrents/setCategory` | Form: `hashes`, `category` |
 | `POST` | `/api/qb/v2/torrents/addTags` | Form: `hashes`, `tags` (comma-separated) |
@@ -625,9 +637,9 @@ Implements the qBittorrent Web API v2. By default it advertises qBittorrent `5.0
 | `POST` | `/api/qb/v2/torrents/rename` | Form: `hash`, `name` |
 | `POST` | `/api/qb/v2/torrents/renameFile` | Form: `hash`, `id`, `name` |
 | `POST` | `/api/qb/v2/torrents/renameFolder` | Form: `hash`, `id`, `name` |
-| `GET`  | `/api/qb/v2/torrents/downloadLimit` | Query: `hashes`; returns `{ "hash": limit }` where supported |
+| `GET`, `POST` | `/api/qb/v2/torrents/downloadLimit` | Query: `hashes`; returns `{ "hash": limit }` where supported |
 | `POST` | `/api/qb/v2/torrents/setDownloadLimit` | Form: `hashes`, `limit`; backend-backed where supported |
-| `GET`  | `/api/qb/v2/torrents/uploadLimit` | Query: `hashes`; returns `{ "hash": limit }` where supported |
+| `GET`, `POST` | `/api/qb/v2/torrents/uploadLimit` | Query: `hashes`; returns `{ "hash": limit }` where supported |
 | `POST` | `/api/qb/v2/torrents/setUploadLimit` | Form: `hashes`, `limit`; backend-backed where supported |
 | `POST` | `/api/qb/v2/torrents/setShareLimits` | Form: `hashes`, `ratioLimit`, `seedingTimeLimit` |
 | `POST` | `/api/qb/v2/torrents/setLocation` | Form: `hashes`, `location` |
@@ -719,7 +731,8 @@ mutators do not silently discard malformed values.
 
 | Method | Path |
 |--------|------|
-| `GET` | `/api/qb/v2/sync/maindata` | Full (`rid=0`) and registry-revision incremental (`rid>0`) torrent updates; retained revisions return only changed torrents and removals, while TorrentNG-client stale revisions fall back to a full update; includes current `categories` map and `tags` list. In compatible-client integration, `rid` is a durable SQLite revision with bounded deletion tombstones; stale or over-limit deltas return `413`, and full responses over 10,000 torrents also return `413` because qBit provides no page/cursor contract. |
+| `GET`, `POST` | `/api/qb/v2/sync/maindata` | Full (`rid=0`) and registry-revision incremental (`rid>0`) torrent updates; retained revisions return only changed torrents and removals, while TorrentNG-client stale revisions fall back to a full update; includes current `categories` map and `tags` list. In compatible-client integration, `rid` is a durable SQLite revision with bounded deletion tombstones; stale or over-limit deltas return `413`, and full responses over 10,000 torrents also return `413` because qBit provides no page/cursor contract. |
+| `GET`, `POST` | `/api/qb/v2/sync/torrentPeers` | Peer information for a supplied torrent hash |
 | `GET` | `/api/qb/v2/transfer/info` | Returns aggregate rates plus current global speed-limit state |
 | `GET` | `/api/qb/v2/transfer/speedLimitsMode` | Returns `1` when alternate/global speed-limit mode is enabled, otherwise `0` |
 | `POST` | `/api/qb/v2/transfer/toggleSpeedLimitsMode` | Toggles backend global speed-limit mode where supported |
@@ -782,7 +795,7 @@ These compatibility endpoints are present so qBittorrent clients can probe them 
 
 | Method | Path | Notes |
 |--------|------|-------|
-| `GET` | `/api/qb/v2/log/main` | Returns retained app/session/rTorrent log events in qBittorrent log shape; supports `limit`, `last_known_id`, `normal`, `info`, `warning`, `critical` |
+| `GET`, `POST` | `/api/qb/v2/log/main` | Returns retained app/session/rTorrent log events in qBittorrent log shape; supports `limit`, `last_known_id`, `normal`, `info`, `warning`, `critical` |
 | `GET` | `/api/qb/v2/log/peers` | Returns backend peer snapshots in qBittorrent peer log shape where supported; otherwise `[]` |
 | `GET` | `/api/qb/v2/search/status` | Returns stopped/running status plus known plugin state |
 | `GET` | `/api/qb/v2/search/categories` | Returns enabled compatibility plugin categories |
@@ -793,7 +806,7 @@ These compatibility endpoints are present so qBittorrent clients can probe them 
 | `POST` | `/api/qb/v2/search/updatePlugins` | Safe compatibility refresh probe; local plugin records are unchanged |
 | `POST` | `/api/qb/v2/search/start` | Returns a stable per-process search job id |
 | `POST` | `/api/qb/v2/search/stop` | Stops the requested compatibility search job |
-| `GET` | `/api/qb/v2/search/results` | Returns the requested job plus empty local result set |
+| `GET`, `POST` | `/api/qb/v2/search/results` | Returns the requested job plus empty local result set |
 | `POST` | `/api/qb/v2/search/delete` | Deletes the requested compatibility search job |
 | `GET` | `/api/qb/v2/rss/items` | Returns compatibility folder/feed state |
 | `GET` | `/api/qb/v2/rss/rules` | Returns compatibility qBit-shaped rule map |

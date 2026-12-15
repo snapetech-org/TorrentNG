@@ -2,7 +2,7 @@ use std::convert::Infallible;
 
 use axum::{
     body::{to_bytes, Body},
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Form, FromRequest, Query, State},
     http::{header, HeaderMap, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -330,6 +330,39 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
+// qBittorrent clients use GET query strings and POST forms interchangeably.
+// Keep these read methods behind the same admission and authentication layers.
+// A POST without parameters can have neither a body nor a Content-Type.
+async fn read_parameters<T: serde::de::DeserializeOwned>(
+    req: Request<Body>,
+) -> Result<Query<T>, StatusCode> {
+    if req.uri().query().is_some() || !req.headers().contains_key(header::CONTENT_TYPE) {
+        let (parts, body) = req.into_parts();
+        if to_bytes(body, 0).await.is_err() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        return Query::try_from_uri(&parts.uri).map_err(|err| err.status());
+    }
+    Form::<T>::from_request(req, &())
+        .await
+        .map(|Form(value)| Query(value))
+        .map_err(|err| match err.status() {
+            StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
+            status => status,
+        })
+}
+
+macro_rules! qbit_read {
+    ($handler:ident) => {
+        get($handler).post(|state: State<AppState>, req: Request<Body>| async move {
+            match read_parameters(req).await {
+                Ok(query) => $handler(state, query).await.into_response(),
+                Err(status) => status.into_response(),
+            }
+        })
+    };
+}
+
 fn qbit_routes(large_body_limit: GlobalConcurrencyLimitLayer) -> Router<AppState> {
     Router::new()
         .route(
@@ -367,7 +400,7 @@ fn qbit_routes(large_body_limit: GlobalConcurrencyLimitLayer) -> Router<AppState
             get(app_network_interface_address_list),
         )
         .route("/app/defaultSavePath", get(app_default_save_path))
-        .route("/torrents/info", get(torrents_info))
+        .route("/torrents/info", qbit_read!(torrents_info))
         .route(
             "/torrents/add",
             post(torrents_add)
@@ -381,24 +414,27 @@ fn qbit_routes(large_body_limit: GlobalConcurrencyLimitLayer) -> Router<AppState
         .route("/torrents/delete", post(torrents_delete))
         .route("/torrents/reannounce", post(torrents_reannounce))
         .route("/torrents/recheck", post(torrents_recheck))
-        .route("/torrents/trackers", get(torrents_trackers))
+        .route("/torrents/trackers", qbit_read!(torrents_trackers))
         .route("/torrents/addTrackers", post(torrents_add_trackers))
         .route("/torrents/editTracker", post(torrents_edit_tracker))
         .route("/torrents/removeTrackers", post(torrents_remove_trackers))
         .route("/torrents/addPeers", post(torrents_add_peers))
-        .route("/torrents/files", get(torrents_files))
-        .route("/torrents/webseeds", get(torrents_webseeds))
-        .route("/torrents/pieceStates", get(torrents_piece_states))
-        .route("/torrents/pieceHashes", get(torrents_piece_hashes))
-        .route("/torrents/export", get(torrents_export))
+        .route("/torrents/files", qbit_read!(torrents_files))
+        .route("/torrents/webseeds", qbit_read!(torrents_webseeds))
+        .route("/torrents/pieceStates", qbit_read!(torrents_piece_states))
+        .route("/torrents/pieceHashes", qbit_read!(torrents_piece_hashes))
+        .route("/torrents/export", qbit_read!(torrents_export))
         .route("/torrents/filePrio", post(torrents_file_prio))
         .route("/torrents/increasePrio", post(torrents_increase_prio))
         .route("/torrents/decreasePrio", post(torrents_decrease_prio))
         .route("/torrents/topPrio", post(torrents_top_prio))
         .route("/torrents/bottomPrio", post(torrents_bottom_prio))
-        .route("/torrents/properties", get(torrents_properties))
-        .route("/torrents/categories", get(torrents_categories))
-        .route("/torrents/tags", get(torrents_tags))
+        .route("/torrents/properties", qbit_read!(torrents_properties))
+        .route(
+            "/torrents/categories",
+            get(torrents_categories).post(torrents_categories),
+        )
+        .route("/torrents/tags", get(torrents_tags).post(torrents_tags))
         .route("/torrents/rename", post(torrents_rename))
         .route("/torrents/renameFile", post(torrents_rename_file))
         .route("/torrents/renameFolder", post(torrents_rename_folder))
@@ -416,12 +452,15 @@ fn qbit_routes(large_body_limit: GlobalConcurrencyLimitLayer) -> Router<AppState
         .route("/torrents/removeTags", post(torrents_remove_tags))
         .route("/torrents/createTags", post(torrents_create_tags))
         .route("/torrents/deleteTags", post(torrents_delete_tags))
-        .route("/torrents/downloadLimit", get(torrents_download_limit))
+        .route(
+            "/torrents/downloadLimit",
+            qbit_read!(torrents_download_limit),
+        )
         .route(
             "/torrents/setDownloadLimit",
             post(torrents_set_download_limit),
         )
-        .route("/torrents/uploadLimit", get(torrents_upload_limit))
+        .route("/torrents/uploadLimit", qbit_read!(torrents_upload_limit))
         .route("/torrents/setUploadLimit", post(torrents_set_upload_limit))
         .route("/torrents/setShareLimits", post(torrents_set_share_limits))
         .route("/torrents/setForceStart", post(torrents_set_force_start))
@@ -442,8 +481,8 @@ fn qbit_routes(large_body_limit: GlobalConcurrencyLimitLayer) -> Router<AppState
             "/torrents/toggleFirstLastPiecePrio",
             post(torrents_toggle_first_last_piece_prio),
         )
-        .route("/sync/maindata", get(sync_maindata))
-        .route("/sync/torrentPeers", get(sync_torrent_peers))
+        .route("/sync/maindata", qbit_read!(sync_maindata))
+        .route("/sync/torrentPeers", qbit_read!(sync_torrent_peers))
         .route("/transfer/info", get(transfer_info))
         .route("/transfer/downloadLimit", get(transfer_download_limit))
         .route("/transfer/uploadLimit", get(transfer_upload_limit))
@@ -458,7 +497,7 @@ fn qbit_routes(large_body_limit: GlobalConcurrencyLimitLayer) -> Router<AppState
         )
         .route("/transfer/setUploadLimit", post(transfer_set_upload_limit))
         .route("/transfer/banPeers", post(transfer_ban_peers))
-        .route("/log/main", get(log_main))
+        .route("/log/main", qbit_read!(log_main))
         .route("/log/peers", get(log_peers))
         .route("/search/status", get(search_status))
         .route("/search/categories", get(search_categories))
@@ -469,7 +508,7 @@ fn qbit_routes(large_body_limit: GlobalConcurrencyLimitLayer) -> Router<AppState
         .route("/search/updatePlugins", post(search_update_plugins))
         .route("/search/start", post(search_start))
         .route("/search/stop", post(search_stop))
-        .route("/search/results", get(search_results))
+        .route("/search/results", qbit_read!(search_results))
         .route("/search/delete", post(search_delete))
         .route("/rss/items", get(rss_items))
         .route("/rss/rules", get(rss_rules))
@@ -512,6 +551,48 @@ mod tests {
         ] {
             assert!(!qbit_public_path(path), "{path} should remain protected");
         }
+    }
+
+    #[tokio::test]
+    async fn qbit_read_forms_require_auth_and_preserve_query_validation_and_size_bounds() {
+        use axum::http::StatusCode;
+        let mut state = AppState::new();
+        state.api_tokens = Arc::new(vec!["test-reader".to_owned()]);
+        let app = build_qbit_router(state);
+        for (path, body, authorized, expected) in [
+            ("info", "limit=1", false, StatusCode::FORBIDDEN),
+            ("info", "", true, StatusCode::OK),
+            ("info", "limit=1", true, StatusCode::OK),
+            ("info", "limit=no", true, StatusCode::BAD_REQUEST),
+            ("info?limit=2", "limit=1", true, StatusCode::BAD_REQUEST),
+            ("info", "hashes=all%7Ca", true, StatusCode::BAD_REQUEST),
+            ("files", "hash=", true, StatusCode::BAD_REQUEST),
+        ] {
+            let mut request = Request::post(format!("/api/v2/torrents/{path}"));
+            if authorized {
+                request = request.header("authorization", "Bearer test-reader");
+            }
+            if !body.is_empty() {
+                request = request.header("content-type", "application/x-www-form-urlencoded");
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path} {body}");
+        }
+        let oversized = Request::post("/api/qb/v2/torrents/info")
+            .header("authorization", "Bearer test-reader")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(
+                "a".repeat(super::MAX_QBIT_DEFAULT_BODY_BYTES + 1),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.oneshot(oversized).await.unwrap().status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
     }
 
     #[tokio::test]

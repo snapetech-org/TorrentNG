@@ -59,6 +59,16 @@ struct CachedTorrentSnapshot {
     generated_at: Instant,
 }
 
+impl CachedTorrentSnapshot {
+    // An unpinned caller may reuse recent statistics but must see a change
+    // in catalogue size immediately, particularly after removing a torrent.
+    fn reusable(&self, registry: &SessionRegistry) -> bool {
+        self.snapshot.revision == registry.revision()
+            || (self.snapshot.entries.len() == registry.len()
+                && self.generated_at.elapsed() <= TORRENT_SNAPSHOT_MAX_AGE)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TorrentFilterIndex {
     by_hash: Arc<HashMap<String, usize>>,
@@ -548,11 +558,8 @@ impl AppState {
                 return Err(TorrentSnapshotError::Expired { revision });
             }
 
-            let current_revision = self.registry.read().await.revision();
-            if let Some(cached) = cache.front().filter(|cached| {
-                cached.snapshot.revision == current_revision
-                    || cached.generated_at.elapsed() <= TORRENT_SNAPSHOT_MAX_AGE
-            }) {
+            let registry = self.registry.read().await;
+            if let Some(cached) = cache.front().filter(|cached| cached.reusable(&registry)) {
                 return Ok(cached.snapshot.clone());
             }
         }
@@ -562,11 +569,8 @@ impl AppState {
         let _refresh = self.torrent_snapshot_refresh.lock().await;
         {
             let cache = self.torrent_snapshot_cache.read().await;
-            let current_revision = self.registry.read().await.revision();
-            if let Some(cached) = cache.front().filter(|cached| {
-                cached.snapshot.revision == current_revision
-                    || cached.generated_at.elapsed() <= TORRENT_SNAPSHOT_MAX_AGE
-            }) {
+            let registry = self.registry.read().await;
+            if let Some(cached) = cache.front().filter(|cached| cached.reusable(&registry)) {
                 return Ok(cached.snapshot.clone());
             }
         }
@@ -785,6 +789,31 @@ mod tests {
         assert_eq!(refreshed.0.len(), 1);
         assert_eq!(refreshed.0.get(0).unwrap().info_hash, first_hash);
         assert_eq!(refreshed.0.get(0).unwrap().name, "after");
+    }
+
+    #[tokio::test]
+    async fn unpinned_reads_see_add_and_remove_without_expiring_pinned_pages() {
+        let state = AppState::new();
+        let hash = "a".repeat(40);
+        let before = state.torrent_snapshot(None).await.unwrap();
+        state
+            .registry
+            .write()
+            .await
+            .add(TorrentEntry::new(
+                hash.clone(),
+                "test".into(),
+                "/data".into(),
+            ))
+            .unwrap();
+        let added = state.torrent_snapshot(None).await.unwrap();
+        assert_eq!(added.entries.len(), 1);
+        assert_ne!(before.revision, added.revision);
+        state.registry.write().await.remove(&hash).unwrap();
+        let removed = state.torrent_snapshot(None).await.unwrap();
+        assert!(removed.entries.is_empty());
+        let pinned = state.torrent_snapshot(Some(added.revision)).await.unwrap();
+        assert_eq!(pinned.entries.get(0).unwrap().info_hash, hash);
     }
 
     #[test]

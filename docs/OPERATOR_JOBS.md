@@ -313,3 +313,36 @@ When targeting the local desktop engine, `--desktop-config` can replace
 tools. Pass the generated `engine-config.toml`. This mode uses only the
 numeric loopback listener from that file and keys history to the session
 directory, even if the port changes after a restart.
+
+## Rehearse a qBittorrent import
+
+Use the Python `qbittorrent-api` client with a disposable daemon to check an
+automation workflow. From the source tree, in a Python virtual environment,
+run the following commands.
+
+```sh
+python3 -m pip install qbittorrent-api==2026.11.0
+cargo build --locked -p torrentngd
+TORRENTNGD_BIN="$PWD/target/debug/torrentngd" python3 -m unittest discover -s scripts -p 'test_tng_qbit_client.py' -v
+```
+
+The [test](../scripts/test_tng_qbit_client.py) creates two temporary sessions,
+one local tracker, fresh credentials and generated files. The client logs in,
+creates an import category, adds a private torrent stopped with a tag, finds
+it through a filtered list, starts it and waits for every byte. It checks
+the tracker, piece hashes and states, per-torrent limits, sync result and
+exported torrent file. A simulated importer checks the reported content path and file progress, copies the file
+into a separate directory and compares its contents. Removing the torrent
+with `delete_files=False` must preserve both the download and imported copy.
+A fresh query must exclude the removed entry, and a pinned request for
+the previous snapshot must still find it. The test cleans up only its own
+temporary directory.
+
+For a real integration, set the qBittorrent host and port to the daemon,
+use a dedicated full API token as its password, and match the category and
+download path on both sides. Give both applications the same mount path
+where possible. If the paths differ, map the path returned by TorrentNG to
+the importer's actual mount. Before enabling cleanup, add a small test file
+and confirm the importer can read the reported path and open its copy.
+This rehearsal uses an actual API library. Test the target media manager
+separately, including remote paths and its handling of seeding limits.

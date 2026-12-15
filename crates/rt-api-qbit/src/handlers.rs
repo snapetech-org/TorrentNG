@@ -1669,8 +1669,10 @@ pub async fn torrents_add(
                     Err(()) => return (StatusCode::BAD_REQUEST, "Fails.").into_response(),
                 };
             }
-            Some("skip_checking") => {
-                skip_checking = match bounded_multipart_text(field).await {
+            Some("skip_checking" | "seedMode") => {
+                // Clients can send both spellings. Never accept a request to
+                // bypass checking, regardless of the order of the fields.
+                skip_checking |= match bounded_multipart_text(field).await {
                     Ok(value) => match parse_qbit_bool(value.trim()) {
                         Some(value) => value,
                         None => return StatusCode::BAD_REQUEST.into_response(),
@@ -1751,7 +1753,7 @@ pub async fn torrents_add(
                     }
                 });
             }
-            Some("torrents") => {
+            Some(key) if qbit_metainfo_part(key, field.file_name()) => {
                 if torrent_blobs.len() >= MAX_QBIT_MUTATION_ITEMS {
                     return (StatusCode::BAD_REQUEST, "Fails.").into_response();
                 }
@@ -4753,6 +4755,20 @@ fn qbit_compat_text_is_bounded(value: &str) -> bool {
     value.len() <= MAX_QBIT_COMPAT_TEXT_BYTES
 }
 
+// qbittorrent-api uses the filename (or torrent__N for raw bytes) as
+// both the field name and filename. Treat it as opaque file data only.
+// Never use either name as a path or implicitly accept an unknown option.
+fn qbit_metainfo_part(key: &str, filename: Option<&str>) -> bool {
+    if key == "torrents" {
+        return true;
+    }
+    if !filename.is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    matches!(key, "torrent" | "torrents[]")
+        || (filename == Some(key) && qbit_single_multipart_field(key).is_none())
+}
+
 fn qbit_single_multipart_field(name: &str) -> Option<&'static str> {
     Some(match name {
         "savepath" => "savepath",
@@ -4762,6 +4778,7 @@ fn qbit_single_multipart_field(name: &str) -> Option<&'static str> {
         "category" => "category",
         "tags" => "tags",
         "skip_checking" => "skip_checking",
+        "seedMode" => "seedMode",
         "contentLayout" => "contentLayout",
         "autoTMM" | "useAutoTMM" => "autoTMM",
         "ratioLimit" => "ratioLimit",
@@ -5761,7 +5778,21 @@ async fn load_qbit_live_projections(
                     true,
                     peer_summaries.get(&entry.info_hash),
                 )
-                .await?;
+                .await;
+                let info = match info {
+                    Ok(info) => info,
+                    Err(error) => {
+                        // A pinned page, or a removal racing this request, can
+                        // name a torrent whose actor is gone. Preserve its
+                        // frozen row without pretending live telemetry exists.
+                        // Do not mask backend errors for existing torrents.
+                        if state.registry.read().await.get(&entry.info_hash).is_some() {
+                            return Err(error);
+                        }
+                        qbit_torrent_info(&state, entry, active_rechecks.as_ref(), false, None)
+                            .await?
+                    }
+                };
                 Ok::<_, String>((index, info))
             });
         }
@@ -6542,6 +6573,19 @@ mod tests {
             serde_json::json!({"url": "x".repeat(MAX_QBIT_COMPAT_TEXT_BYTES + 1)}),
         );
         assert!(validate_qbit_search_plugins(&plugin).is_err());
+    }
+
+    #[test]
+    fn named_torrent_uploads_require_a_file_and_never_replace_scalar_options() {
+        assert!(qbit_metainfo_part("torrents", None));
+        assert!(qbit_metainfo_part("torrents[]", Some("data.torrent")));
+        assert!(qbit_metainfo_part("torrent__0", Some("torrent__0")));
+        assert!(qbit_metainfo_part("album.torrent", Some("album.torrent")));
+        assert!(!qbit_metainfo_part("torrent__0", None));
+        assert!(!qbit_metainfo_part("album.torrent", Some("")));
+        assert!(!qbit_metainfo_part("other", Some("album.torrent")));
+        assert!(!qbit_metainfo_part("seedMode", Some("seedMode")));
+        assert!(!qbit_metainfo_part("savepath", Some("savepath")));
     }
 
     #[test]
