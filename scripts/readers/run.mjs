@@ -54,8 +54,14 @@ async function main() {
     try {
       stage = 'starting the app';
       const app = spawn(binary, [], {
-        stdio: 'ignore', env: { ...process.env, TORRENTNG_DESKTOP_CONFIG_DIR: dir },
+        stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TORRENTNG_DESKTOP_CONFIG_DIR: dir },
       });
+      let graphicsError = false;
+      for (const stream of [app.stdout, app.stderr]) {
+        stream.on('data', chunk => {
+          if (/glutin|opengl|pixel format|renderer|graphics context/i.test(chunk.toString())) graphicsError = true;
+        });
+      }
       await once(app, 'spawn');
       try {
         stage = 'activating the test window';
@@ -65,7 +71,11 @@ async function main() {
             await checkFocus(app, false, true);
             break;
           } catch (err) {
-            if (attempt >= 15 || app.exitCode !== null) throw err;
+            if (app.exitCode !== null || app.signalCode !== null) {
+              stage = 'desktop exit ' + app.exitCode + (graphicsError ? ' (graphics startup)' : '');
+              throw err;
+            }
+            if (attempt >= 15) throw err;
           }
         }
         await wait(2500);

@@ -25,7 +25,7 @@ jobs:
           - runner: windows-2022
             reader: nvda
             ext: .exe
-          - runner: macos-15
+          - runner: macos-26
             reader: voiceover
             ext: ''
     runs-on: ${{ matrix.runner }}
@@ -64,6 +64,22 @@ jobs:
           npx --no-install guidepup install "$READER"
       - name: Build native accessible client
         run: cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
+      - name: Provide software OpenGL on the headless Windows display
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
+          $out = Join-Path $env:RUNNER_TEMP 'tng-mesa'
+          Invoke-WebRequest -Uri 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1') {
+            throw 'Unexpected Mesa archive'
+          }
+          7z x $archive "-o$out" 'x64/opengl32.dll' 'x64/libgallium_wgl.dll'
+          if ($LASTEXITCODE) { throw 'Mesa extraction failed' }
+          # Only the isolated test executable sees these libraries.
+          Copy-Item "$out/x64/opengl32.dll","$out/x64/libgallium_wgl.dll" crates/torrentng-desktop/target/debug/
+          'GALLIUM_DRIVER=llvmpipe' | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Test first-run speech, keyboard focus and password protection
         timeout-minutes: 6
         working-directory: scripts/readers
