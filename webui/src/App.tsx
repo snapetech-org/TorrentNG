@@ -1,3 +1,5 @@
+import { StorageFollowup } from './components/StorageFollowup'
+import { forgetReceipt } from './lib/storageReceipts'
 import { storeReviews } from './lib/pendingReviews'
 import { LocalizedErrorText, LocalizedRichText, LocalizedText } from './lib/LocalizedText'
 import { interfaceTextProps, selectedTorrentCountSource, translateInterface } from './lib/interfaceLocale'
@@ -509,7 +511,10 @@ export function App() {
       .catch((err) => {
         if (cancelled) return
         setAuthState('unauthenticated')
-        if (!(err instanceof AuthError)) {
+        if (err instanceof AuthError) {
+          storeReviews([])
+          forgetReceipt()
+        } else {
           setAuthMessage(translateInterface("Could not reach the API."))
         }
       })
@@ -550,6 +555,8 @@ export function App() {
 
   useEffect(() => {
     if (query.error instanceof AuthError) {
+      storeReviews([])
+      forgetReceipt()
       setAuthState('unauthenticated')
       clearSelection()
       setDetailHash(null)
@@ -948,6 +955,7 @@ export function App() {
 
   async function handleLogout() {
     storeReviews([])
+    forgetReceipt()
     await api.auth.logout()
     setAuthState('unauthenticated')
     clearSelection()
@@ -1189,6 +1197,7 @@ export function App() {
         </nav>
       )}
       {/* Main content */}
+      <StorageFollowup active={isAuthed} />
       <main id="tng-main-content" className="tng-main" tabIndex={-1} style={{ flex: 1, minWidth: 0, display: 'flex', overflow: 'hidden' }}>
         {view === 'settings' && (
           <SettingsView

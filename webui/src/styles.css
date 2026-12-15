@@ -1886,3 +1886,10 @@ summary:hover {
 }
 .tng-picker bdi { overflow-wrap: anywhere; }
 .tng-delete-dialog { overflow-y: auto; max-height: 88dvh; }
+
+.tng-job-followup { flex: none; color: var(--text); background: var(--surface); font-size: 12px; border-bottom: 1px solid var(--border); }
+.tng-job-followup summary { padding: 7px 14px; cursor: pointer; }
+.tng-job-followup > div { max-height: 22vh; padding: 0 14px 8px; overflow: auto; }
+.tng-job-followup > div > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.tng-job-followup code { overflow-wrap: anywhere; }
+.tng-job-followup button { border: 1px solid var(--border); background: var(--panel); border-radius: 5px; padding: 6px 9px; color: var(--text); cursor: pointer; }

@@ -1,3 +1,4 @@
+import { recordJobs, recordOutcome } from '../lib/storageReceipts'
 export function getAppBasePath(): string {
   return (window.__TNG_BASE_PATH__ ?? '').replace(/\/+$/, '')
 }
@@ -387,9 +388,22 @@ export interface TorrentLimits {
   upload_limit: number | null
 }
 
+async function checkStorageJob(jobId: string) {
+  try {
+    if (!/^[a-z0-9_-]{1,256}$/i.test(jobId)) throw new Error('Invalid job ID')
+    const job = await get<Job>(`/jobs/${encodeURIComponent(jobId)}`)
+    if (job.job_id !== jobId || !job.state) throw new Error('The server returned a different job.')
+    recordOutcome(jobId, job.state)
+    return job
+  } catch (err) {
+    recordOutcome(jobId, 'unknown')
+    throw err
+  }
+}
+
 async function waitForStorageJob(jobId: string) {
   for (let attempt = 0; attempt < 12; attempt++) {
-    const job = await get<Job>(`/jobs/${encodeURIComponent(jobId)}`)
+    const job = await checkStorageJob(jobId)
     if (job.state === 'completed') return
     if (job.state === 'failed' || job.state === 'cancelled') throw new Error(job.error || job.state)
     await new Promise(resolve => setTimeout(resolve, Math.min(125 * (attempt + 1), 1000)))
@@ -408,6 +422,7 @@ async function removeTorrent(path: string): Promise<{ payloadDeleted: boolean }>
   if (res.status === 202) {
     const { job_id } = await res.json() as { job_id?: string }
     if (!job_id) throw new Error('Removal is pending. Check Jobs before retrying.')
+    recordJobs([job_id], 'delete')
     await waitForStorageJob(job_id)
   }
   return { payloadDeleted: res.headers.get('x-tng-payload-deleted') !== 'false' }
@@ -1101,7 +1116,10 @@ export const api = {
 
     update: async (hash: string, body: { save_path?: string }) => {
       const result = await put<{job_id?: string} | undefined>(`/torrents/${hash}`, body)
-      if (result?.job_id) await waitForStorageJob(result.job_id)
+      if (result?.job_id) {
+        recordJobs([result.job_id], 'move')
+        await waitForStorageJob(result.job_id)
+      }
     },
 
     rename: (hash: string, name: string) =>
@@ -1109,6 +1127,7 @@ export const api = {
 
     setLocation: async (hashes: string[], location: string) => {
       const result = await post<BulkResult>('/bulk/set-location', { hashes, save_path: location, dry_run: false })
+      recordJobs(result?.pending_jobs ?? [], 'move')
       if (result?.errors?.length) throw new Error(result.errors[0])
       for (const id of result?.pending_jobs ?? []) await waitForStorageJob(id)
     },
@@ -1253,12 +1272,16 @@ export const api = {
   setTransferLimits: (limits: {download_limit: number; upload_limit: number; speed_limits_mode: boolean}) =>
     put('/transfer/limits', limits),
   storage: (): Promise<StorageResponse> => get('/storage'),
+  checkStorageJob,
   jobs: (): Promise<JobsResponse> => get('/jobs'),
   storagePlan: {
     preview: (body: StoragePlanRequest): Promise<StoragePlanResponse> =>
       post('/storage/plan', body),
-    execute: (body: StoragePlanRequest): Promise<StoragePlanResponse> =>
-      post('/storage/execute', body),
+    execute: async (body: StoragePlanRequest): Promise<StoragePlanResponse> => {
+      const result = await post<StoragePlanResponse>('/storage/execute', body)
+      if (result?.job_id) recordJobs([result.job_id], body.operation)
+      return result
+    },
   },
 
   session: {
