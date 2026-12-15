@@ -7547,8 +7547,7 @@ mod tests {
         assert_eq!(cache.entry_count(), 0);
     }
 
-    #[tokio::test]
-    async fn read_crossing_a_cached_window_consumes_its_remaining_tail() {
+    async fn cached_window_with_unread_tail() -> (tempfile::TempDir, PathBuf, MountScheduler) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("straddling.bin");
         std::fs::write(&path, b"abcdefghijklmnopqrstuvwx").unwrap();
@@ -7566,6 +7565,13 @@ mod tests {
                 ..Default::default()
             },
         );
+        // Populate one real worker window even if the host enables inline reads.
+        #[cfg(target_os = "linux")]
+        let scheduler = {
+            let mut scheduler = scheduler;
+            scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(Some("0"), None, false));
+            scheduler
+        };
         assert_eq!(
             &scheduled_read_owned(&scheduler, IoClass::PeerRead, &path, 0, 4)
                 .await
@@ -7580,6 +7586,14 @@ mod tests {
                 .as_slice(),
             &b"efghijkl"
         );
+        assert_eq!(scheduler.stats().peer_read_cache_entries, 1);
+        assert_eq!(scheduler.stats().peer_read_cache_bytes, 16);
+        (dir, path, scheduler)
+    }
+
+    #[tokio::test]
+    async fn read_crossing_a_cached_window_consumes_its_remaining_tail() {
+        let (_dir, path, scheduler) = cached_window_with_unread_tail().await;
         assert_eq!(
             &scheduled_read_owned(&scheduler, IoClass::PeerRead, &path, 12, 8)
                 .await
@@ -7589,6 +7603,34 @@ mod tests {
         );
         assert_eq!(scheduler.stats().peer_read_cache_entries, 1);
         assert_eq!(scheduler.stats().peer_read_cache_bytes, 12);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn inline_crossing_retires_the_tail_without_creating_a_worker_window() {
+        let (_dir, path, mut scheduler) = cached_window_with_unread_tail().await;
+        scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(
+            Some("hybrid"),
+            Some("ext4"),
+            false,
+        ));
+        let bytes = scheduled_read_owned(&scheduler, IoClass::PeerRead, &path, 12, 8)
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_slice(), b"mnopqrst");
+        let stats = scheduler.stats();
+        assert_eq!(
+            stats.peer_read_nowait_hits + stats.peer_read_nowait_fallbacks,
+            1
+        );
+        // A filesystem without RWF_NOWAIT still has to replace the old window.
+        if stats.peer_read_nowait_hits == 1 {
+            assert_eq!(stats.peer_read_cache_entries, 0);
+            assert_eq!(stats.peer_read_cache_bytes, 0);
+        } else {
+            assert_eq!(stats.peer_read_cache_entries, 1);
+            assert_eq!(stats.peer_read_cache_bytes, 12);
+        }
     }
 
     fn insert_manager_test_range(
