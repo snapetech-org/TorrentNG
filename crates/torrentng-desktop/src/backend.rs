@@ -215,6 +215,9 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
+    launch(local, false).await
+}
+pub(crate) async fn launch(local: &LocalConfig, practice: bool) -> Result<LocalEngine, String> {
     let bin = find_binary(&local.binary).ok_or_else(|| {
         "torrentngd was not found next to the app or on PATH. Set its location in Settings, \
          or switch to a remote server."
@@ -242,25 +245,32 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
     let ready = startup.path().join("bound-port");
     let port = 0;
     let token = new_token();
+    let render = |port| {
+        let mut text = render_config(local, port, &session, &download, &token);
+        if practice {
+            text.push_str("\n[dht]\nenabled=false\nbootstrap_nodes=[]\n[tracker]\nallow_loopback_egress=true\n");
+        }
+        text
+    };
     let cfg_path = data.join("engine-config.toml");
-    write_private(
-        &cfg_path,
-        render_config(local, port, &session, &download, &token).as_bytes(),
-    )
-    .map_err(|e| format!("cannot write engine config: {e}"))?;
+    write_private(&cfg_path, render(port).as_bytes())
+        .map_err(|e| format!("cannot write engine config: {e}"))?;
 
     let log_path = data.join("engine.log");
     let log =
         std::fs::File::create(&log_path).map_err(|e| format!("cannot open engine log: {e}"))?;
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
     let mut command = Command::new(&bin);
-    if local.automation {
+    if practice {
+        command.env_remove("TORRENTNG_AUTOMATION_FILE");
+    } else if local.automation {
         command.env("TORRENTNG_AUTOMATION_FILE", crate::schedule::file(local));
     }
     let mut child = command
         .env("TORRENTNGD_CONFIG", &cfg_path)
         .env("TORRENTNGD_DESKTOP_READY", &ready)
-        .stdin(Stdio::null())
+        .env("TORRENTNGD_DESKTOP_PARENT_PIPE", "1")
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log2))
         .kill_on_drop(true)
@@ -285,11 +295,7 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
             let url = format!("http://127.0.0.1:{port}");
             let client = Client::new(&url, &token).map_err(|e| e.to_string())?;
             if client.health().await.is_ok() {
-                write_private(
-                    &cfg_path,
-                    render_config(local, port, &session, &download, &token).as_bytes(),
-                )
-                .map_err(|e| e.to_string())?;
+                write_private(&cfg_path, render(port).as_bytes()).map_err(|e| e.to_string())?;
                 if let Some(pid) = child.id() {
                     write_private(&pid_file, format!("{pid}\n{url}\n{token}\n").as_bytes())
                         .map_err(|e| e.to_string())?;
@@ -318,19 +324,9 @@ pub async fn start(local: &LocalConfig) -> Result<LocalEngine, String> {
 }
 
 impl LocalEngine {
-    /// Ask the daemon to shut down cleanly (it flushes fastresume state on
-    /// SIGTERM), then force-kill after a grace period.
+    /// Closing the private parent pipe triggers normal daemon shutdown on all platforms.
     pub async fn stop(mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            let _ = Command::new("kill")
-                .arg("-TERM")
-                .arg(pid.to_string())
-                .status()
-                .await;
-        }
-        #[cfg(not(unix))]
-        let _ = self.child.start_kill();
+        drop(self.child.stdin.take());
         if tokio::time::timeout(Duration::from_secs(15), self.child.wait())
             .await
             .is_err()

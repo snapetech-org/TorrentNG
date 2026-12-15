@@ -37,7 +37,7 @@ const fn tool(
 // $fields are single arguments, even if they include spaces. The read-only
 // form and the corresponding confirmed action are specified together.
 static TOOLS: &[Tool] = &[
-    tool("Try a download","Two temporary libraries exchange 48 KiB on this computer. No public tracker or existing downloads. Both temporary folders are removed when the test ends. The two peer listeners use the engine's normal binding policy.","practice_download","$daemon --magnet --restart-partial",None),
+    tool("Try a download","Two temporary libraries exchange 48 KiB on this computer. No public tracker or existing downloads. Both temporary folders are removed when the test ends. The two peer listeners use the engine's normal binding policy.","practice_download","$daemon",None),
     tool("Create a torrent","Choose a file or folder to share. Use a fresh .torrent filename outside that folder. Private torrents require a tracker list. Only share files you intend to make available.","tng_library","create $source $output --format $format ?private ?trackers",Some(("Create torrent",""))),
     tool("Seed existing files","Use the local desktop engine. Choose a .torrent and its exact save folder. Preview verifies the original files. Starting shares them with peers and contacts the configured trackers after a second local check. Keep other writers stopped.","tng_library","seed $torrent $root --desktop-config @desktop",Some(("Verify and start sharing","--confirm @review"))),
     tool("Check a migration","Choose a .torrent file or a directory of them. Find existing data by name and size, then verify pieces. The source remains untouched.","tng_library","rehearse $source $root --scan --verify",None),
@@ -222,6 +222,9 @@ enum Message {
 }
 
 fn run(tool: &Tool, args: Vec<String>, mut output: impl FnMut(String)) -> Result<bool, String> {
+    if tool.script == "practice_download" {
+        return crate::practice::run(args.first().ok_or("Engine executable unavailable")?, output);
+    }
     let dir = directory().ok_or("Install the tools folder from the matching desktop bundle.")?;
     let path = dir.join(format!("{}.py", tool.script));
     if !path.is_file() {
@@ -371,6 +374,13 @@ impl Default for Toolbox {
     }
 }
 impl Toolbox {
+    pub fn practice(&mut self, config: &crate::config::Config, ctx: &egui::Context) {
+        self.open(config, None);
+        if self.running.is_none() {
+            self.selected = 0;
+            self.launch(false, ctx);
+        }
+    }
     pub fn open(&mut self, config: &crate::config::Config, selected: Option<&String>) {
         self.open = true;
         if self.running.is_some() {
@@ -689,6 +699,10 @@ impl Toolbox {
             ui.monospace(&self.output);
         }
         ui.separator();
+        if TOOLS[self.selected].script == "practice_download" {
+            ui.weak("Runs entirely in Desktop and the matching local engine.");
+            return;
+        }
         ui.weak("Requires Python 3.11+. Creation, recovery and seeding existing files use libtorrent. Encrypted backups use pyrage. Feeds use defusedxml. Closing this window leaves the job running.");
     }
 }

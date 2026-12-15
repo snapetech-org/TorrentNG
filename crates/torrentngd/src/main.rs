@@ -559,6 +559,28 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     let (shutdown_started_tx, shutdown_started_rx) = oneshot::channel();
     let api_shutdown_started = Arc::new(Notify::new());
     let shutdown_started_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // A bundled Desktop owns the write end of an anonymous pipe. EOF also
+    // covers a hard-killed parent, including Windows without a console.
+    if std::env::var_os("TORRENTNGD_DESKTOP_PARENT_PIPE").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        let closed = Arc::clone(&shutdown_notify);
+        std::thread::Builder::new()
+            .name("desktop-parent".into())
+            .spawn(move || {
+                use std::io::Read;
+                let mut byte = [0u8; 1];
+                loop {
+                    match std::io::stdin().read(&mut byte) {
+                        Ok(0) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                        _ => {}
+                    }
+                }
+                closed.notify_one();
+            })?;
+    }
     let shutdown_task = tokio::spawn(shutdown_signal(
         engine_handle.clone(),
         shutdown_notify,

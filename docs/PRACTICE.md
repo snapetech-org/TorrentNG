@@ -1,9 +1,12 @@
 # Try TorrentNG with a disposable transfer
 
 In the desktop app, choose **Try a practice download** during setup or open
-**Tools → Try a download**. The packaged launcher needs Python 3.11 or newer.
-The progress log shows the two clients exercising a partial download and
-restart. Ordinary downloads run without Python.
+**Tools → Try a download**. Desktop and its bundled daemon run all five
+steps without Python. The equivalent headless command is
+`torrentng-desktop --practice`. Both temporary daemons disable DHT and
+inherited automation. The private tracker lists only the temporary peers.
+The test checks a magnet download, a skipped file across restart, completion
+accounting and shared-file protection before removing the temporary folders.
 
 You can also run these commands from the source tree with Python 3.10 or newer. Replace
 the last path with the unpacked daemon you intend to run. No account, sample

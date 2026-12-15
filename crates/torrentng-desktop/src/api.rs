@@ -120,6 +120,19 @@ impl Client {
         })
     }
 
+    pub(crate) async fn peer_port(&self) -> Result<u16, ApiError> {
+        #[derive(serde::Deserialize)]
+        struct Settings {
+            listen_port: u16,
+        }
+        let settings: Settings =
+            Self::json(self.req(Method::GET, "/api/v1/session/settings")).await?;
+        if settings.listen_port == 0 {
+            return Err(ApiError::Decode("No bound peer port".into()));
+        }
+        Ok(settings.listen_port)
+    }
+
     pub async fn rates(&self) -> Result<Rates, ApiError> {
         Self::json(self.req(Method::GET, "/api/v1/transfer/limits")).await
     }

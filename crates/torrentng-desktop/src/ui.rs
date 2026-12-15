@@ -1464,7 +1464,7 @@ fn setup_card(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                     let mut cfg = app.cfg.clone();
                     connection_form(ui, &mut cfg, false);
                     if ui.button(lang.text("Try a practice download…")).clicked(){
-                        app.tools.open(&cfg,None);
+                        app.tools.practice(&cfg,ui.ctx());
                     }
                     app.cfg = cfg;
                     ui.add_space(12.0);

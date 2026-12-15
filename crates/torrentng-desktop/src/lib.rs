@@ -13,6 +13,7 @@ pub mod history;
 pub mod locale;
 pub mod model;
 pub mod open;
+pub mod practice;
 pub mod recovery;
 pub mod schedule;
 pub mod sync;

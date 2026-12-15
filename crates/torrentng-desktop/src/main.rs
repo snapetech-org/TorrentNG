@@ -13,6 +13,20 @@ fn main() -> eframe::Result {
         )
         .init();
 
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--practice")) {
+        let Some(path) = torrentng_desktop::backend::find_binary("") else {
+            eprintln!("The matching engine is missing.");
+            std::process::exit(1);
+        };
+        match torrentng_desktop::practice::run(&path.to_string_lossy(), |line| println!("{line}")) {
+            Ok(true) => return Ok(()),
+            _ => {
+                eprintln!("Practice failed. Check the matching bundled engine.");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let inputs = torrentng_desktop::open::inputs(
         std::env::args_os()
             .skip(1)

@@ -8,10 +8,11 @@ Run `torrentng-desktop` (or TorrentNG.exe / TorrentNG.app). On first launch pick
   * Another machine - enter the URL and API token of a TorrentNG server.
 
 Try a practice download at setup or in Tools. It uses two temporary libraries
-on this computer. Keep the tools folder with the binaries. These optional tasks
-need Python 3.11 or newer. Set TORRENTNG_PYTHON to an absolute interpreter path
+on this computer. Practice and ordinary downloads run without Python.
+Keep the tools folder for optional tasks such as creating torrents and
+backups. Those helpers need Python 3.11 or newer. Set TORRENTNG_PYTHON to an absolute interpreter path
 to use a virtual environment. See the desktop guide below for additional
-dependencies. Recurring jobs stop on Quit. Current rate limits stay in effect.
+dependencies. Desktop jobs stop on Quit. A separate server keeps its own scheduled jobs.
 
 Portable Linux users can run python3 -I manage.py install from the verified
 bundle. Launch ~/.local/bin/torrentng-desktop. Quit before upgrading. Use

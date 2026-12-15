@@ -176,7 +176,7 @@ by file permissions. Use a dedicated token with the access you intend.
 
 Choose **Try a practice download** at setup, or open **Tools → Try a download**
 and select **Run**. Two temporary engines exchange a small two-file download
-using a local tracker. The test restarts the receiver partway through, checks the
+using a local tracker. No Python installation is needed. The test restarts the receiver partway through, checks the
 bytes and removes both temporary libraries on exit. Normal peer listener settings
 still apply. It does not join a public swarm. [Practice details](PRACTICE.md)
 
@@ -231,7 +231,7 @@ the metadata, reopen the editor and review the new values before submitting.
 The packaged desktop includes the matching helper scripts. They need Python
 3.11 or later on your PATH. Set `TORRENTNG_PYTHON` to the absolute path of a
 trusted Python executable to use a virtual environment. Python is optional for
-ordinary downloads. Install additional packages in that same environment for
+ordinary downloads, scheduling and practice. Install additional packages in that same environment for
 the features you use. The launcher ignores `PYTHONPATH`.
 
 - [Create, migrate or find files](LIBRARY_TOOLS.md) with Python libtorrent.
