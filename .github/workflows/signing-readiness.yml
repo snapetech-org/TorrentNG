@@ -7,6 +7,12 @@ on:
         type: choice
         required: true
         options: [github]
+      deployment:
+        description: Check protected signing environments before enabling trusted releases
+        type: choice
+        required: true
+        default: configured
+        options: [configured, protected]
   push:
     branches: [main]
     paths: [.github/workflows/signing-readiness.yml]
@@ -22,24 +28,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [macos, windows]
-    environment: ${{ vars.TNG_TRUSTED_DESKTOP == '1' && format('desktop-signing-{0}', matrix.kind) || 'desktop-build' }}
+        kind: [linux, macos, windows]
+    environment: ${{ (inputs.deployment == 'protected' || vars.TNG_TRUSTED_DESKTOP == '1') && format('desktop-signing-{0}', matrix.kind) || 'desktop-build' }}
     steps:
       # No checkout, actions, secret values, network calls, artifacts or signing.
       # GitHub evaluates the checks. The shell receives only boolean results.
+      - name: Check Linux signing inputs
+        if: matrix.kind == 'linux'
+        shell: bash
+        env:
+          KEY_PAIR: ${{ secrets.TNG_LINUX_PRIVATE_PEM != '' && vars.TNG_LINUX_VERIFY_PEM != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$KEY_PAIR" != true ]]; then
+            echo 'Linux signing key or verification key missing.'
+            exit 1
+          fi
+          echo 'Linux signing and verification inputs present.'
       - name: Check Mac signing inputs
         if: matrix.kind == 'macos'
         shell: bash
         env:
+          SOURCE: ${{ vars.TNG_SIGNING_SOURCE || 'dedicated' }}
+          INSTALLER_PAIR: ${{ (secrets.TNG_MAC_INSTALL_P12_BASE64 == '') == (secrets.TNG_MAC_INSTALL_P12_PASSWORD == '') }}
           SHARED_APP: ${{ secrets.MACOS_CERTIFICATE_BASE64 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
           SHARED_NOTARY: ${{ secrets.APPLE_API_PRIVATE_KEY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
           DEDICATED: ${{ secrets.TNG_MAC_P12_BASE64 != '' && secrets.TNG_MAC_P12_PASSWORD != '' && secrets.TNG_NOTARY_P8_BASE64 != '' && vars.TNG_NOTARY_ISSUER != '' && vars.TNG_NOTARY_KEY_ID != '' }}
           PINNED: ${{ vars.TNG_MAC_SIGN_IDENTITY != '' && vars.TNG_MAC_INSTALL_IDENTITY != '' }}
         run: |
           set -euo pipefail
-          if [[ "$DEDICATED" == true && "$PINNED" == true ]]; then
+          if [[ "$SOURCE" == dedicated && "$DEDICATED" == true && "$PINNED" == true ]]; then
             echo 'Dedicated Mac inputs present. Certificate validation requires the protected build.'
-          elif [[ "$SHARED_APP" == true && "$SHARED_NOTARY" == true ]]; then
+          elif [[ "$SOURCE" == shared && "$SHARED_APP" == true && "$SHARED_NOTARY" == true &&
+                  "$PINNED" == true && "$INSTALLER_PAIR" == true ]]; then
             echo 'Shared Mac application and notary inputs present. Confirm Installer identity separately.'
           else
             echo 'Mac signing inputs incomplete in this deployment context.'
@@ -49,15 +70,16 @@ jobs:
         if: matrix.kind == 'windows'
         shell: bash
         env:
+          SOURCE: ${{ vars.TNG_SIGNING_SOURCE || 'dedicated' }}
           SHARED: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 != '' && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD != '' }}
           DEDICATED: ${{ secrets.TNG_WINDOWS_PFX_BASE64 != '' && secrets.TNG_WINDOWS_PFX_PASSWORD != '' }}
           PINNED: ${{ vars.TNG_WINDOWS_CERT_SHA1 != '' && vars.TNG_WINDOWS_TIMESTAMP_URL != '' }}
         run: |
           set -euo pipefail
-          if [[ "$DEDICATED" == true && "$PINNED" == true ]]; then
+          if [[ "$SOURCE" == dedicated && "$DEDICATED" == true && "$PINNED" == true ]]; then
             echo 'Dedicated Windows inputs present. Certificate validation requires the protected build.'
-          elif [[ "$SHARED" == true ]]; then
-            echo 'Shared Windows certificate inputs present. Confirm the signer and timestamp service separately.'
+          elif [[ "$SOURCE" == shared && "$SHARED" == true && "$PINNED" == true ]]; then
+            echo 'Shared Windows certificate inputs present. Certificate and timestamp validation require the protected build.'
           else
             echo 'Windows signing inputs incomplete in this deployment context.'
             exit 1

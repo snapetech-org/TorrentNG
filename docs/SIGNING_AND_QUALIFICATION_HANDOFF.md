@@ -65,8 +65,10 @@ instead and leave the source set to `dedicated`.
 ## Verify without publishing
 
 Run [Desktop signer availability](https://github.com/snapetech-org/TorrentNG/actions/workflows/signing-readiness.yml)
-on main with the GitHub runner pool. Approve only the expected protected
-jobs. Record the run URL, selected environments, credential source and
+on main with the GitHub runner pool. Select `deployment=protected` to check
+all three protected environments before enabling `TNG_TRUSTED_DESKTOP`.
+Create and protect those environments before selecting this option.
+Approve only the expected protected jobs. Record the run URL, selected environments, credential source and
 missing groups. A green presence check alone cannot prove certificate
 validity, private key access, approval by Apple or installer trust.
 
