@@ -2330,6 +2330,13 @@ enum UploadPayloadBatch {
         _lease: MemoryLease,
         _read_permit: UploadReadPermit,
     },
+    // Equal-sized blocks packed by slot. A cancelled slot stays in
+    // backing storage even when the writer omits it from the wire.
+    Packed {
+        data: bytes::Bytes,
+        _lease: MemoryLease,
+        _read_permit: UploadReadPermit,
+    },
     Individual(Box<UploadBatch<LeasedUploadBlock>>),
 }
 
@@ -2352,6 +2359,10 @@ impl UploadBatchCompletion {
             UploadPayloadBatch::Contiguous { data, .. } => {
                 let start = (self.requests[index].begin - self.requests[0].begin) as usize;
                 &data[start..start + self.requests[index].length as usize]
+            }
+            UploadPayloadBatch::Packed { data, .. } => {
+                let size = MAX_BLOCK_SIZE as usize;
+                &data[index * size..(index + 1) * size]
             }
             UploadPayloadBatch::Individual(blocks) => &blocks[index].data,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
@@ -10676,6 +10687,20 @@ fn upload_read_span(upload: &UploadReadContext, request: UploadRequest) -> Optio
     })
 }
 
+// A scattered group starts only at the first discontinuity between
+// two otherwise ordinary full blocks. Never turn a sequential prefix
+// into a run of individual reads or charge unrequested holes.
+fn can_scatter_after(first: &UploadReadSpec, next: &UploadReadSpec) -> bool {
+    let (Some(a), Some(b)) = (first.span, next.span) else {
+        return false;
+    };
+    !first.choke_critical
+        && !next.choke_critical
+        && a.file_ordinal == b.file_ordinal
+        && a.length == MAX_BLOCK_SIZE as usize
+        && b.length == MAX_BLOCK_SIZE as usize
+}
+
 fn upload_read_boundary(
     batch: &[UploadReadSpec],
     next: &UploadReadSpec,
@@ -10730,6 +10755,7 @@ fn plan_upload_group(
     obligations: &mut InboundObligations,
     group_limit: usize,
     available_slots: usize,
+    scatter_limit: usize,
 ) -> anyhow::Result<Option<PlannedUpload>> {
     let Some(block) = obligations.next_request() else {
         return Ok(None);
@@ -10745,6 +10771,7 @@ fn plan_upload_group(
         .span
         .as_ref()
         .map_or(batch[0].request.length as usize, |span| span.length);
+    let mut scattered = false;
     let boundary = loop {
         if batch.len() >= group_limit {
             break if group_limit >= MAX_UPLOAD_READ_BATCH_BLOCKS {
@@ -10766,8 +10793,27 @@ fn plan_upload_group(
             break "choked";
         }
         let next_spec = upload_read_spec(upload, read_context, obligations, next_block, true)?;
-        if let Some(reason) = upload_read_boundary(&batch, &next_spec, batch_bytes, group_limit) {
-            break reason;
+        if scattered {
+            if batch.len() >= scatter_limit || !can_scatter_after(&batch[0], &next_spec) {
+                break "scatter_limit";
+            }
+        } else if let Some(reason) =
+            upload_read_boundary(&batch, &next_spec, batch_bytes, group_limit)
+        {
+            if batch.len() != 1
+                || !matches!(reason, "piece" | "offset")
+                || scatter_limit < 2
+                || !can_scatter_after(&batch[0], &next_spec)
+            {
+                break reason;
+            }
+            // The existing piece boundary still splits physical sequential
+            // reads. Adjacent bytes do not need scatter dispatch.
+            let span = batch[0].span.expect("eligible scatter");
+            if span.offset.checked_add(span.length as u64) == next_spec.span.map(|s| s.offset) {
+                break reason;
+            }
+            scattered = true;
         }
         // Nothing can alter the FIFO between peek and dequeue.
         if obligations.next_request() != Some(next_block) {
@@ -10819,6 +10865,15 @@ where
         None => upload_reads.dispatch_geometry(),
     };
 
+    // A parallel connection has eight read credits. Use two groups so
+    // the next worker can run while the current response is being sent.
+    // Paced turns permit one group at a time and can spend all eight.
+    let preferred = if paced.is_some() {
+        UPLOAD_GROUP_BLOCKS
+    } else {
+        UPLOAD_GROUP_BLOCKS / 2
+    };
+    let scatter_limit = read_context.storage.peer_scatter_target(preferred);
     while upload_reads.pending_request_count() < pending_limit {
         let available = pending_limit.saturating_sub(upload_reads.pending_request_count());
         let Some(PlannedUpload {
@@ -10826,7 +10881,14 @@ where
             batch_bytes,
             boundary,
         }) = obligations.with_requests(|state, _| {
-            plan_upload_group(upload, read_context, state, group_limit, available)
+            plan_upload_group(
+                upload,
+                read_context,
+                state,
+                group_limit,
+                available,
+                scatter_limit,
+            )
         })?
         else {
             break;
@@ -17541,6 +17603,168 @@ mod tests {
         assert_eq!(
             upload.resources.snapshot().classes[MemoryClass::PeerBuffer as usize].used_bytes,
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn scattered_upload_keeps_original_slots_after_cancel_and_refunds_a_failed_group() {
+        use tokio::io::AsyncReadExt;
+        let dir = tempfile::tempdir().unwrap();
+        let size = MAX_BLOCK_SIZE as usize;
+        let payload = (0..12u8).flat_map(|n| vec![n; size]).collect::<Vec<_>>();
+        let path = dir.path().join("peer.bin");
+        std::fs::write(&path, &payload).unwrap();
+        let (mut upload, _) = peer_loop_upload_context(
+            dir.path(),
+            payload.len() as u64,
+            false,
+            false,
+            RateLimitCancellation::default(),
+            RateLimitCancellation::default(),
+        )
+        .await;
+        upload.piece_map = Arc::new(
+            PieceMap::new(
+                (size * 4) as u64,
+                vec![FileSpan {
+                    file_index: 0,
+                    path: SafeRelPath::from_name("peer.bin", false).unwrap(),
+                    content_offset: 0,
+                    length: payload.len() as u64,
+                }],
+            )
+            .unwrap(),
+        );
+        upload.have_pieces = PieceBitmap::from_bools(&[true, true, true]);
+        upload.storage = MountScheduler::new(
+            StorageRootId::new(),
+            &SchedulerConfig {
+                profile: StorageProfile::Ssd,
+                ..Default::default()
+            },
+        );
+        // The scattered operation belongs exclusively to pread workers.
+        // A different backend or an explicit opt-out keeps single reads.
+        if upload.storage.peer_scatter_limit() < 4 {
+            return;
+        }
+        let peer = upload
+            .upload_rate
+            .network_budget
+            .upload_service()
+            .register(upload.upload_rate.peer, false, MAX_UPLOAD_WORK)
+            .unwrap();
+        let ctx = Arc::new(UploadReadContext {
+            #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
+            mapped_upload: true,
+            save_root: upload.save_root.clone(),
+            piece_map: upload.piece_map.clone(),
+            hybrid_v2: None,
+            plane: Plane::V1,
+            storage: upload.storage.clone(),
+            resources: upload.resources.clone(),
+            upload_control: upload.upload_control.clone(),
+            upload_rate: upload.upload_rate.clone(),
+            read_admission: peer.read_admission(),
+        });
+        let mut queue = InboundObligations::new(false, MAX_UPLOAD_WORK);
+        queue.on_local_unchoke();
+        let order = [11u32, 1, 8, 4, 3];
+        for index in order {
+            queue.on_request(
+                BlockExtent::new(index / 4, index % 4 * MAX_BLOCK_SIZE, MAX_BLOCK_SIZE),
+                true,
+            );
+        }
+        let plan = plan_upload_group(&upload, &ctx, &mut queue, 8, 8, 4)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.batch.len(), 4);
+        assert_eq!(plan.batch_bytes, size * 4);
+        assert_eq!(
+            queue.peek_request(),
+            Some(BlockExtent::new(0, 3 * MAX_BLOCK_SIZE, MAX_BLOCK_SIZE))
+        );
+        let specs = plan.batch;
+        let used = || ctx.resources.snapshot().classes[MemoryClass::PeerBuffer as usize].used_bytes;
+        let baseline = used();
+        let mut done = upload_read_batch_future(specs.clone(), Arc::clone(&ctx)).await;
+        assert!(matches!(done.result, Ok(UploadPayloadBatch::Packed { .. })));
+        assert_eq!(done.admitted, 4);
+        assert_eq!(done.credit.as_ref().unwrap().bytes(), 4 * size as u64);
+        assert_eq!(ctx.read_admission.in_flight_read_jobs(), 4);
+        assert_eq!(used(), baseline + (size * 4) as u64);
+        for (i, &n) in order[..4].iter().enumerate() {
+            assert!(done.data(i).iter().all(|&b| b == n as u8));
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut remote = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut io = PeerIo::Tcp(Framed::new(stream, PeerCodec::default()));
+        let mut cursor = UploadWriteCursor {
+            credit: done.credit.take(),
+            ..Default::default()
+        };
+        // The ordinary settle pass has omitted the second request.
+        let mut wire = vec![0; 3 * (size + 13)];
+        let (sent, read) = tokio::join!(
+            send_upload_batch(&mut io, &done, &[0, 2, 3], &mut cursor),
+            remote.read_exact(&mut wire)
+        );
+        read.unwrap();
+        assert_eq!(sent.unwrap(), 3);
+        assert_eq!(cursor.payload_bytes, (3 * size) as u64);
+        for (frame, n) in wire.chunks_exact(size + 13).zip([11u32, 8, 4]) {
+            assert_eq!(&frame[..4], &(MAX_BLOCK_SIZE + 9).to_be_bytes());
+            assert_eq!(frame[4], 7);
+            assert_eq!(&frame[5..9], &(n / 4).to_be_bytes());
+            assert_eq!(&frame[9..13], &(n % 4 * MAX_BLOCK_SIZE).to_be_bytes());
+            assert!(frame[13..].iter().all(|&b| b == n as u8));
+        }
+        drop((done, cursor));
+        assert_eq!(ctx.read_admission.in_flight_read_jobs(), 0);
+        assert_eq!(used(), baseline);
+        let mut different_file = specs.clone();
+        different_file[2].span.as_mut().unwrap().file_ordinal = 1;
+        assert!(read_upload_batch_blocks(&ctx, &different_file)
+            .await
+            .is_err());
+        let mut critical = specs.clone();
+        for spec in &mut critical {
+            spec.choke_critical = true;
+        }
+        assert!(read_upload_batch_blocks(&ctx, &critical).await.is_err());
+        let mut broken = specs.clone();
+        broken[2].span.as_mut().unwrap().offset = u64::MAX;
+        let failed = upload_read_batch_future(broken, Arc::clone(&ctx)).await;
+        assert!(failed.result.is_err() && failed.credit.is_none());
+        assert_eq!(ctx.read_admission.in_flight_read_jobs(), 0);
+        assert_eq!(used(), baseline);
+        assert_eq!(ctx.storage.stats().queued_disk_bytes, 0);
+        // A local limit can fund only a prefix. The invalid suffix above
+        // would make the read fail if it reached the disk scheduler.
+        let mut limited = Arc::try_unwrap(ctx).ok().unwrap();
+        limited.upload_rate = test_upload_rate_admission(Some(40 * size as u64), 0).await;
+        let limited = Arc::new(limited);
+        let mut prefix = specs;
+        prefix[2].span.as_mut().unwrap().offset = u64::MAX;
+        let partial = upload_read_batch_future(prefix, Arc::clone(&limited)).await;
+        assert!(matches!(
+            partial.result,
+            Ok(UploadPayloadBatch::Packed { .. })
+        ));
+        assert_eq!(partial.admitted, 2);
+        assert_eq!(partial.credit.as_ref().unwrap().bytes(), 2 * size as u64);
+        assert_eq!(limited.read_admission.in_flight_read_jobs(), 2);
+        assert_eq!(partial.data(0), &payload[11 * size..]);
+        assert_eq!(partial.data(1), &payload[size..2 * size]);
+        drop(partial);
+        assert_eq!(limited.read_admission.in_flight_read_jobs(), 0);
+        assert_eq!(
+            limited.resources.snapshot().classes[MemoryClass::PeerBuffer as usize].used_bytes,
+            baseline
         );
     }
 

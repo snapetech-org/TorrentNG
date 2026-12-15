@@ -300,6 +300,7 @@ pub(super) async fn read_upload_batch_blocks(
     let first = &specs[0];
     let first_span = first.span.as_ref().expect("batch span checked above");
     let mut total_len = 0usize;
+    let mut scattered = false;
     for (index, spec) in specs.iter().enumerate() {
         let span = spec.span.as_ref().expect("batch span checked above");
         let block = spec.request.canonical_block();
@@ -314,15 +315,22 @@ pub(super) async fn read_upload_batch_blocks(
         if index > 0 {
             let previous = &specs[index - 1];
             let previous_span = previous.span.as_ref().expect("batch span checked above");
-            anyhow::ensure!(
-                block.piece == previous.request.piece
-                    && span.file_ordinal == first_span.file_ordinal
-                    && previous_span
-                        .offset
-                        .checked_add(previous_span.length as u64)
-                        == Some(span.offset),
-                "upload batch crossed a piece, file, or non-contiguous extent"
-            );
+            let contiguous = block.piece == previous.request.piece
+                && span.file_ordinal == first_span.file_ordinal
+                && previous_span
+                    .offset
+                    .checked_add(previous_span.length as u64)
+                    == Some(span.offset)
+                && previous.request.begin.checked_add(previous.request.length) == Some(block.begin);
+            if !contiguous || scattered {
+                anyhow::ensure!(
+                    (scattered || index == 1)
+                        && specs.len() <= upload.storage.peer_scatter_limit()
+                        && can_scatter_after(first, spec),
+                    "upload batch crossed a file or an unsupported extent"
+                );
+                scattered = true;
+            }
         }
         total_len = total_len
             .checked_add(span.length)
@@ -359,6 +367,30 @@ pub(super) async fn read_upload_batch_blocks(
         .ok_or_else(|| anyhow::anyhow!("upload batch file is outside its piece map"))?
         .path
         .resolve(&upload.save_root);
+    if scattered {
+        // Rate admission may have shortened the planned group. Only the
+        // funded prefix reaches this call. A one-block prefix uses the
+        // ordinary single read, including its normal cache policy.
+        let mut offsets = [0u64; rt_storage::scheduler::MAX_PEER_SCATTER_BLOCKS];
+        for (offset, spec) in offsets.iter_mut().zip(specs) {
+            *offset = spec.span.expect("batch spans validated").offset;
+        }
+        let data = upload
+            .storage
+            .read_peer_scatter(
+                &path,
+                &offsets[..specs.len()],
+                MAX_BLOCK_SIZE as usize,
+                priority,
+            )
+            .await?;
+        anyhow::ensure!(data.len() == total_len, "incomplete packed peer read");
+        return Ok(UploadPayloadBatch::Packed {
+            data: data.into_bytes(),
+            _lease: lease,
+            _read_permit: read_permits,
+        });
+    }
     #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
     if upload.mapped_upload {
         if let Some(data) = upload

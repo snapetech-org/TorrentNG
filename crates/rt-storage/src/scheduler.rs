@@ -1217,6 +1217,7 @@ impl FileSyncFenceRegistry {
 /// Per-mount I/O scheduler.
 #[derive(Debug, Clone)]
 pub struct MountScheduler {
+    peer_scatter_limit: scatter::Limit,
     #[cfg(target_os = "linux")]
     shared_reads: Option<Arc<crate::shared_read::SharedReads>>,
     #[cfg(target_os = "linux")]
@@ -2100,7 +2101,21 @@ impl DiskSubmission {
     }
 
     fn trace_dispatch(&self, operation_kind: &'static str, class: IoClass, device_count: usize) {
-        let range = self.operation.byte_range;
+        self.trace_dispatch_range(
+            operation_kind,
+            class,
+            device_count,
+            self.operation.byte_range,
+        );
+    }
+
+    fn trace_dispatch_range(
+        &self,
+        operation_kind: &'static str,
+        class: IoClass,
+        device_count: usize,
+        range: Option<StorageByteRange>,
+    ) {
         let credit = self.operation.resource_credit;
         #[cfg(test)]
         let mut operation_dispatches = self
@@ -2232,6 +2247,9 @@ enum ReadPreparation {
     },
 }
 
+mod scatter;
+pub use scatter::MAX_PEER_SCATTER_BLOCKS;
+
 struct PreparedPread {
     #[cfg(target_os = "linux")]
     shared_owner: Option<Box<crate::shared_read::Owner>>,
@@ -2276,6 +2294,7 @@ struct DeferredPread {
 // it here would recreate the per-read allocation this pool removes.
 #[allow(clippy::large_enum_variant)]
 enum PreparedReadJob {
+    Scatter(scatter::Read),
     #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
     Mapped {
         prepared: PreparedPread,
@@ -2299,6 +2318,7 @@ impl crate::completion::PreparedWork for PreparedReadJob {
     type Output = PreadPreparation;
     fn execute(self) -> Result<Self::Output, StorageError> {
         match self {
+            Self::Scatter(read) => read.execute().map(PreadPreparation::Complete),
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             Self::Mapped {
                 mut prepared,
@@ -4225,6 +4245,12 @@ impl MountScheduler {
         }
 
         MountScheduler {
+            peer_scatter_limit: scatter::limit(
+                &profile,
+                topology.as_ref(),
+                disk_backend.uses_pread_workers(),
+                std::env::var("TNG_STORAGE_SCATTER_READS").ok().as_deref(),
+            ),
             #[cfg(target_os = "linux")]
             shared_reads: (std::env::var("TNG_STORAGE_SHARE_PEER_READS").as_deref() == Ok("1")
                 && !matches!(profile, StorageProfile::Network)
@@ -6713,9 +6739,17 @@ fn latency_ns_since(started: Instant) -> u64 {
 }
 
 fn record_latency_bucket(buckets: &[AtomicU64; STORAGE_LATENCY_BUCKET_COUNT], latency_ns: u64) {
+    record_latency_observations(buckets, latency_ns, 1);
+}
+
+fn record_latency_observations(
+    buckets: &[AtomicU64; STORAGE_LATENCY_BUCKET_COUNT],
+    latency_ns: u64,
+    count: u64,
+) {
     for (index, upper_bound) in STORAGE_LATENCY_BUCKETS_NS.iter().enumerate() {
         if latency_ns <= *upper_bound {
-            buckets[index].fetch_add(1, Ordering::Relaxed);
+            buckets[index].fetch_add(count, Ordering::Relaxed);
         }
     }
 }
@@ -10984,6 +11018,217 @@ mod tests {
             after_middle.backend_read_ops_by_class[class_index(IoClass::PeerRead)],
             1
         );
+    }
+
+    fn scatter_scheduler() -> MountScheduler {
+        let mut scheduler = saturated_pread_test_scheduler();
+        scheduler.peer_scatter_limit = super::scatter::Limit::Auto;
+        scheduler
+    }
+
+    #[test]
+    fn scatter_policy_preserves_network_elevator_and_non_worker_paths() {
+        use super::scatter::{
+            limit,
+            Limit::{Auto, Fixed},
+        };
+        assert_eq!(Auto.resolve(4), 4);
+        assert_eq!(Auto.resolve(16), 8);
+        assert_eq!(Fixed(8).resolve(4), 8);
+        assert_eq!(Fixed(0).resolve(4), 0);
+        let local = StorageTopology {
+            profile: StorageProfile::Unknown,
+            fs_type: Some("ext4".to_owned()),
+            cow: false,
+            device_id: None,
+        };
+        assert_eq!(limit(&StorageProfile::Unknown, None, true, None), Fixed(0));
+        assert_eq!(
+            limit(&StorageProfile::Unknown, Some(&local), true, None),
+            Auto
+        );
+        assert_eq!(limit(&StorageProfile::Ssd, None, true, Some("0")), Fixed(0));
+        assert_eq!(limit(&StorageProfile::Ssd, None, true, Some("4")), Fixed(4));
+        assert_eq!(limit(&StorageProfile::Ssd, None, true, Some("9")), Fixed(0));
+        assert_eq!(
+            limit(&StorageProfile::Nvme, None, false, Some("8")),
+            Fixed(0)
+        );
+        for profile in [StorageProfile::Hdd, StorageProfile::Network] {
+            assert_eq!(limit(&profile, Some(&local), true, Some("8")), Fixed(0));
+            let topology = StorageTopology {
+                profile,
+                ..local.clone()
+            };
+            assert_eq!(
+                limit(&StorageProfile::Nvme, Some(&topology), true, Some("8")),
+                Fixed(0)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scatter_reads_exact_ranges_under_one_descriptor_device_permit_and_queue_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pieces");
+        let payload = (0..192u8).collect::<Vec<_>>();
+        std::fs::write(&path, &payload).unwrap();
+        let scheduler = scatter_scheduler();
+        let offsets = [176, 0, 103, 32, 96, 1, 48, 17];
+        let result = scheduler
+            .read_peer_scatter(&path, &offsets, 16, IoRequestPriority::normal())
+            .await
+            .unwrap();
+        let expected = offsets
+            .iter()
+            .flat_map(|&off| &payload[off as usize..off as usize + 16])
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(result.as_slice(), expected);
+        let stats = scheduler.stats();
+        let index = class_index(IoClass::PeerRead);
+        assert_eq!(
+            stats.prepared_slot_allocations + stats.prepared_slot_reuses,
+            1
+        );
+        assert_eq!(stats.backend_bytes_read_by_class[index], 128);
+        assert_eq!(stats.backend_read_ops_by_class[index], 8);
+        assert_eq!(stats.read_ops_by_class[index], 8);
+        assert_eq!(stats.bytes_read_by_class[index], 128);
+        assert_eq!(
+            stats.read_latency_buckets[STORAGE_LATENCY_BUCKET_COUNT - 1],
+            8
+        );
+        assert_eq!(stats.read_latency_ns_by_class[index] % 8, 0);
+        assert_storage_admission_released(&scheduler);
+        let trace = lock_recover(&scheduler.counters.operation_dispatches);
+        assert_eq!(trace.len(), 8);
+        for (e, offset) in trace.iter().zip(offsets) {
+            assert_eq!(e.operation_kind, "scattered_peer_read");
+            assert_eq!(e.storage_operation_id, trace[0].storage_operation_id);
+            assert_eq!(e.device_operation_id, trace[0].device_operation_id);
+            assert_eq!(e.device_queue_permits, 1);
+            assert_eq!(e.byte_range, Some(StorageByteRange { offset, length: 16 }));
+            assert!(e.has_file_identity && e.file_owner_retained);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scatter_reopens_a_replaced_file_without_changing_the_retained_group() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pieces");
+        let replacement = root.path().join("replacement");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        let scheduler = scatter_scheduler();
+        let read = || scheduler.read_peer_scatter(&path, &[12, 0], 4, IoRequestPriority::normal());
+        let first = read().await.unwrap().into_bytes();
+        std::fs::write(&replacement, b"ABCDEFGHIJKLMNOP").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let second = read().await.unwrap().into_bytes();
+        assert_eq!(first.as_ref(), b"mnopabcd");
+        assert_eq!(second.as_ref(), b"MNOPABCD");
+        assert_storage_admission_released(&scheduler);
+    }
+
+    #[tokio::test]
+    async fn scatter_invalid_requests_never_open_files_or_consume_credit() {
+        let scheduler = scatter_scheduler();
+        for (offsets, length) in [
+            (&[0u64][..], 16),
+            (&[0, 1], 0),
+            (&[0, 1], 16385),
+            (&[0, u64::MAX - 1], 16),
+            (&[0; 9], 16),
+        ] {
+            assert!(scheduler
+                .read_peer_scatter(
+                    Path::new("unused"),
+                    offsets,
+                    length,
+                    IoRequestPriority::normal()
+                )
+                .await
+                .is_err());
+        }
+        assert!(scheduler
+            .read_peer_scatter(
+                Path::new("unused"),
+                &[0, 32],
+                16,
+                IoRequestPriority::choke_critical(Instant::now())
+            )
+            .await
+            .is_err());
+        assert_eq!(scheduler.file_pool.stats().open_files, 0);
+        assert_eq!(scheduler.stats().prepared_slot_allocations, 0);
+        assert_storage_admission_released(&scheduler);
+    }
+
+    #[tokio::test]
+    async fn scatter_late_eof_and_budget_denial_never_publish_a_partial_frame() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pieces");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        let mut scheduler = scatter_scheduler();
+        let read = scheduler
+            .read_peer_scatter(&path, &[4, 12, 16], 4, IoRequestPriority::normal())
+            .await;
+        assert!(matches!(
+            read,
+            Err(StorageError::ShortIo {
+                expected: 12,
+                actual: 8,
+                ..
+            })
+        ));
+        assert_storage_admission_released(&scheduler);
+        let retry = scheduler
+            .read_peer_scatter(&path, &[8, 0, 4], 4, IoRequestPriority::normal())
+            .await
+            .unwrap();
+        assert_eq!(retry.as_slice(), b"ijklabcdefgh");
+        let resources = queued_disk_governor(1);
+        scheduler.resources = Some(resources.clone());
+        assert!(matches!(
+            scheduler
+                .read_peer_scatter(&path, &[8, 0, 4], 4, IoRequestPriority::normal())
+                .await,
+            Err(StorageError::QueueFull { .. })
+        ));
+        assert_eq!(queued_disk_used_bytes(&resources), 0);
+        assert_storage_admission_released(&scheduler);
+    }
+
+    #[tokio::test]
+    async fn scatter_cancel_before_dispatch_releases_mount_and_device_waiter() {
+        let scheduler = scatter_scheduler();
+        let available = scheduler.peer_read_sem.available_permits();
+        let held = scheduler
+            .acquire_device_operation(IoClass::PeerWrite)
+            .await
+            .unwrap();
+        let reader = scheduler.clone();
+        let task = tokio::spawn(async move {
+            reader
+                .read_peer_scatter(
+                    Path::new("unused"),
+                    &[32, 0],
+                    16,
+                    IoRequestPriority::normal(),
+                )
+                .await
+                .is_ok()
+        });
+        wait_for_pending_device_read(&scheduler).await;
+        assert!(scheduler.stats().queued_disk_bytes >= 32);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        drop(held);
+        assert_eq!(scheduler.peer_read_sem.available_permits(), available);
+        assert_eq!(lock_recover(&scheduler.device_queue.state).pending_count, 0);
+        assert_eq!(scheduler.file_pool.stats().open_files, 0);
+        assert_storage_admission_released(&scheduler);
     }
 
     fn saturated_pread_test_scheduler() -> MountScheduler {

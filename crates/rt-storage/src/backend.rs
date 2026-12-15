@@ -1745,7 +1745,7 @@ fn write_all_with(
 }
 
 #[cfg(unix)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+pub(crate) fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     read_exact_with(buf, offset, |buffer, position| {
         file.read_at(buffer, position)
     })
@@ -1763,7 +1763,7 @@ pub(crate) fn read_frame_leased(
 }
 
 #[cfg(windows)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+pub(crate) fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     read_exact_with(buf, offset, |buffer, position| {
         file.seek_read(buffer, position)
     })

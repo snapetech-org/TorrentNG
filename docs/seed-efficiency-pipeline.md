@@ -486,6 +486,39 @@ override the default version for a controlled experiment. Preserve the
 manifest and validate the profile against the source, features and toolchain
 before linking. Keep the validation workloads out of training.
 
+### Nonadjacent peer reads
+
+On the positioned-read worker backend, TorrentNG can dispatch multiple
+nonadjacent v1 requests to one worker. Each request must describe a full
+16 KiB block on the same file with matching wire and storage coordinates.
+The first two offsets must be physically nonadjacent. Sequential prefixes
+stay on their existing path. Padding, cross-file requests, urgent reads
+and v2 translations retain their existing handling.
+
+Each block still needs its own read credit and upload allowance. The
+worker uses one file handle, one device permit and one bounded frame.
+It reads only the requested ranges in order. A failed read or a changed
+file identity discards the entire frame. Cancelled blocks keep their
+original slots and are omitted from the response. The scheduler counts
+each positioned read, with a shared completion time for all blocks.
+Prepared job counters count the single dispatch.
+
+`TNG_STORAGE_SCATTER_READS` is read when the mount scheduler is created.
+
+| Setting | Maximum group size |
+| --- | --- |
+| Unset or `auto` | Four when the connection can overlap two reads. Eight for a single paced turn. |
+| `2`, `4`, `8` | Fixed upper bound for controlled comparisons on an eligible backend. |
+| `0` or an invalid value | Independent reads for nonadjacent blocks. |
+
+Automatic grouping applies to SSD and NVMe profiles and to unidentified
+devices on ext4, XFS, Btrfs or tmpfs. A known HDD or network profile on
+either the mount or its detected device always disables it, including
+with a fixed override. A filesystem type alone cannot tell whether a
+hidden backing device rotates. Use `0` to opt out when that matters.
+A fixed size can also test an otherwise unidentified device. Rate limits,
+available work and the existing admission bounds can shorten any group.
+
 ### Comparing held-out workloads
 
 Run the five validation cases against directly launched executables. The
