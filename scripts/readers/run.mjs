@@ -1,0 +1,97 @@
+import { spawn, execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { exercise } from './checks.mjs';
+import guidepup from '@guidepup/guidepup';
+
+const run = promisify(execFile);
+const mac = process.platform === 'darwin';
+const reader = mac ? guidepup.voiceOver : guidepup.nvda;
+const label = mac ? 'VoiceOver' : 'NVDA';
+let stage = 'startup';
+
+// Check the OS keyboard focus separately from what the reader announced.
+// Never type into a different process, or into an unprotected text field.
+async function checkFocus(app, secure, activate = false) {
+  if (!app.pid || app.exitCode !== null || app.signalCode !== null)
+    throw Error('desktop exited');
+  const pid = app.pid;
+  const code = mac ? `
+    tell application "System Events"
+      set targetProcess to first application process whose unix id is ${pid}
+      tell targetProcess
+        ${activate ? 'set frontmost to true' : ''}
+        if not frontmost then error "lost focus"
+        ${secure ? `set itemWithFocus to value of attribute "AXFocusedUIElement"
+        if (value of attribute "AXSubrole" of itemWithFocus) is not "AXSecureTextField" then error "unprotected"` : ''}
+      end tell
+    end tell
+  ` : `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    ${activate ? '(New-Object -ComObject WScript.Shell).AppActivate(' + pid + ') | Out-Null' : ''}
+    $item = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($null -eq $item -or $item.Current.ProcessId -ne ${pid}) { exit 2 }
+    ${secure ? 'if (-not $item.Current.IsPassword) { exit 3 }' : ''}
+  `;
+  const args = mac ? ['-e', code] : ['-NoProfile', '-NonInteractive', '-Command', code];
+  await run(mac ? '/usr/bin/osascript' : 'powershell.exe', args, {
+    timeout: 10000, windowsHide: true,
+  });
+}
+
+async function main() {
+  if (!mac && process.platform !== 'win32') throw Error('unsupported platform');
+  const binary = await realpath(process.argv[2]);
+  const dir = await mkdtemp(join(tmpdir(), 'tng-reader-'));
+  try {
+    stage = 'starting the reader';
+    await reader.start({ timeout: 45000 });
+    try {
+      stage = 'starting the app';
+      const app = spawn(binary, [], {
+        stdio: 'ignore', env: { ...process.env, TORRENTNG_DESKTOP_CONFIG_DIR: dir },
+      });
+      await once(app, 'spawn');
+      try {
+        stage = 'activating the test window';
+        for (let attempt = 0; ; attempt++) {
+          await wait(1000);
+          try {
+            await checkFocus(app, false, true);
+            break;
+          } catch (err) {
+            if (attempt >= 15 || app.exitCode !== null) throw err;
+          }
+        }
+        await wait(2500);
+        stage = 'locating remote mode';
+        await exercise(reader, secure => checkFocus(app, secure), message => {
+          console.log(label, 'PASS', message);
+          stage = 'after ' + message;
+        }, () => wait(450));
+      } finally {
+        if (app.exitCode === null && app.signalCode === null) {
+          const exit = once(app, 'exit');
+          app.kill('SIGKILL');
+          await exit;
+        }
+      }
+    } finally {
+      await reader.stop();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+main().catch(err => {
+  // Errors from native readers can include spoken content and OS window names.
+  const safe = /^(?:missing |reverse focus|unmasked token|stale speech)/.test(err.message);
+  console.error(label, 'FAILED', stage, safe ? err.message : 'check native setup and focus');
+  process.exitCode = 1;
+});

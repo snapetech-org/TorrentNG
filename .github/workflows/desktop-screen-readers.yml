@@ -1,0 +1,70 @@
+name: Native screen reader qualification
+on:
+  workflow_dispatch:
+    inputs:
+      runner_pool:
+        description: Disposable native test desktops
+        required: true
+        type: choice
+        options: [github]
+  push:
+    branches: [main]
+    paths: [.github/workflows/desktop-screen-readers.yml]
+permissions:
+  contents: read
+jobs:
+  speech:
+    if: >-
+      github.repository == 'snapetech-org/TorrentNG' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.runner_pool == 'github') ||
+       (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify-readers]')))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            reader: nvda
+            ext: .exe
+          - runner: macos-15
+            reader: voiceover
+            ext: ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: core.longpaths
+      GIT_CONFIG_VALUE_0: 'true'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      EXT: ${{ matrix.ext }}
+      READER: ${{ matrix.reader }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Prepare Visual Studio
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\scripts\enable-msvc-environment.ps1
+      - name: Test transcript checks and install reader on fresh worker
+        working-directory: scripts/readers
+        timeout-minutes: 10
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm test
+          npx --no-install guidepup setup --ci --macos-ignore-tcc-db
+          npx --no-install guidepup install "$READER"
+      - name: Build native accessible client
+        run: cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
+      - name: Test first-run speech, keyboard focus and password protection
+        timeout-minutes: 6
+        working-directory: scripts/readers
+        run: node run.mjs "../../crates/torrentng-desktop/target/debug/torrentng-desktop$EXT"

@@ -152,6 +152,35 @@ focus correctly and left the token masked. Rapid tabbing can skip intermediate
 announcements. These checks cover text sent for speech. Listening tests,
 VoiceOver, NVDA and navigation through a complete download remain open.
 
+### NVDA and VoiceOver qualification
+
+The [native reader workflow](../.github/workflows/desktop-screen-readers.yml)
+uses isolated Windows and Mac workers. It requires the real reader, an
+interactive desktop and OS accessibility permission. It fails on silent
+or stale output, a missing protected-field announcement, a spoken test
+token, focus leaving the app or an incorrect reverse focus target.
+The test uses a new configuration and stops before connecting. It prints
+the completed checks without recording a transcript.
+
+For a local run use a disposable English test account with a graphical
+session. Build Desktop first. Use Node 24 or newer in `scripts/readers`.
+The setup tool changes reader preferences. On Mac grant Accessibility and
+Automation to the test session through System Settings. Keep OS protections
+enabled. Close other apps before starting.
+
+```sh
+npm ci --ignore-scripts
+npm test
+npx --no-install guidepup setup --macos-ignore-tcc-db
+npx --no-install guidepup install
+node run.mjs ../../crates/torrentng-desktop/target/debug/torrentng-desktop
+```
+
+Append `.exe` on Windows. The Node tests use synthetic transcripts to test
+the checks themselves. Only the final command drives the native reader.
+Confirm audible speech, interruption behaviour, error recovery and full
+download navigation with a listener before claiming end-to-end coverage.
+
 ## Your first download
 
 1. Use **Add**, paste a magnet or HTTP torrent link, or drop one or more

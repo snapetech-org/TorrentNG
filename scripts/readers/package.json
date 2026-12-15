@@ -1,0 +1,11 @@
+{
+  "name": "torrentng-native-reader-check",
+  "private": true,
+  "version": "1.0.0",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test checks.test.mjs" },
+  "devDependencies": {
+    "@guidepup/guidepup": "0.41.0",
+    "@guidepup/setup": "0.30.0"
+  }
+}
