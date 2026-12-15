@@ -396,7 +396,51 @@ fn ledger(root: &Path) -> Result<Connection> {
         CREATE TRIGGER IF NOT EXISTS clear_receipt_actions AFTER DELETE ON receipts BEGIN
           DELETE FROM actions WHERE receipt=old.key;
         END;")?;
+    prune_inbox(&conn, Timestamp::now().as_second())?;
     Ok(conn)
+}
+
+// Keep receipts independent. Expiry must never enable another submission.
+fn prune_inbox(db: &Connection, now: i64) -> Result<()> {
+    db.execute(
+        "DELETE FROM feed_results WHERE stamp <= ?1 OR rowid IN (
+           SELECT rowid FROM feed_results ORDER BY stamp DESC, rowid DESC LIMIT -1 OFFSET 5000
+        )",
+        [now - 30 * 86400],
+    )?;
+    Ok(())
+}
+
+// A rowid cursor keeps a new scan from shifting the next page. The inbox is
+// bounded, so match Unicode titles in Rust instead of SQLite's ASCII lower().
+fn inbox_page(db: &Connection, query: &str, before: i64) -> Result<Vec<Value>> {
+    ensure!(query.len() <= 4096 && before > 0, "invalid inbox search");
+    let needle = query.trim().to_lowercase();
+    let mut stmt = db.prepare(
+        "SELECT f.job,f.stamp,f.title,f.hash,coalesce(r.status,'saved'),f.key,f.rowid
+         FROM feed_results f LEFT JOIN receipts r ON r.key=f.key
+         WHERE f.rowid < ?1 ORDER BY f.rowid DESC",
+    )?;
+    let mut rows = stmt.query([before])?;
+    let mut page: Vec<Value> = Vec::new();
+    let mut cursor = 0_i64;
+    while let Some(row) = rows.next()? {
+        let title: String = row.get(2)?;
+        if !needle.is_empty() && !title.to_lowercase().contains(&needle) {
+            continue;
+        }
+        if page.len() == 200 {
+            page[199]["next_before"] = json!(cursor);
+            break;
+        }
+        cursor = row.get(6)?;
+        page.push(json!({
+            "job": row.get::<_,String>(0)?, "timestamp": row.get::<_,i64>(1)?,
+            "title": title, "hash": row.get::<_,String>(3)?,
+            "status": row.get::<_,String>(4)?, "receipt": row.get::<_,String>(5)?
+        }));
+    }
+    Ok(page)
 }
 pub(crate) fn inspect(root: &Path, args: &[String]) -> Result<()> {
     if let [cmd, path] = args {
@@ -442,14 +486,24 @@ pub(crate) fn inspect(root: &Path, args: &[String]) -> Result<()> {
                 );
             }
         }
-        [cmd, search @ ..] if cmd == "inbox" && search.len() <= 1 => {
-            let mut stmt=db.prepare("SELECT f.job,f.stamp,f.title,f.hash,coalesce(r.status,'saved'),f.key FROM feed_results f LEFT JOIN receipts r ON r.key=f.key WHERE instr(lower(f.title),lower(?1))>0 ORDER BY f.stamp DESC LIMIT 200")?;
-            let mut rows = stmt.query([search.first().map(String::as_str).unwrap_or("")])?;
-            while let Some(row) = rows.next()? {
-                println!(
-                    "{}",
-                    json!({"job":row.get::<_,String>(0)?,"timestamp":row.get::<_,i64>(1)?,"title":row.get::<_,String>(2)?,"hash":row.get::<_,String>(3)?,"status":row.get::<_,String>(4)?,"receipt":row.get::<_,String>(5)?})
-                );
+        [cmd, search @ ..]
+            if (cmd == "inbox" && search.len() <= 2)
+                || (cmd == "inbox-stdin" && search.len() <= 1) =>
+        {
+            let (query, cursor) = if cmd == "inbox-stdin" {
+                use std::io::Read;
+                let mut input = String::new();
+                std::io::stdin().take(4097).read_to_string(&mut input)?;
+                (input, search.first())
+            } else {
+                (search.first().cloned().unwrap_or_default(), search.get(1))
+            };
+            let before = cursor
+                .map(|s| s.parse::<i64>())
+                .transpose()?
+                .unwrap_or(i64::MAX);
+            for row in inbox_page(&db, &query, before)? {
+                println!("{row}");
             }
         }
         [cmd, key] if cmd == "actions" => {
@@ -468,7 +522,9 @@ pub(crate) fn inspect(root: &Path, args: &[String]) -> Result<()> {
             println!("Released for the next scheduled scan.");
         }
         _ => {
-            bail!("usage: torrentngd automation [inbox [QUERY] | actions RECEIPT | retry RECEIPT]")
+            bail!(
+                "usage: torrentngd automation [inbox [QUERY [BEFORE]] | inbox-stdin [BEFORE] | review | actions RECEIPT | retry RECEIPT]"
+            )
         }
     }
     Ok(())
@@ -561,6 +617,7 @@ impl Runner {
             .filter(|_| std::env::var("TORRENTNG_AUTOMATION_RELOAD").as_deref() == Ok("1"));
         let mut digest = None;
         let mut invalid = false;
+        let mut next_prune = std::time::Instant::now() + Duration::from_secs(3600);
         loop {
             if let Some(path) = &source {
                 let error = self.reload(path, &mut plan, &mut digest).is_err();
@@ -575,6 +632,15 @@ impl Runner {
                 invalid = error;
             }
             let now = Timestamp::now();
+            if std::time::Instant::now() >= next_prune {
+                let delay = if prune_inbox(&self.db, now.as_second()).is_err() {
+                    tracing::warn!("could not expire old feed results");
+                    60
+                } else {
+                    3600
+                };
+                next_prune = std::time::Instant::now() + Duration::from_secs(delay);
+            }
             if self.quiet(&plan, now).await.is_err() {
                 tracing::warn!("could not reconcile scheduled speed limits");
             }
@@ -828,7 +894,7 @@ impl Runner {
             }
         }
         if save_results {
-            self.db.execute("DELETE FROM feed_results WHERE stamp<?1 OR rowid IN (SELECT rowid FROM feed_results ORDER BY stamp DESC,rowid DESC LIMIT -1 OFFSET 5000)",[Timestamp::now().as_second()-30*86400])?;
+            prune_inbox(&self.db, Timestamp::now().as_second())?;
         }
         ensure!(!review, "feed action needs review");
         Ok(())
@@ -935,6 +1001,60 @@ mod tests {
         assert!(!q.active("2026-03-08T07:30:00Z".parse().unwrap()).unwrap());
         assert!(!q.active("2026-03-09T06:30:00Z".parse().unwrap()).unwrap());
     }
+    #[test]
+    fn inbox_retention_paging_and_unicode_search_preserve_receipts() {
+        let root = tempfile::tempdir().unwrap();
+        let db = ledger(root.path()).unwrap();
+        let now = Timestamp::now().as_second();
+        db.execute(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 5201)
+            INSERT INTO feed_results SELECT x,'one',?1,'Été ' || x,x FROM n",
+            [now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO receipts VALUES('5201','one','feed','ok',?1)",
+            [now],
+        )
+        .unwrap();
+        prune_inbox(&db, now).unwrap();
+        let first = inbox_page(&db, "été", i64::MAX).unwrap();
+        assert_eq!(first.len(), 200);
+        assert_eq!(first[0]["status"], "ok");
+        assert_eq!(first[0]["title"], "Été 5201");
+        db.execute(
+            "INSERT INTO feed_results VALUES('new','two',?1,'Été waiting','new')",
+            [now],
+        )
+        .unwrap();
+        let mut last = first;
+        let mut ids = HashSet::new();
+        loop {
+            for item in &last {
+                assert!(ids.insert(item["receipt"].as_str().unwrap().to_string()));
+            }
+            let Some(next) = last.last().unwrap()["next_before"].as_i64() else {
+                break;
+            };
+            last = inbox_page(&db, "ÉTÉ", next).unwrap();
+        }
+        assert_eq!(ids.len(), 5000);
+        assert!(ids.contains("202") && !ids.contains("201") && !ids.contains("new"));
+        assert!(inbox_page(&db, "", 0).is_err());
+        assert!(inbox_page(&db, &"x".repeat(4097), i64::MAX).is_err());
+        db.execute("UPDATE feed_results SET stamp=?1", [now - 30 * 86400])
+            .unwrap();
+        drop(db);
+        // Reopening with all feeds disabled must still discard expired titles.
+        let db = ledger(root.path()).unwrap();
+        assert!(inbox_page(&db, "", i64::MAX).unwrap().is_empty());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM receipts", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
     #[test]
     fn xml_never_resolves_entities_and_accepts_atom() {
         assert!(feed_items(r#"<!DOCTYPE x [<!ENTITY test "text">]><x>&test;</x>"#).is_err());

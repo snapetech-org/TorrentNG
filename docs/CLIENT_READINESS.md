@@ -47,14 +47,15 @@ and keep the previous client stopped during cutover. On a server, read the
 
 ## Local verification
 
-The 15 December runs passed 1,238 Rust tests across the engine, database,
-native and qBittorrent APIs, migration library and daemon. One subprocess
-entry point was ignored. Eight separate migration integration tests passed,
-including the 15,000-item dry run. Desktop passed 50 unit tests and one engine
-round trip. Chromium passed all 35 applicable checks with 11 viewport
+A 15 December run passed 1,615 Rust tests across the engine, storage,
+database, native and qBittorrent APIs, migration library and daemon.
+One subprocess entry point was ignored. Eight separate migration integration tests passed,
+including the 15,000-item dry run. A later daemon run passed 42 tests.
+Desktop passed 63 unit tests and one engine round trip. Chromium passed all 35 applicable checks with 11 viewport
 skips. Another 85 checks covered workflows, release notes, packaging and
-the Linux supervisor. The live Python run passed 14 tests covering
-automation, migration, both media managers and API behavior.
+the Linux supervisor. A later run passed all 71 operator tests, including
+automation, migration, both media managers and API behavior. The mixed
+RSS and Atom test also passed after the inbox changes.
 
 The earlier 14 December runs also covered 59 peer-wire tests, 67 µTP
 tests, 110 WebUI unit tests and a wider set of operator and storage tests.
@@ -88,7 +89,7 @@ workflows and long-duration soak results must be checked separately.
 
 ```sh
 cargo build --locked -p torrentngd
-cargo test --locked -p rt-engine -p rt-peer-wire -p rt-utp -p rt-db -p rt-api-native -p rt-api-qbit -p rt-api-transmission -p rt-api-deluge -p rt-migrate -p torrentngd --lib --bins
+cargo test --locked -p rt-engine -p rt-storage -p rt-peer-wire -p rt-utp -p rt-db -p rt-api-native -p rt-api-qbit -p rt-api-transmission -p rt-api-deluge -p rt-migrate -p torrentngd --lib --bins
 TORRENTNGD_BIN="$PWD/target/debug/torrentngd" cargo test --locked --manifest-path crates/torrentng-desktop/Cargo.toml
 TORRENTNGD_BIN="$PWD/target/debug/torrentngd" python3 -m unittest discover -s scripts -p 'test_tng_*.py'
 python3 -m unittest scripts.test_workflow_runner_policy scripts.test_workflow_security scripts.test_release_notes
@@ -199,4 +200,4 @@ command-line tool does not count as a finished graphical workflow.
 | 63 | Partial | **Send a download to the right machine**<br>Desktop Tools and CLI compare named native servers, check for duplicate data and free space, and send a torrent paused to a chosen profile. Desktop edits shared profiles. | Add pairing, WebUI routing and Bridge support. |
 | 64 | Partial | **Offer a built-in practice download**<br>Desktop offers a first-run practice download with a progress log, temporary sessions and automatic cleanup. The built-in test runs without Python. Both the extracted Debian package and the Linux archive passed all five checks with no Python executable available. | Check the full practice journey with screen readers and the signed Mac and Windows installers. |
 | 65 | Partial | **Give integrations a self-test before migration**<br>Desktop and CLI compare API catalogues. The read-only [manager check](OPERATOR_JOBS.md#check-an-existing-media-manager) covers active Sonarr and Radarr profiles, categories, mapped storage and manager-side visibility. Both real managers passed it and imported a generated test video. | Qualify additional manager releases, reverse proxy arrangements and split-host permissions. |
-| 66 | Partial | **Support search without making it a prerequisite**<br>Ctrl or Command plus K searches the connected server beyond the loaded page and opens common actions. Choosing a result cancels older pending search text. Desktop and CLI search saved results from explicitly configured RSS and Atom sources. Inbox-only mode never submits a torrent. | Qualify mixed feeds, remote search and retention on large libraries. |
+| 66 | Partial | **Support search without making it a prerequisite**<br>Ctrl or Command plus K searches the connected server beyond the loaded page and opens common actions. Choosing a result cancels older pending search text. Desktop and CLI search saved results from explicitly configured RSS and Atom sources. Inbox-only mode never submits a torrent. Desktop pages through searches with Unicode lowercase matching. A 5,201-row test covered expiry, the 5,000-entry cap and inserts during paging. | Add remote search and test retention over long-running jobs. |

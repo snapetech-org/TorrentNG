@@ -28,9 +28,17 @@ class Feed(BaseHTTPRequestHandler):
         self.server.auth.append(self.headers.get("Authorization"))
         self.send_response(200)
         self.end_headers()
+        if self.path == "/search":
+            self.wfile.write(
+                ('<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Practice ÉTÉ</title>'
+                 '<link href="magnet:?xt=urn:btih:' + "2" * 40 + '&amp;dn=Example"/></entry>'
+                 '<entry><title>Ignored</title><link href="https://example.invalid/"/></entry>'
+                 '</feed>').encode()
+            )
+            return
         self.wfile.write(
             b"<rss><channel><item><title>Practice</title><link>magnet:?xt=urn:btih:"
-            + (b"2" if self.path == "/search" else b"1") * 40
+            + b"1" * 40
             + b"&amp;dn=Example</link></item></channel></rss>"
         )
 
@@ -211,6 +219,10 @@ class Automation(unittest.TestCase):
                 self.assertEqual(
                     {json.loads(row)["hash"] for row in saved.splitlines()}, {"1" * 40, "2" * 40}
                 )
+                atom = subprocess.check_output(
+                    [binary, "automation", "inbox-stdin"], input="été".encode()
+                )
+                self.assertEqual(json.loads(atom)["hash"], "2" * 40)
                 self.assertFalse(query("SELECT key FROM receipts WHERE job='search'"))
                 runs = session.call("/api/v1/workflow-runs")
                 applied = next(r for r in runs if r["applied_total"] and r["rule_id"] == "sort")

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::mpsc::{channel, Receiver},
 };
 
@@ -66,7 +66,7 @@ fn save(local: &LocalConfig, bytes: &[u8], old: &[u8]) -> Result<(), String> {
 }
 enum Outcome {
     Saved(Vec<u8>),
-    Rows(Vec<Value>),
+    Rows(Vec<Value>, Option<String>),
     Released,
 }
 #[derive(Default)]
@@ -77,6 +77,7 @@ pub struct Schedule {
     plan: Value,
     notice: String,
     query: String,
+    searched: Option<String>,
     items: Vec<Value>,
     confirm: Option<String>,
     pending: Option<Receiver<Result<Outcome, String>>>,
@@ -148,13 +149,42 @@ impl Schedule {
             ctx.request_repaint();
         });
     }
+    fn older(&self) -> Option<i64> {
+        if self.searched.as_ref() != Some(&self.query) {
+            return None;
+        }
+        self.items.last()?["next_before"]
+            .as_i64()
+            .filter(|n| *n > 0)
+    }
     fn query(&mut self, ctx: &egui::Context, args: Vec<String>) {
         self.confirm = None;
+        // Keep private search terms off the process command line.
+        let search = (args[0] == "inbox-stdin").then(|| self.query.clone());
         self.work(ctx, move |local| {
-            let o = command(local)?
-                .args(&args)
-                .output()
-                .map_err(|e| e.to_string())?;
+            let mut cmd = command(local)?;
+            cmd.args(&args);
+            let o = if let Some(input) = &search {
+                if input.len() > 4096 {
+                    return Err("Shorten the search to at most 4096 bytes.".into());
+                }
+                let mut child = cmd
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+                let sent = child
+                    .stdin
+                    .take()
+                    .expect("piped input")
+                    .write_all(input.as_bytes());
+                let output = child.wait_with_output().map_err(|e| e.to_string())?;
+                sent.map_err(|_| "Could not send the search to the local engine.")?;
+                output
+            } else {
+                cmd.output().map_err(|e| e.to_string())?
+            };
             if !o.status.success() {
                 return Err(
                     "Could not read or release that item. Check the local engine and refresh."
@@ -170,7 +200,7 @@ impl Schedule {
                 .map(serde_json::from_str)
                 .collect::<Result<Vec<Value>, _>>()
                 .map_err(|_| "Unexpected engine response")?;
-            Ok(Outcome::Rows(rows))
+            Ok(Outcome::Rows(rows, search))
         });
     }
     fn serialize_plan(&self, start: u64) -> Result<Vec<u8>, String> {
@@ -401,9 +431,10 @@ impl Schedule {
                 status => {
                     self.pending = None;
                     self.notice = match status {
-                        Ok(Ok(Outcome::Rows(rows))) => {
+                        Ok(Ok(Outcome::Rows(rows, search))) => {
+                            self.searched = search;
                             self.items = rows;
-                            format!("{} recent results", self.items.len())
+                            format!("{} results on this page", self.items.len())
                         }
                         Ok(Ok(Outcome::Saved(bytes))) => {
                             self.plan = serde_json::from_slice(&bytes).expect("validated schedule");
@@ -438,7 +469,10 @@ impl Schedule {
             ui.horizontal_wrapped(|ui|{
                 let name=ui.label("Title contains");
                 ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(180.)).labelled_by(name.id);
-                if ui.button("Search saved titles").clicked(){self.query(ctx,vec!["inbox".into(),self.query.clone()]);}
+                if ui.button("Search saved titles").clicked(){self.query(ctx,vec!["inbox-stdin".into()]);}
+                if let Some(before)=self.older(){
+                    if ui.button("Older results").clicked(){self.query(ctx,vec!["inbox-stdin".into(),before.to_string()]);}
+                }
                 if ui.button("Review jobs").clicked(){self.query(ctx,vec!["review".into()]);}
             });
             let mut retry=None;
@@ -466,6 +500,21 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inbox_continuation_belongs_to_the_last_successful_search() {
+        let mut state = Schedule {
+            query: "été".into(),
+            searched: Some("été".into()),
+            items: vec![json!({"next_before":451})],
+            ..Default::default()
+        };
+        assert_eq!(state.older(), Some(451));
+        state.query = "other".into();
+        assert_eq!(state.older(), None);
+        state.query = "été".into();
+        state.items = vec![json!({})];
+        assert_eq!(state.older(), None);
+    }
     #[test]
     fn temporary_timer_is_fixed_at_save_and_not_extended_on_ordinary_edits() {
         let mut draft = Schedule {

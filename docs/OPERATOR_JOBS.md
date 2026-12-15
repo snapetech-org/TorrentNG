@@ -542,12 +542,23 @@ enable local search without submitting any transfer. The Desktop feed editor
 uses both. The server contacts the selected feed even in inbox-only mode.
 Keep the schedule private because it contains source URLs. The local ledger
 stores a title excerpt, info hash, job, timestamp and receipt key. Titles
-can reveal interests. Scans trim saved results to 5,000 entries and 30 days.
-A disabled source can leave earlier results on disk.
+can reveal interests. The inbox keeps up to 5,000 entries for 30 days.
+The daemon checks expiry on opening the ledger, after a scan that saves
+results and hourly while automation is running, including during a feed
+outage. Opening the inbox after downtime also expires old results. An item
+still in the feed can appear again. Expiry leaves submission receipts intact.
+
+Desktop sends the search through a pipe. **Older results** continues the
+same search without repeating rows when new entries arrive. Start a new
+search to see the latest entries. Each page contains up to 200 matches.
+The command line accepts the last row's optional `next_before` value after
+the search term. To keep the term off the command line use `inbox-stdin`
+with a pipe or redirected file. It reads up to 4,096 bytes of UTF-8.
 
 ```sh
 torrentngd automation validate /private/automation.json
 torrentngd automation inbox "search words"
+torrentngd automation inbox-stdin < private-query.txt
 torrentngd automation review
 torrentngd automation actions RECEIPT
 ```
