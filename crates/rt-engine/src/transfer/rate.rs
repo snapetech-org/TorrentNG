@@ -613,7 +613,9 @@ impl RateTree {
                 use super::upload_scheduler::{
                     MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS, UPLOAD_GROUP_BLOCKS,
                 };
-                let cap = if pacing == UploadPacing::Wide {
+                // A full 16-block turn consumes one quarter of the 64-job
+                // pool. Limit automatic expansion to a single small swarm.
+                let cap = if pacing == UploadPacing::Wide || self.peers.len() <= 4 {
                     MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS
                 } else {
                     UPLOAD_GROUP_BLOCKS
@@ -1231,6 +1233,32 @@ mod tests {
     }
 
     #[test]
+    fn auto_uses_wide_turns_only_for_a_funded_small_swarm() {
+        let mut tree = RateTree::new(Some(32 << 20), 0);
+        let p = peer(1, 0);
+        tree.add_torrent(p.torrent, None, 0);
+        tree.add_peer(p, 1);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), None);
+        for slot in 1..4 {
+            tree.add_peer(peer(1, slot), 1);
+            assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), Some(16));
+        }
+        tree.add_peer(peer(1, 4), 1);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), Some(8));
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Wide), Some(16));
+        tree.remove_peer(peer(1, 4));
+        tree.set_global_limit(Some((16 << 20) - 1), 0);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), Some(8));
+        tree.set_global_limit(Some(16 << 20), 0);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), Some(16));
+        tree.set_torrent_limit(p.torrent, Some(15 << 20), 0);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), Some(8));
+        tree.set_torrent_limit(p.torrent, None, 0);
+        tree.set_global_limit(None, 0);
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), None);
+    }
+
+    #[test]
     fn wide_turns_check_credit_limits_and_rotation_on_every_grant() {
         let mut tree = RateTree::new(Some(16 << 20), 0);
         let p = peer(1, 0);
@@ -1241,7 +1269,7 @@ mod tests {
             tree.add_peer(peer(1, slot), 1);
         }
         assert_eq!(tree.upload_group_for(p, UploadPacing::Wide), Some(16));
-        assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), Some(8));
+        assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), Some(16));
         tree.add_peer(peer(1, 4), 1);
         assert_eq!(tree.upload_group_for(p, UploadPacing::Wide), Some(8));
         tree.remove_peer(peer(1, 4));

@@ -131,6 +131,7 @@ impl GlobalNetworkBudget {
                 max_peers.max(1),
                 UploadReadLimits {
                     max_connections: max_peers.max(1),
+                    allow_exclusive_window: pace_upload_batches == UploadPacing::Auto,
                     max_in_flight_per_connection: if pace_upload_batches == UploadPacing::Wide {
                         crate::transfer::upload_scheduler::MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS
                     } else {

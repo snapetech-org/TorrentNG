@@ -28,6 +28,19 @@ pub(crate) struct UploadReadLimits {
     pub max_in_flight_bytes: u64,
     pub max_in_flight_per_connection: usize,
     pub max_queued_per_connection: usize,
+    /// One contiguous group may use the whole pending window, but only
+    /// when the connection owns no other live payload. The usual job
+    /// limit still applies across separate requests.
+    pub allow_exclusive_window: bool,
+}
+
+impl UploadReadLimits {
+    fn fits_connection(&self, live: usize, jobs: usize) -> bool {
+        live.saturating_add(jobs) <= self.max_in_flight_per_connection
+            || (self.allow_exclusive_window
+                && live == 0
+                && jobs <= MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS)
+    }
 }
 
 impl Default for UploadReadLimits {
@@ -38,6 +51,7 @@ impl Default for UploadReadLimits {
             max_in_flight_bytes: 16 * 1024 * 1024,
             max_in_flight_per_connection: UPLOAD_GROUP_BLOCKS,
             max_queued_per_connection: 8,
+            allow_exclusive_window: false,
         }
     }
 }
@@ -332,7 +346,7 @@ impl UploadReadScheduler {
                 .ok_or(UploadReadAdmissionError::BatchTooLarge)?;
         }
         if jobs > self.inner.limits.max_in_flight_jobs
-            || jobs > self.inner.limits.max_in_flight_per_connection
+            || !self.inner.limits.fits_connection(0, jobs)
             || bytes > self.inner.limits.max_in_flight_bytes
         {
             return Err(UploadReadAdmissionError::BatchTooLarge);
@@ -372,8 +386,7 @@ impl UploadReadScheduler {
                 && state.in_flight_jobs.saturating_add(jobs) <= self.inner.limits.max_in_flight_jobs
                 && state.in_flight_bytes.saturating_add(bytes)
                     <= self.inner.limits.max_in_flight_bytes
-                && in_flight_jobs.saturating_add(jobs)
-                    <= self.inner.limits.max_in_flight_per_connection
+                && self.inner.limits.fits_connection(in_flight_jobs, jobs)
             {
                 state.in_flight_jobs += jobs;
                 state.in_flight_bytes = state.in_flight_bytes.saturating_add(bytes);
@@ -543,8 +556,9 @@ fn pump(inner: &Arc<Inner>) {
                     !connection.queue.is_empty(),
                     !connection.closed
                         && connection.queue.front().is_some_and(|waiter| {
-                            connection.in_flight_jobs.saturating_add(waiter.jobs)
-                                <= inner.limits.max_in_flight_per_connection
+                            inner
+                                .limits
+                                .fits_connection(connection.in_flight_jobs, waiter.jobs)
                                 && global_jobs.saturating_add(waiter.jobs)
                                     <= inner.limits.max_in_flight_jobs
                                 && global_bytes.saturating_add(waiter.bytes)
@@ -690,6 +704,7 @@ mod tests {
             max_in_flight_bytes: 16 * 1024,
             max_in_flight_per_connection: 1,
             max_queued_per_connection: 1,
+            allow_exclusive_window: false,
         });
         let first = peer(1, 0);
         let second = peer(2, 0);
@@ -713,6 +728,7 @@ mod tests {
             max_in_flight_bytes: 16 * 1024,
             max_in_flight_per_connection: 1,
             max_queued_per_connection: 2,
+            allow_exclusive_window: false,
         });
         let first = peer(1, 0);
         let second = peer(2, 0);
@@ -800,6 +816,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exclusive_group_never_allows_multiple_independent_reads_above_the_old_limit() {
+        let limits = UploadReadLimits {
+            allow_exclusive_window: true,
+            max_in_flight_jobs: 16,
+            ..UploadReadLimits::default()
+        };
+        let scheduler = UploadReadScheduler::new(limits);
+        let p = peer(1, 1);
+        let q = peer(1, 2);
+        let _p = scheduler.register_guard(p).unwrap();
+        let _q = scheduler.register_guard(q).unwrap();
+        let full = [block(BLOCK_SIZE); 16];
+        let half = scheduler.acquire_batch_owned(p, &full[..8]).await.unwrap();
+        let more = scheduler.acquire_batch_owned(p, &full[..8]);
+        tokio::pin!(more);
+        assert!(futures::poll!(&mut more).is_pending());
+        assert_eq!(scheduler.in_flight().0, 8);
+        drop(half);
+        let other_half = more.await.unwrap();
+        assert_eq!(scheduler.in_flight().0, 8);
+        // The other connection needs every global slot. Verify the
+        // round-robin wake rechecks the same capacity as an immediate grant.
+        let waiting = scheduler.acquire_batch_owned(q, &full);
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert_eq!(scheduler.queued(), 16);
+        drop(other_half);
+        let all = waiting.await.unwrap();
+        assert_eq!(scheduler.in_flight(), (16, 16 * 16384));
+        drop(all);
+        assert_eq!(scheduler.in_flight(), (0, 0));
+        let immediately = scheduler.acquire_batch_owned(p, &full).await.unwrap();
+        assert_eq!(scheduler.in_flight().0, 16);
+        drop(immediately);
+    }
+
+    #[tokio::test]
     async fn wide_batch_charges_every_slot_and_never_partially_owns_a_waiter() {
         let p = peer(1, 1);
         let q = peer(1, 2);
@@ -843,6 +896,7 @@ mod tests {
             max_in_flight_bytes: 64 * 1024,
             max_in_flight_per_connection: 1,
             max_queued_per_connection: 2,
+            allow_exclusive_window: false,
         });
         let identity = peer(1, 0);
         let _connection = first.register_guard(identity).unwrap();
@@ -860,6 +914,7 @@ mod tests {
             max_in_flight_bytes: 16 * 1024,
             max_in_flight_per_connection: 4,
             max_queued_per_connection: 2,
+            allow_exclusive_window: false,
         });
         let _connection = second.register_guard(identity).unwrap();
         assert!(matches!(
@@ -879,6 +934,7 @@ mod tests {
             max_in_flight_bytes: 64 * 1024,
             max_in_flight_per_connection: 2,
             max_queued_per_connection: 4,
+            allow_exclusive_window: false,
         });
         let identity = peer(1, 0);
         let _connection = scheduler.register_guard(identity).unwrap();
@@ -949,6 +1005,7 @@ mod tests {
             max_in_flight_bytes: 16 * 1024,
             max_in_flight_per_connection: 1,
             max_queued_per_connection: 1,
+            allow_exclusive_window: false,
         });
         let peer = peer(1, 0);
         let _connection = scheduler.register_guard(peer).unwrap();
@@ -990,6 +1047,7 @@ mod tests {
             max_in_flight_bytes: 16 * 1024,
             max_in_flight_per_connection: 1,
             max_queued_per_connection: 1,
+            allow_exclusive_window: false,
         });
         let old_peer = peer(1, 0);
         let replacement_peer = peer(2, 0);

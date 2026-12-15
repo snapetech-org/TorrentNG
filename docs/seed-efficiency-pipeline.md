@@ -326,10 +326,19 @@ Queued demands and unsettled grants keep their existing positions.
 The default `TNG_UPLOAD_PACED_BATCH=auto` applies funded turns only when
 multiple registered peers share one torrent, the global cap is between 8
 and 62.5 MiB/s inclusive, and both limits allow a full eight-block group
-within the shared time budget. Faster, slower, uncapped, single-peer and
-cross-torrent transfers use ordinary admission. The hint is rechecked under
-the rate-tree lock. Set `TNG_UPLOAD_PACED_BATCH=0` or use `--unpaced` in a
-trace to force ordinary admission. The following alternatives are opt-in.
+within the shared time budget. With two to four registered peers, including
+idle peers, the target rises to 16 contiguous blocks (256 KiB) if both
+limits allow that much in 15.625 ms. That requires at least 16 MiB/s.
+The rate tree checks eligibility again before granting credit. A smaller
+request prefix can still proceed. The rotation budget stays at 62.5 ms
+of payload. These budgets do not guarantee a wall-clock latency.
+
+A connection can exceed eight outstanding jobs only for one group admitted
+with no other payload in flight on that connection. The global limits of
+64 jobs and 16 MiB still apply, with one job charged per block. Faster,
+slower, uncapped, single-peer and cross-torrent transfers use ordinary
+admission. Set `TNG_UPLOAD_PACED_BATCH=0` or use `--unpaced` in a trace to
+force ordinary admission. The following alternatives are opt-in.
 
 - `TNG_UPLOAD_SEED_SLOTS=auto` lets a completed torrent use up to seven
   regular upload slots plus the optimistic slot. Only automatic pacing in
