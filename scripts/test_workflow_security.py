@@ -722,7 +722,12 @@ class WorkflowSecurityTests(unittest.TestCase):
         for filename in ("deploy/docker/compose.yml", "deploy/certification/compose.yml"):
             compose = (ROOT / filename).read_text(encoding="utf-8")
             self.assertIn('TNG_QBITTORRENT_BUILD_LIBTORRENT: "${TNG_QBITTORRENT_BUILD_LIBTORRENT:-0.16.28}"', compose)
-            self.assertNotIn("0.16.11", compose)
+            # Keep the upgrade-compatible tracker identity independent of
+            # the packaged library reported to API consumers.
+            agent = "0.16.11" if filename == "deploy/docker/compose.yml" else "0.16.28"
+            identity = f'TNG_USER_AGENT: "${{TNG_USER_AGENT:-rtorrent/{agent}/{agent}}}"'
+            self.assertEqual(compose.count(identity), 1)
+            self.assertNotIn("0.16.11", compose.replace(identity, ""))
 
     def test_rtorrent_builds_pin_the_current_upstream_pair_and_local_patches(self) -> None:
         dockerfile = (ROOT / "deploy/docker/Dockerfile").read_text(encoding="utf-8")

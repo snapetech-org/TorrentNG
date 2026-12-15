@@ -1,3 +1,4 @@
+import json
 import re
 import unittest
 from pathlib import Path
@@ -77,10 +78,18 @@ class WorkflowRunnerPolicyTests(unittest.TestCase):
         self.assertIn("runs-on: ubuntu-24.04", body)
         self.assertNotIn("container:", body)
         self.assertIn(
-            "mcr.microsoft.com/playwright@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f",
+            "mcr.microsoft.com/playwright@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579",
             body,
         )
-        self.assertIn("Expected Playwright 1.64.1", body)
+        lock = json.loads((ROOT / "webui" / "package-lock.json").read_text(encoding="utf-8"))
+        version = lock["packages"]["node_modules/@playwright/test"]["version"]
+        self.assertEqual(version, "1.65.1")
+        self.assertIn(f"Expected Playwright {version}", body)
+        self.assertIn(f'version !== "{version}"', body)
+        local = (ROOT / "scripts" / "webui_certification.sh").read_text(encoding="utf-8")
+        image = re.search(r'PLAYWRIGHT_IMAGE="([^"]+)"', local)
+        self.assertIsNotNone(image)
+        self.assertIn(image.group(1), body)
         self.assertIn("docker run --rm --init --ipc=host", body)
         self.assertIn("npm run test:e2e -- --reporter=line", body)
         self.assertNotIn("npx playwright install --with-deps chromium", body)

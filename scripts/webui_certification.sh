@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPORT_DIR="${TNG_WEBUI_REPORT_DIR:-$ROOT/certification/reports}"
 OUT="${1:-${TNG_WEBUI_REPORT:-$REPORT_DIR/webui-certification-$(date -u +%Y%m%dT%H%M%SZ).md}}"
 # Keep this digest aligned with the WebUI browser step in .github/workflows/ci.yml.
-PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f"
+PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579"
 browser_results=""
 
 worktree_state() {
