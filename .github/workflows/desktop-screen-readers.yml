@@ -25,7 +25,9 @@ jobs:
           - runner: windows-2022
             reader: nvda
             ext: .exe
-          - runner: macos-26
+          # Use the image that reached the focus assertion. On macOS 26
+          # the hosted run timed out reading VoiceOver speech.
+          - runner: macos-15
             reader: voiceover
             ext: ''
     runs-on: ${{ matrix.runner }}
