@@ -49,15 +49,17 @@ and keep the previous client stopped during cutover. On a server, read the
 
 A 15 December run passed 1,615 Rust tests across the engine, storage,
 database, native and qBittorrent APIs, migration library and daemon.
-One subprocess entry point was ignored. Eight separate migration integration tests passed,
-including the 15,000-item dry run. A later daemon run passed 42 tests.
+One subprocess entry point was ignored. Eight migration integration tests
+passed, including the 15,000-item dry run. A later daemon run passed 42 tests.
 Desktop passed 65 unit tests and one engine round trip. A separate
 Linux guest checked the CLI and Desktop against GNOME Keyring.
 Chromium passed all 35 applicable checks with 11 viewport
 skips. Another 85 checks covered workflows, release notes, packaging and
 the Linux supervisor. A later run passed all 71 operator tests, including
 automation, migration, both media managers and API behavior. The mixed
-RSS and Atom test also passed after the inbox changes.
+RSS and Atom test also passed after the inbox changes. The last workflow and
+packaging run passed 74 checks locally. The 75th check, covering upgrades
+across two versions, passed separately inside a Linux virtual machine.
 
 The earlier 14 December runs also covered 59 peer-wire tests, 67 µTP
 tests, 110 WebUI unit tests and a wider set of operator and storage tests.
@@ -77,7 +79,7 @@ The runs overlap. Catalogue benchmarks below identify their own revisions.
 | Catalogue | A local development daemon built from [d45a3f1](https://github.com/snapetech-org/TorrentNG/commit/d45a3f1) reconciled 50,000 **paused** private entries. Peak resident memory was 239,488 KiB after full sync, 374,128 KiB after a slow reader overlapped changes and 228,048 KiB in the restarted process. These are per-process high-water marks. They do not predict memory with 50,000 active transfers. |
 | Catalogue after the removal fix | With the updated snapshot logic, a separate 10,000-entry run passed full and empty sync, concurrent change while a slow reader held an older snapshot, removal and restart. The three peak resident readings were 106,020 KiB, 130,960 KiB and 85,836 KiB. Do not compare the two library sizes as a before-and-after speed test. |
 | Mixed storage | The [workload replay](MIXED_WORKLOAD.md) verified 16 MiB transfers in both orders on a virtual volume, alone and during a simultaneous read stream, recheck and move. A separate 12 MiB pair requested per-file cache eviction. These debug runs are correctness evidence only. |
-| Packaging | Local Linux builds verified the tarball and Debian package against a temporary key. Each unpacked daemon transferred the practice files using its bundled helper. Upgrade, rollback, modified-file protection and uninstall also passed fixture tests. An NSIS package built with fixture payloads accepted a temporary Authenticode signature and failed verification after modification. No production credentials were used. |
+| Packaging | Local Linux builds verified the tarball and Debian package against a temporary key. Each unpacked daemon transferred the practice files using its bundled helper. A [two-version check](../packaging/desktop/SIGNING.md#linux-upgrades-across-versions) verified both detached signatures for each development build using separate disposable keys. Portable upgrade and rollback restored the original executables byte for byte. In a Linux VM dpkg unpacked both versions, downgraded and purged the app. Its temporary root had no system package dependencies. An NSIS package built with fixture payloads accepted a temporary Authenticode signature and failed verification after modification. No production credentials were used. |
 | Media inbox | [Publication tests](../scripts/test_tng_publish.py) checked same-device and cross-device copies on Linux, a simulated sync failure, insufficient reserve, altered payload and destination collision. This separate copy test used a local importer. The real managers above used the qBittorrent API. |
 | Browser | Chromium exercised the desktop and phone WebUI with mocked API data, including automatic accessibility checks, screenshot comparisons, large-list navigation and narrow controls. Separately, a 390-pixel browser connected to a real local daemon, switched between two search results, opened speed controls and cleared filters. Manual assistive-technology testing and real devices remain outstanding. |
 
@@ -159,7 +161,7 @@ command-line tool does not count as a finished graphical workflow.
 | 30 | Partial | **Turn backup and restore into a user feature**<br>Desktop Tools can inspect a local session, create keys, encrypt a backup, verify it and restore to a separate folder. The [backup guide](BACKUP_RESTORE.md) explains key custody. A stopped session can select a reconciled paused library through an atomic pointer and roll back. Downloaded files are excluded. | Test active backup restoration across other platforms and NAS failures. Losing the private key prevents decryption. |
 | 31 | Partial | **Build a guided migration with an exit path**<br>The [staged import](LIBRARY_TOOLS.md#stage-a-reversible-native-migration) compares source and target settings, checks approved storage, imports paused and leaves the previous session available. Desktop previews, stages, selects and rolls back offline. | Compare more client versions, renamed layouts and inherited settings. Rolling back a session cannot revert payload writes. |
 | 32 | Partial | **Make remote setup recoverable**<br>Server profiles, capacity checks and verified paused submissions are available through Desktop Tools and the CLI. Scoped tokens can be revoked while running. Desktop edits named profiles and resolves private files or system credentials at connection time. GNOME Keyring passed an isolated CLI and Desktop check. The Windows adapter passed a cross-target compile check. | Run the Windows Credential Manager and Mac Keychain tests on their operating systems. Add device pairing and Bridge-specific diagnostics. |
-| 33 | Partial | **Test the release people actually replace their client with**<br>Both the Linux tarball and the extracted Debian package ran the built-in practice test and bundled daemon through a two-session magnet transfer, restart and shared-file protection. Local development signatures were verified with a disposable key. | Exercise clean installs and upgrades of final signed release binaries on supported operating systems and architectures. |
+| 33 | Partial | **Test the release people actually replace their client with**<br>Both the Linux tarball and the extracted Debian package ran the built-in practice test and bundled daemon through a two-session magnet transfer, restart and shared-file protection. Tests covered portable upgrades and rollback plus Debian unpack, upgrade, downgrade and purge in a temporary root. | Test dependency installation, upgrades and rollback with production-signed builds on each supported system. |
 
 ### P2 · Daily controls, interoperability and operations
 

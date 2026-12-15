@@ -26,13 +26,13 @@ class TrustedDesktop(unittest.TestCase):
         if "NSISDIR" in os.environ:
             self.env["NSISDIR"] = os.environ["NSISDIR"]
 
-    def release(self, platform="linux", **env):
+    def release(self, platform="linux", tag="v1.2.3", **env):
         return subprocess.run(
             [
                 DESKTOP / "release.sh",
                 platform,
                 platform + "-x86_64",
-                "v1.2.3",
+                tag,
                 self.binary,
                 self.binary,
                 self.dest,
@@ -63,6 +63,41 @@ class TrustedDesktop(unittest.TestCase):
         self.assertEqual(len(list(self.dest.iterdir())), 4)
         control = subprocess.check_output(["dpkg-deb", "--contents", next(self.dest.glob("*.deb"))])
         self.assertIn(b"drwxr-xr-x", control)
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("openssl", "dpkg-deb", "dpkg"))
+        and (shutil.which("fakeroot") or getattr(os, "geteuid", lambda: -1)() == 0),
+        "Linux package lifecycle tools",
+    )
+    def test_linux_upgrade_requires_both_keys_and_restores_the_previous_program(self):
+        if subprocess.check_output(["dpkg", "--print-architecture"]).strip() != b"amd64":
+            self.skipTest("Linux x86-64 fixture")
+        args = [DESKTOP / "check-linux-upgrade.sh"]
+        for tag in ("v1.2.2", "v1.2.3"):
+            self.dest = self.root / tag
+            self.binary.write_text(f'#!/bin/sh\n# {tag}\ntest "$1" = --practice\n')
+            key = subprocess.check_output(
+                ["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"]
+            )
+            pub = subprocess.check_output(["openssl", "pkey", "-pubout"], input=key)
+            verify = self.root / (tag + ".pem")
+            verify.write_bytes(pub)
+            output = self.release(
+                tag=tag, TNG_LINUX_PRIVATE_PEM=key.decode(), TNG_LINUX_VERIFY_PEM=pub.decode()
+            )
+            self.assertEqual(output.returncode, 0, output.stderr.decode())
+            args.extend([self.dest, verify])
+        for wrong in (2, 4):
+            mismatch = args.copy()
+            mismatch[wrong] = args[6 - wrong]
+            rejected = subprocess.run(mismatch, capture_output=True, env=self.env, timeout=30)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertNotIn(b"Installed ", rejected.stdout)
+            self.assertFalse(list(self.temp.iterdir()))
+        result = subprocess.run(args, capture_output=True, env=self.env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn(b"downgrade and purge passed", result.stdout)
+        self.assertFalse(list(self.temp.iterdir()))
 
     def test_mac_delivery_verifies_extracted_executables_before_publishing(self):
         # Linux can exercise the packaging order and failure behavior with

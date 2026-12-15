@@ -94,5 +94,33 @@ select the private daemon under `usr/lib/torrentng-desktop`. On macOS the
 check runs the copy dragged from the disk image and, when present, the
 expanded installer payload. On Windows the check runs the portable ZIP,
 the installed copy and the reinstalled copy before testing uninstallation.
-This checks a reinstall of the same build. A previous-version upgrade,
-real macOS receipt handling and rollback still need platform trials.
+The Windows check covers a reinstall of the same build. Windows and Mac
+upgrades across versions, rollback and Mac receipt handling still need
+platform trials.
+
+## Linux upgrades across versions
+
+Use a disposable Linux machine of the same architecture as both builds.
+Install Bash, OpenSSL, Python 3.11+, GNU tar, dpkg and fakeroot. Each
+directory must contain one signed portable archive and one signed Debian
+package plus their detached signatures. Obtain each verification key
+independently. The two releases may use different keys.
+
+```sh
+bash packaging/desktop/check-linux-upgrade.sh \
+  previous previous-public.pem candidate candidate-public.pem
+```
+
+The check verifies all four signatures before executing either build. It
+uses a temporary home for the portable installation, compares both executables
+after upgrading and rolling back, reinstalls the candidate and uninstalls it.
+It checks that example settings and downloads survive. A second run uses
+dpkg's unpack, upgrade, downgrade and purge operations in a temporary root
+containing a conflicting standalone daemon. Both candidate installations
+must finish the built-in practice transfer without Python on the search path.
+
+This checks executable replacement. It leaves package dependency resolution,
+maintainer scripts and migration of a production session to separate tests.
+In a user namespace with no mapping for owner ID zero, use a disposable VM
+instead. The CI fixture tests rejection of either incorrect signing key and
+uses small executable stand-ins for the version switch.

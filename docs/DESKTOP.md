@@ -65,8 +65,8 @@ and switches the launcher. Run
 lives under `~/.local/share/torrentng-desktop-releases/current/`.
 
 These commands manage portable binaries and the per-user menu entry.
-They preserve edited shortcuts, sessions, settings, downloads and unrelated files. They stop on a modified bundle or conflicting
-launcher. Stored builds use additional disk space until uninstalled. Back up your
+They preserve edited shortcuts, sessions, settings, downloads and unrelated
+files. They stop on a modified bundle or conflicting launcher. Stored builds use additional disk space until uninstalled. Back up your
 session before upgrading. Downgrading the executable does not reverse a database
 migration. Use your distribution package manager for a .deb installation.
 

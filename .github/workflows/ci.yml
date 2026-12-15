@@ -658,12 +658,16 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool at-spi2-core python3-pyatspi dbus-x11 libgl1-mesa-dri gnome-keyring libsecret-tools
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool at-spi2-core python3-pyatspi dbus-x11 libgl1-mesa-dri gnome-keyring libsecret-tools fakeroot nsis desktop-file-utils libglib2.0-bin
           cargo build --locked --manifest-path crates/torrentng-desktop/Cargo.toml
           xvfb-run -a -s '-screen 0 1280x960x24' dbus-run-session -- \
             /usr/bin/python3 scripts/desktop_atspi.py crates/torrentng-desktop/target/debug/torrentng-desktop
           xvfb-run -a -s '-screen 0 1280x960x24' dbus-run-session -- \
             /usr/bin/python3 scripts/desktop_atspi.py crates/torrentng-desktop/target/debug/torrentng-desktop --large-text
+
+      - name: Check desktop installers and the two-version Linux upgrade path
+        timeout-minutes: 5
+        run: python3 -m unittest scripts.test_tng_desktop_package scripts.test_tng_release_signing
 
       - name: Verify server profiles with an isolated Secret Service
         timeout-minutes: 5
