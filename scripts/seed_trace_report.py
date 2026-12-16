@@ -85,7 +85,8 @@ def report(rows, labels, repeats, candidate=None):
                          row.get("resident", False), row.get("recent", False), row.get("seed_slots", False),
                          row.get("next_turn", False), row.get("drain", False), row.get("retained", False),
                          row.get("scatter_nowait", False), row.get("hybrid_nowait", False),
-                         row.get("miss_prefetch", False), row.get("refill_wait", False))
+                         row.get("miss_prefetch", False), row.get("refill_wait", False),
+                         row.get("overlap_refill", False))
             handoff = row.get("handoff")
             if handoff is not None and (handoff not in ("queue", "wake", "both") or identity[0] != "torrentngd"):
                 raise ValueError("Invalid peer handoff mode")
@@ -96,7 +97,7 @@ def report(rows, labels, repeats, candidate=None):
             threshold = row.get("rcvlowat")
             if threshold is not None and (type(threshold) is not int or threshold not in (4, 8)
                                           or identity[0] != "torrentngd" or any(identity[4:8])
-                                          or row.get("refill_wait", False)):
+                                          or row.get("refill_wait", False) or row.get("overlap_refill", False)):
                 raise ValueError("Invalid TCP receive threshold")
             treatment = (*identity, handoff, scatter, threshold)
             if (not identity[1] or treatment != identities.setdefault(label, treatment)
@@ -104,6 +105,7 @@ def report(rows, labels, repeats, candidate=None):
                     or sum((identity[8], identity[9], row.get("retained", False),
                             row.get("scatter_nowait", False), row.get("hybrid_nowait", False))) > 1
                     or (row.get("refill_wait", False) and any(identity[4:8]))
+                    or (row.get("overlap_refill", False) and (row.get("refill_wait", False) or any(identity[4:8])))
                     or (row.get("next_turn", False) and any(identity[4:8]))
                     or (row.get("seed_slots", False) and any(identity[4:7]))
                     or row["kind"] not in ("rtorrent", "torrentngd")

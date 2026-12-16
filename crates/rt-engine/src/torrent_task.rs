@@ -9325,9 +9325,13 @@ where
         let mut drain = UploadDrain::new(plain_upload);
         // Only a complete, plaintext v1 seed can defer a socket refill.
         // Do not delay download progress or a serial peer's first request.
-        let collect_refills = plain_upload
-            && std::env::var("TNG_UPLOAD_REFILL_WAIT").as_deref() == Ok("1")
-            && upload.have_pieces.count_ones() == upload.have_pieces.len();
+        let refill_mode = threshold::Refill::from_setting(
+            std::env::var("TNG_UPLOAD_REFILL_WAIT").ok().as_deref(),
+            plain_upload,
+            || upload.have_pieces.count_ones() == upload.have_pieces.len(),
+        );
+        let collect_refills = refill_mode != threshold::Refill::Immediate;
+        let overlap_refills = refill_mode == threshold::Refill::Overlap;
         let mut threshold = threshold::Threshold::new(plain_upload && !collect_refills);
         if threshold.blocks > 0 && upload.have_pieces.count_ones() != upload.have_pieces.len() {
             threshold.blocks = 0;
@@ -10152,6 +10156,13 @@ where
                 let Some(mut upload_completions) = upload_result else {
                     continue;
                 };
+                // If credit or storage wins the race with the intake deadline,
+                // give buffered input a turn before scheduling any more work.
+                // A burst of fast completions must never extend the pause.
+                if overlap_refills && std::mem::take(&mut refill_waiting) {
+                    upload_dispatch_pending = true;
+                    upload_coalescing_expired = true;
+                }
                 upload_reads.finish_batch(upload_completions.requests.len());
                 #[cfg(feature = "seed-diagnostics")]
                 if upload_completions.result.is_err() {
@@ -10346,16 +10357,15 @@ where
                     // Do not take the queue lock again to plan an empty batch.
                     refill = queued_count != 0;
                     // Let a burst of tiny replacement requests arrive in
-                    // one socket read. Use the existing timer only between
-                    // funded turns, with no active reads, frames or grant
-                    // held over the pause. Controls already buffered by the
-                    // codec must run immediately. Recheck live credit after
-                    // the pause through the regular admission path.
+                    // one socket read. Start with no active reads or grants.
+                    // An overlapping refill only delays the socket. Commands,
+                    // deadlines, accounting and the next read stay live.
                     if threshold.active() && (send_error.is_some() || completed_frames < target || queued_count < target) {
                         threshold.restore(&peer_io, threshold::Resume::Command, probe)?;
                     }
                     if threshold.active() || (collect_refills
                         && !upload_choked && !upload_dispatch_pending
+                        && (!overlap_refills || (peer_cmd_rx.is_empty() && !peer_cmd_rx.is_closed()))
                         && completed_frames >= UPLOAD_GROUP_BLOCKS
                         && queued_count >= UPLOAD_GROUP_BLOCKS
                         && send_error.is_none()
@@ -10373,7 +10383,7 @@ where
                         refill_waiting = true;
                         upload_intake_messages = 0;
                         upload_coalescing_flush.as_mut().reset(
-                            TokioInstant::now() + Duration::from_millis(1),
+                            TokioInstant::now() + refill_mode.delay(),
                         );
                     }
                     drop(following);
@@ -10415,7 +10425,7 @@ where
                     }
                 }
 
-                if refill && !upload_dispatch_pending && !refill_waiting {
+                if refill && !upload_dispatch_pending && (!refill_waiting || overlap_refills) {
                     upload_intake_messages = 0;
                     start_upload_reads(
                         &mut upload_reads,
@@ -10424,6 +10434,11 @@ where
                         &upload_read_context,
                         make_upload_read_future,
                     )?;
+                    // A live policy change can disable pacing between the
+                    // geometry check above and the authoritative dispatch.
+                    if overlap_refills && !upload_reads.paced_pending {
+                        refill_waiting = false;
+                    }
                 }
             }
             _ = std::future::ready(()), if dispatch_upload_reads_now => {

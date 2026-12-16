@@ -46,6 +46,8 @@ def trial(root, args):
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
     if args.refill_wait:
         env["TNG_UPLOAD_REFILL_WAIT"] = "1"
+    if args.overlap_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
     if args.demand_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "demand"
     if args.miss_prefetch:
@@ -105,7 +107,7 @@ def trial(root, args):
             result = dict(drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
                         next_turn=args.next_turn, demand_prefetch=args.demand_prefetch,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
-                        refill_wait=args.refill_wait, rcvlowat=args.rcvlowat, limit=args.limit, seed=args.seed, verified=True,
+                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, rcvlowat=args.rcvlowat, limit=args.limit, seed=args.seed, verified=True,
                         fixture_sha256=digest, binary_sha256=daemon["binary_sha256"], per_receiver=size,
                         queue_before=before, queue_after=after, healthy_s=fast["payload_elapsed_seconds"],
                         healthy_p99_ms=fast["request_p99_ms"], paused_s=paused,
@@ -116,7 +118,7 @@ def trial(root, args):
             storage_delta(daemon)
             with Path(daemon["log"].name).open(encoding="utf8", errors="replace") as log:
                 result["drain_stats"] = drain_totals(log, 2, size)
-                if args.rcvlowat is not None or args.next_turn:
+                if args.rcvlowat is not None or args.next_turn or args.overlap_refill:
                     log.seek(0)
                     result["wake_stats"] = wake_totals(log, 2)
         return result
@@ -147,6 +149,8 @@ if __name__ == "__main__":
     receive = parser.add_mutually_exclusive_group()
     receive.add_argument("--rcvlowat", type=int, choices=(4, 8))
     receive.add_argument("--refill-wait", action="store_true")
+    receive.add_argument("--overlap-refill", action="store_true",
+                         help="Keep paced upload work live while collecting replacement requests")
     parser.add_argument("--next-turn", action="store_true",
                         help="Wake only the next eligible waiter under shared pacing")
     prefetch = parser.add_mutually_exclusive_group()

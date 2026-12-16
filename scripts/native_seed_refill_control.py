@@ -15,7 +15,7 @@ import time
 import native_seed_cpu_ram_probe as seed
 import native_seed_trace as trace
 from native_seed_sparse import take_response
-from native_seed_sweep import storage_delta, wake_totals
+from native_seed_sweep import storage_delta, upload_events, wake_totals
 
 ROUNDS = 7
 WINDOW = 32
@@ -115,6 +115,8 @@ def trial(args, root):
     source = payload.read_bytes()
     env = {"RUST_LOG": "warn,torrentng::upload_drain=debug",
            "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid"}
+    if args.overlap_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
     if args.next_turn:
         env["TNG_UPLOAD_TURN_WAKE"] = "next"
     if args.rcvlowat is not None:
@@ -135,6 +137,13 @@ def trial(args, root):
         storage_delta(item)
         with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
             counters = wake_totals(log, 1)
+            waits = None
+            if args.overlap_refill:
+                log.seek(0)
+                summary, = upload_events(log, "drain")
+                waits = summary.get("refill_waits")
+                if type(waits) is not int or not 0 < waits <= summary["turns"]:
+                    raise RuntimeError("No overlapping refill exercised")
         if args.split_refill and not counters["grant_waits"]:
             raise RuntimeError("No shared rate wait exercised")
         if args.rcvlowat is not None and not counters["lowat_armed"]:
@@ -142,6 +151,7 @@ def trial(args, root):
         if digest != result["sha256"] or child.poll() is not None:
             raise RuntimeError("Bad hash or unexpected daemon exit")
         return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
+                    overlap_refill=args.overlap_refill, refill_waits=waits,
                     next_turn=args.next_turn, rcvlowat=args.rcvlowat, wake_stats=counters,
                     binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
     finally:
@@ -167,7 +177,10 @@ if __name__ == "__main__":
                         help="Wake only the next eligible waiter under shared pacing")
     parser.add_argument("--split-refill", action="store_true",
                         help="Split each full window into two bursts with no trailing wake request")
-    parser.add_argument("--rcvlowat", type=int, choices=(4, 8))
+    receive_policy = parser.add_mutually_exclusive_group()
+    receive_policy.add_argument("--rcvlowat", type=int, choices=(4, 8))
+    receive_policy.add_argument("--overlap-refill", action="store_true",
+                         help="Keep paced upload work live while collecting replacement requests")
     options = parser.parse_args()
     options.daemon = options.daemon.resolve(strict=True)
     if not 0 <= options.seed < 2**64:

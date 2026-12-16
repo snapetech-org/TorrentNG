@@ -371,6 +371,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat[label])
     if label in args.refill_wait:
         env["TNG_UPLOAD_REFILL_WAIT"] = "1"
+    if label in args.overlap_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
     if label in args.prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "1"
     elif label in args.adaptive_prefetch:
@@ -523,7 +525,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     merge_prefetch=label in args.merge_prefetch, window_prefetch=label in args.window_prefetch,
                     demand_prefetch=label in args.demand_prefetch, text_reclaim=label in args.text_reclaim,
                     reuse_prefetch=label in args.reuse_prefetch,
-                    refill_wait=label in args.refill_wait, rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
+                    refill_wait=label in args.refill_wait, overlap_refill=label in args.overlap_refill,
+                    rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
                     next_turn=label in args.next_turn, feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
@@ -647,6 +650,8 @@ def main():
                    help="Collect thread CPU by upload stage on Linux with seed-diagnostics, implies --wake-stats")
     p.add_argument("--wake-stats", action="store_true",
                    help="Diagnostic only, count peer receive wakes and credit retries, implies --drain-stats")
+    p.add_argument("--overlap-refill", action="append", default=[],
+                   help="Keep the paced read live while receiving refills in batches for this client")
     p.add_argument("--refill-wait", action="append", default=[],
                    help="Collect TCP seed refills between backlogged paced turns for a named client")
     p.add_argument("--feedback-prefetch", action="append", default=[],
@@ -729,6 +734,8 @@ def main():
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
+    if set(args.overlap_refill) & set(args.refill_wait + args.pace + args.fair + args.wide + list(args.rcvlowat)):
+        p.error("--overlap-refill requires automatic pacing without a second receive policy")
     if set(args.rcvlowat) & set(args.refill_wait + args.pace + args.fair + args.wide):
         p.error("--rcvlowat requires automatic pacing without --refill-wait")
     if set(args.refill_wait) & set(args.pace + args.fair + args.wide):
@@ -750,7 +757,7 @@ def main():
     if set(args.feedback_prefetch) - set(args.hybrid_nowait + args.scatter_nowait):
         p.error("--feedback-prefetch requires --scatter-nowait or --hybrid-nowait on the same client")
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
-                  + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait
+                  + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait + args.overlap_refill
                   + args.demand_prefetch + args.text_reclaim
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch
                   + args.hybrid_nowait + args.one_arena + args.trim_startup + args.lazy_qbit + args.native_api + args.miss_prefetch

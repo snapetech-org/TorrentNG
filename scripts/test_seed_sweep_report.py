@@ -310,6 +310,21 @@ class SweepReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe.wake_totals(bad, 1)
 
+    def test_overlap_cannot_hide_a_changed_or_conflicting_receive_policy(self):
+        rows = sample()
+        changed = [r for r in rows if r["client"] == "new"]
+        for r in changed:
+            r["overlap_refill"] = True
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for patch in (dict(overlap_refill=1), dict(refill_wait=True), dict(rcvlowat=8),
+                      dict(kind="rtorrent"), dict(wide=True), dict(paced=True)):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                bad = [dict(r, **patch) if r["client"] == "new" else r for r in rows]
+                sweep.report(bad, "new", ["new", "old"], 10, [1])
+        changed[0]["overlap_refill"] = False
+        with self.assertRaises(ValueError):
+            sweep.report(rows, "new", ["new", "old"], 10, [1])
+
     def test_grouped_and_window_advice_and_refill_wait_remain_separate(self):
         for mode in ("window_prefetch", "merge_prefetch", "reuse_prefetch", "demand_prefetch"):
             rows = sample()

@@ -7,6 +7,39 @@ use super::PeerIo;
 use crate::upload_probe::UploadProbe;
 use std::sync::atomic::Ordering::Relaxed;
 
+/// Only a complete plaintext v1 seed may hold off polling for more requests.
+/// A fixed pause parks the whole upload. Overlap keeps the already queued
+/// read and its credit deadline live while replacement requests accumulate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Refill {
+    Immediate,
+    Pause,
+    Overlap,
+}
+
+impl Refill {
+    pub(super) fn from_setting(
+        value: Option<&str>,
+        plain: bool,
+        complete: impl FnOnce() -> bool,
+    ) -> Self {
+        let mode = match value {
+            Some("1") => Self::Pause,
+            Some("overlap") => Self::Overlap,
+            _ => return Self::Immediate,
+        };
+        if plain && complete() {
+            mode
+        } else {
+            Self::Immediate
+        }
+    }
+
+    pub(super) fn delay(self) -> std::time::Duration {
+        std::time::Duration::from_millis(if self == Self::Overlap { 3 } else { 1 })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Threshold {
     pub(super) blocks: u8,
@@ -276,4 +309,22 @@ mod tests {
         assert_eq!(probe.unsupported.load(Relaxed), 1);
         assert_eq!(Threshold::new(false).blocks, 0);
     }
+}
+
+#[test]
+fn refill_is_opt_in_and_does_not_scan_bitfields_for_ineligible_peers() {
+    use Refill::*;
+    for value in [None, Some("0"), Some("unknown")] {
+        assert_eq!(Refill::from_setting(value, true, || panic!()), Immediate);
+    }
+    for (flag, mode) in [("1", Pause), ("overlap", Overlap)] {
+        assert_eq!(
+            Refill::from_setting(Some(flag), false, || panic!()),
+            Immediate
+        );
+        assert_eq!(Refill::from_setting(Some(flag), true, || false), Immediate);
+        assert_eq!(Refill::from_setting(Some(flag), true, || true), mode);
+    }
+    assert_eq!(Pause.delay().as_millis(), 1);
+    assert_eq!(Overlap.delay().as_millis(), 3);
 }
