@@ -2215,6 +2215,7 @@ const MAX_UPLOAD_WRITE_FRAMES: usize = MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS;
 type UploadBatch<T> = smallvec::SmallVec<[T; UPLOAD_INLINE_SLOTS]>;
 
 struct UploadReadContext {
+    first_path: std::sync::OnceLock<(usize, PathBuf)>,
     probe: Option<Box<crate::upload_probe::UploadProbe>>,
     #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
     mapped_upload: bool,
@@ -2227,6 +2228,26 @@ struct UploadReadContext {
     upload_control: RateLimitCancellation,
     upload_rate: UploadRateAdmission,
     read_admission: SharedUploadReadHandle,
+}
+
+impl UploadReadContext {
+    // Both the map and save root are fixed for this peer. Bound retention to
+    // one path even on torrents with millions of files. The scheduler still
+    // opens and validates the file for each read.
+    fn span_path(&self, ordinal: usize) -> anyhow::Result<std::borrow::Cow<'_, std::path::Path>> {
+        let file = self
+            .piece_map
+            .file_by_ordinal(ordinal)
+            .ok_or_else(|| anyhow::anyhow!("upload span file is outside its piece map"))?;
+        let (first, path) = self
+            .first_path
+            .get_or_init(|| (ordinal, file.path.resolve(&self.save_root)));
+        Ok(if *first == ordinal {
+            std::borrow::Cow::Borrowed(path)
+        } else {
+            std::borrow::Cow::Owned(file.path.resolve(&self.save_root))
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -9235,6 +9256,7 @@ where
         // each time the peer loop refills its upload queue.
         let plain_upload = upload.plane == Plane::V1 && matches!(&peer_io, PeerIo::Tcp(_));
         let upload_read_context = Arc::new(UploadReadContext {
+            first_path: Default::default(),
             probe: if plain_upload {
                 crate::upload_probe::UploadProbe::new()
             } else {
@@ -10610,12 +10632,7 @@ async fn read_upload_block_with_span(
             upload.plane == Plane::V1 && span.length == length as usize,
             "cached upload span does not match its admitted request"
         );
-        let path = upload
-            .piece_map
-            .file_by_ordinal(span.file_ordinal)
-            .ok_or_else(|| anyhow::anyhow!("upload span file is outside its piece map"))?
-            .path
-            .resolve(&upload.save_root);
+        let path = upload.span_path(span.file_ordinal)?;
         let read = upload
             .storage
             .read_owned_at_with_priority(
@@ -11772,6 +11789,7 @@ mod tests {
             .register(upload_rate.peer, false, MAX_UPLOAD_WORK)
             .unwrap();
         let upload = UploadReadContext {
+            first_path: Default::default(),
             probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,
@@ -11792,6 +11810,25 @@ mod tests {
             upload_rate,
             read_admission: upload_registration.read_admission(),
         };
+        let first = upload.span_path(0).unwrap();
+        assert!(matches!(first, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(first, dir.path().join("payload.bin"));
+        let other = upload.span_path(2).unwrap();
+        assert_ne!(first, other);
+        assert_eq!(
+            other,
+            upload
+                .piece_map
+                .file_by_ordinal(2)
+                .unwrap()
+                .path
+                .resolve(dir.path())
+        );
+        assert!(std::ptr::eq(
+            first.as_ref(),
+            upload.span_path(0).unwrap().as_ref()
+        ));
+        assert!(upload.span_path(usize::MAX).is_err());
         let block = read_upload_block(&upload, UploadRequest::new(canonical, wire), false)
             .await
             .unwrap();
@@ -17753,6 +17790,7 @@ mod tests {
         };
 
         let read_context = UploadReadContext {
+            first_path: Default::default(),
             probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,
@@ -18036,6 +18074,7 @@ mod tests {
             .register(upload.upload_rate.peer, false, MAX_UPLOAD_WORK)
             .unwrap();
         let ctx = Arc::new(UploadReadContext {
+            first_path: Default::default(),
             probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: true,
@@ -18192,6 +18231,7 @@ mod tests {
             .register(upload_rate.peer, false, MAX_UPLOAD_WORK)
             .unwrap();
         let read_context = UploadReadContext {
+            first_path: Default::default(),
             probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,
@@ -18307,6 +18347,7 @@ mod tests {
             u64::from(MAX_BLOCK_SIZE);
         let resources = ResourceGovernor::new(resource_config);
         let read_context = UploadReadContext {
+            first_path: Default::default(),
             probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,
@@ -18383,6 +18424,7 @@ mod tests {
             .register(upload_rate.peer, false, MAX_UPLOAD_WORK)
             .unwrap();
         let upload = UploadReadContext {
+            first_path: Default::default(),
             probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,

@@ -371,12 +371,7 @@ pub(super) async fn read_upload_batch_blocks(
     } else {
         IoRequestPriority::deadline(deadline)
     };
-    let path = upload
-        .piece_map
-        .file_by_ordinal(first_span.file_ordinal)
-        .ok_or_else(|| anyhow::anyhow!("upload batch file is outside its piece map"))?
-        .path
-        .resolve(&upload.save_root);
+    let path = upload.span_path(first_span.file_ordinal)?;
     if scattered {
         // Rate admission may have shortened the planned group. Only the
         // funded prefix reaches this call. A one-block prefix uses the

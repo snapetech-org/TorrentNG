@@ -243,6 +243,23 @@ impl RecentWindow {
     }
 }
 
+// Keep common paths on the stack for the synchronous cache-only open.
+// Preserve arbitrary Unix bytes and reject interior NULs in both branches.
+fn syscall_path<'a>(
+    path: &Path,
+    scratch: &'a mut [u8],
+) -> io::Result<std::borrow::Cow<'a, std::ffi::CStr>> {
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.len() >= scratch.len() {
+        return Ok(std::borrow::Cow::Owned(std::ffi::CString::new(bytes)?));
+    }
+    scratch[..bytes.len()].copy_from_slice(bytes);
+    scratch[bytes.len()] = 0;
+    std::ffi::CStr::from_bytes_with_nul(&scratch[..=bytes.len()])
+        .map(std::borrow::Cow::Borrowed)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+}
+
 pub(crate) fn cached_version(
     path: &Path,
     expected: FileIdentity,
@@ -250,7 +267,8 @@ pub(crate) fn cached_version(
     recent: Option<RecentWindow>,
 ) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut scratch = [0u8; 256];
+    let name = syscall_path(path, &mut scratch)?;
     // SAFETY: zeroed open_how specifies no options. All fields are integers.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = (libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) as u64;
@@ -280,6 +298,25 @@ pub(crate) fn cached_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_only_path_preserves_unix_bytes_and_rejects_nul() {
+        use std::ffi::OsStr;
+        let mut scratch = [0xff; 256];
+        for len in [0, 1, 255, 256, 257] {
+            let mut bytes = vec![0xfe; len];
+            let name = syscall_path(Path::new(OsStr::from_bytes(&bytes)), &mut scratch).unwrap();
+            assert_eq!(name.to_bytes(), bytes);
+            assert_eq!(matches!(name, std::borrow::Cow::Borrowed(_)), len < 256);
+            if len > 0 {
+                bytes[len / 2] = 0;
+                let err =
+                    syscall_path(Path::new(OsStr::from_bytes(&bytes)), &mut scratch).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            }
+        }
+    }
+
     #[test]
     fn automatic_selection_stays_local_and_backs_off() {
         for fs in [
