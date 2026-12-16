@@ -225,11 +225,13 @@ impl InboundObligations {
         {
             return None;
         }
-        let offset = self
-            .queue
-            .range(self.in_service_len..)
-            .position(|&b| b == block)?;
-        self.queue.remove(self.in_service_len + offset);
+        // A repeated cancellation of an active read should stop in the
+        // bounded prefix, even when thousands of requests are waiting.
+        let pos = self.queue.iter().position(|&b| b == block)?;
+        if pos < self.in_service_len {
+            return None;
+        }
+        self.queue.remove(pos);
         if let Some(index) = &mut self.index {
             index.remove(&block);
         }
@@ -720,6 +722,11 @@ mod tests {
         assert!(peer.index.is_none());
         assert_eq!(peer.on_request(b(limit), true), InboundDecision::Queue);
         assert!(peer.index.is_some());
+        assert_eq!(peer.on_cancel(b(0)), None);
+        assert_eq!(peer.on_cancel(b(7)), None);
+        assert_eq!(peer.in_service_len(), 8);
+        assert_eq!(peer.peek_request(), Some(b(8)));
+        peer.check_invariants().unwrap();
         assert_eq!(peer.on_request(b(0), true), InboundDecision::Duplicate);
         assert_eq!(peer.on_request(b(limit), true), InboundDecision::Duplicate);
         peer.finish_sent_group((0..8).map(b));
