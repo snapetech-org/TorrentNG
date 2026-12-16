@@ -47,14 +47,26 @@ def verify_total(storage, size, count):
         raise RuntimeError("Backend reads differ from the requested full rechecks")
 
 
-def recheck(item, ih, size):
+def recheck_request(port, ih, qbit):
+    path, data = (("/api/qb/v2/torrents/recheck", b"hashes=" + ih.hex().encode("ascii"))
+                  if qbit else (f"/api/v1/torrents/{ih.hex()}/recheck", b""))
+    return urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data,
+                                  headers={"Authorization": f"Bearer {seed.TOKEN}"})
+
+
+def prime_native(port, ih):
+    rows = seed.api_json(port, "/api/v1/torrents")["torrents"]
+    if not any(str(row.get("info_hash", "")).lower() == ih.hex() and seed.native_seed_ready(row)
+               for row in rows):
+        raise RuntimeError("Native list did not confirm the verified fixture")
+
+
+def recheck(item, ih, size, *, qbit=False):
     pid, port = item["proc_pid"], item["api_port"]
     clock = seed.process_cpu_clock_id(seed.cpu_clock_pid(pid))
     if clock is None:
         raise RuntimeError("Linux process clock unavailable")
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v1/torrents/{ih.hex()}/recheck", data=b"",
-        headers={"Authorization": f"Bearer {seed.TOKEN}"})
+    request = recheck_request(port, ih, qbit)
     before = sweep.process_counters(pid)
     initial = read_count(pid)
     start = time.monotonic_ns()
@@ -142,9 +154,15 @@ def measure(args, client, folder, fixture, torrent, ih, digest):
             raise RuntimeError("Measurement requires a directly launched daemon")
         if expected and item["binary_sha256"] != expected:
             raise RuntimeError("Measured daemon differs from the input")
+        # Setup and completion polling both use the compatibility API.
+        # Isolate the first native route from the cost of reading the file.
+        qbit = name in args.qbit_recheck
+        if name in args.prime_native:
+            prime_native(item["api_port"], ih)
+            phases.observe("listed", pid)
         results = []
         for _ in range(args.rechecks):
-            result = recheck(item, ih, size)
+            result = recheck(item, ih, size, qbit=qbit)
             result["after_kib"] = sweep.memory(pid)
             results.append(result)
         if results:
@@ -167,6 +185,8 @@ def measure(args, client, folder, fixture, torrent, ih, digest):
                     executable_preparation=args.prepare_executable,
                     executable_device=Path(binary).stat().st_dev,
                     fixture_sha256=digest, verified=True, bytes=size, environment=env,
+                    recheck_api=("qbit" if qbit else "native") if results else None,
+                    primed_native=name in args.prime_native,
                     seed=args.seed, client_cpus=args.client_cpus, rechecks=results,
                     storage=storage, pages=phases.summary())
     finally:
@@ -210,7 +230,8 @@ def executable_cycle(args, client, folder, fixture, torrent, ih, digest):
     return rows
 
 
-def validate(clients, vector, rechecks, two_arenas=(), verify_chunks=(), one_arena=(), text_reclaim=()):
+def validate(clients, vector, rechecks, two_arenas=(), verify_chunks=(), one_arena=(), text_reclaim=(),
+             qbit_recheck=(), prime_native=()):
     names = {name for name, _, _ in clients}
     tng = {name for name, kind, _ in clients if kind == "torrentngd"}
     if len(names) != len(clients) or len(names) < 2 or not all(
@@ -221,6 +242,9 @@ def validate(clients, vector, rechecks, two_arenas=(), verify_chunks=(), one_are
     if set(one_arena) & set(two_arenas):
         raise ValueError("Choose one arena count per client")
     controlled = set(vector) | set(two_arenas) | set(verify_chunks) | set(one_arena) | set(text_reclaim)
+    if qbit_recheck and not rechecks:
+        raise ValueError("--qbit-recheck requires at least one recheck")
+    controlled |= set(qbit_recheck) | set(prime_native)
     if not controlled <= tng or (rechecks and names != tng):
         raise ValueError("Only TorrentNG supports memory settings and repeated rechecks")
 
@@ -248,6 +272,10 @@ def main():
     p.add_argument("--seed", type=int, default=192701)
     p.add_argument("--repeats", type=int, default=6)
     p.add_argument("--rechecks", type=int, default=4)
+    p.add_argument("--qbit-recheck", action="append", default=[], metavar="LABEL",
+                   help="request a full recheck through the qBittorrent-compatible API for this daemon")
+    p.add_argument("--prime-native", action="append", default=[], metavar="LABEL",
+                   help="measure a verified native torrent listing before rechecks for this daemon")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
     if not (1 <= args.repeats <= 100 and 0 <= args.rechecks <= 100
@@ -255,7 +283,7 @@ def main():
         p.error("Invalid repeat count, recheck count, fixture size or seed")
     try:
         validate(args.client, args.vector, args.rechecks, args.two_arenas, args.verify_chunks,
-                 args.one_arena, args.text_reclaim)
+                 args.one_arena, args.text_reclaim, args.qbit_recheck, args.prime_native)
     except ValueError as exc:
         p.error(str(exc))
     orders = balanced_orders(len(args.client), args.repeats, args.seed)

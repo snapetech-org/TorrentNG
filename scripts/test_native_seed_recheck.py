@@ -89,6 +89,37 @@ class RecheckProbeTests(unittest.TestCase):
                                                ("old", "rtorrent", source), root, None, None, None, None)
                 self.assertEqual(launch.call_count, 1)
 
+    def test_recheck_commands_use_the_same_hash_and_loopback_api(self):
+        ih = bytes.fromhex("de" * 20)
+        for qbit in (False, True):
+            req = probe.recheck_request(8123, ih, qbit)
+            path = "/api/qb/v2/torrents/recheck" if qbit else f"/api/v1/torrents/{ih.hex()}/recheck"
+            self.assertEqual(req.full_url, "http://127.0.0.1:8123" + path)
+            self.assertEqual(req.get_method(), "POST")
+            self.assertEqual(req.data, b"hashes=" + ih.hex().encode() if qbit else b"")
+            self.assertTrue(req.has_header("Authorization"))
+
+    def test_native_list_must_contain_the_ready_fixture(self):
+        item = dict(info_hash="ABCD", state="seeding", amount_left=0, total_length=8192)
+        with mock.patch.object(probe.seed, "api_json", return_value={"torrents": [item]}) as listing:
+            probe.prime_native(8123, bytes.fromhex("abcd"))
+            listing.assert_called_once_with(8123, "/api/v1/torrents")
+            with self.assertRaises(RuntimeError):
+                probe.prime_native(8123, bytes.fromhex("aabb"))
+            item["amount_left"] = 1
+            with self.assertRaises(RuntimeError):
+                probe.prime_native(8123, bytes.fromhex("abcd"))
+
+    def test_api_controls_are_only_for_participating_daemons(self):
+        clients = [("a", "torrentngd", "a"), ("b", "torrentngd", "b")]
+        probe.validate(clients, [], 1, qbit_recheck=["b"], prime_native=["a", "b"])
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            probe.validate(clients, [], 0, qbit_recheck=["a"])
+        with self.assertRaises(ValueError):
+            probe.validate(clients, [], 1, qbit_recheck=["typo"])
+        with self.assertRaises(ValueError):
+            probe.validate(clients + [("rt", "rtorrent", "rt")], [], 0, prime_native=["rt"])
+
     def test_previous_seed_state_cannot_acknowledge_a_queued_recheck(self):
         ready = {"hash": "AABB", "state": "uploading", "progress": 1.0}
         self.assertFalse(probe.complete([ready], "aabb", 0, 1024))

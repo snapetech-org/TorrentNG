@@ -343,6 +343,34 @@ involved. For a separate diagnostic run, enable
 `RUST_LOG=warn,torrentng::upload_recovery=debug` to count attempts and
 resumptions. Leave this logging off during timed comparisons.
 
+### Separate recheck commands and the first native listing
+
+The [recheck driver](../scripts/native_seed_recheck.py) imports the test
+fixture and polls completion through the qBittorrent-compatible API.
+By default it requests the recheck through the native API. Use
+`--qbit-recheck LABEL` to keep that command on the compatibility API.
+`--prime-native LABEL` verifies the same seeding fixture through a native
+listing and samples memory immediately after the response. It leaves
+the recheck command and the completion criteria unchanged.
+
+```bash
+args=()
+for arm in native qbit listed_native listed_qbit; do
+  args+=(--client "$arm=torrentngd:$PWD/target/my-packed-build/torrentngd"
+         --one-arena "$arm" --verify-chunks "$arm" --text-reclaim "$arm")
+done
+python3 scripts/native_seed_recheck.py "${args[@]}" \
+  --prime-native listed_native --prime-native listed_qbit \
+  --qbit-recheck qbit --qbit-recheck listed_qbit \
+  --rechecks 1 --mib 64 --prepare-executable 4k --seed 1619610 \
+  --repeats 4 --output /var/tmp/seed-recheck-routes.jsonl
+```
+
+Read `ready`, optional `listed`, `rechecked` and `served` in order. The
+driver checks the complete backend byte count, return to seeding and
+final receiver hash. Keep these point samples separate from transfer
+peaks. A page mapped by a request can include code the request never ran.
+
 ### Isolate code used for the initial import
 
 On Linux, `TNG_DAEMON_TEXT_RECLAIM=seed` includes the initial release
