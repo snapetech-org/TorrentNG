@@ -74,6 +74,8 @@ mod peer_connections;
 mod peer_session;
 #[path = "torrent_task/peer_transfer.rs"]
 mod peer_transfer;
+#[path = "torrent_task/threshold.rs"]
+mod threshold;
 #[path = "torrent_task/upload_pipeline.rs"]
 mod upload_pipeline;
 #[cfg(test)]
@@ -2213,6 +2215,7 @@ const MAX_UPLOAD_WRITE_FRAMES: usize = MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS;
 type UploadBatch<T> = smallvec::SmallVec<[T; UPLOAD_INLINE_SLOTS]>;
 
 struct UploadReadContext {
+    probe: Option<Box<crate::upload_probe::UploadProbe>>,
     #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
     mapped_upload: bool,
     save_root: PathBuf,
@@ -9230,7 +9233,13 @@ where
         // context for every in-flight block instead of cloning the path, storage
         // scheduler, resource governor, rate handle, and read-admission handle
         // each time the peer loop refills its upload queue.
+        let plain_upload = upload.plane == Plane::V1 && matches!(&peer_io, PeerIo::Tcp(_));
         let upload_read_context = Arc::new(UploadReadContext {
+            probe: if plain_upload {
+                crate::upload_probe::UploadProbe::new()
+            } else {
+                None
+            },
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: matches!(&peer_io, PeerIo::Tcp(_)),
             save_root: upload.save_root.clone(),
@@ -9256,7 +9265,7 @@ where
         // prevents it from processing choke/shutdown/input messages. Keep their
         // futures in the select loop instead of spawning a Tokio task per block.
         let mut upload_reads = UploadReadTasks::<UploadBatchCompletion>::default();
-        let plain_upload = upload.plane == Plane::V1 && matches!(&peer_io, PeerIo::Tcp(_));
+        let probe = upload_read_context.probe.as_deref();
         if plain_upload {
             upload_reads.disk_turns = rt_storage::backend::PeerReadTurns::configured();
         }
@@ -9266,6 +9275,10 @@ where
         let collect_refills = plain_upload
             && std::env::var("TNG_UPLOAD_REFILL_WAIT").as_deref() == Ok("1")
             && upload.have_pieces.count_ones() == upload.have_pieces.len();
+        let mut threshold = threshold::Threshold::new(plain_upload && !collect_refills);
+        if threshold.blocks > 0 && upload.have_pieces.count_ones() != upload.have_pieces.len() {
+            threshold.blocks = 0;
+        }
         let mut refill_waiting = false;
         let mut upload_dispatch_pending = false;
         let mut upload_intake_messages = 0usize;
@@ -9314,6 +9327,7 @@ where
                     // its global peer permit alive until the idle timeout.
                     break;
                 };
+                threshold.restore(&peer_io, threshold::Resume::Command, probe)?;
                 // Commands always interrupt the optional receive pause. A
                 // choke or shutdown below can still cancel this dispatch.
                 if std::mem::take(&mut refill_waiting) {
@@ -9506,9 +9520,18 @@ where
             msg_result = async {
                 match deferred_peer_message.take() {
                     Some(result) => result,
-                    None => peer_io.next().await,
+                    None => match probe {
+                        Some(p) => p.observe(peer_io.next()).await,
+                        None => peer_io.next().await,
+                    },
                 }
-            }, if !dispatch_upload_reads_now && !refill_waiting => {
+            }, if !dispatch_upload_reads_now && (!refill_waiting || threshold.active()) => {
+                if threshold.active() {
+                    threshold.restore(&peer_io, threshold::Resume::Socket, probe)?;
+                    refill_waiting = false;
+                    upload_dispatch_pending = true;
+                    upload_coalescing_expired = true;
+                }
                 let Some(msg) = msg_result? else {
                     break;
                 };
@@ -10181,6 +10204,21 @@ where
                         following: following.as_mut().and_then(|g| g.credit.take()),
                         ..Default::default()
                     };
+                    // Arm before any Piece bytes are visible to the peer.
+                    // No other read may race this bounded receive turn. A
+                    // buffered control frame must remain immediately visible.
+                    let target = usize::from(threshold.blocks);
+                    if target != 0 && ready_uploads.len() >= target
+                        && !upload_choked && outstanding.is_empty()
+                        && upload_reads.is_empty() && deferred_peer_message.is_none()
+                        && peer_cmd_rx.is_empty() && !peer_cmd_rx.is_closed()
+                        && matches!(&peer_io, PeerIo::Tcp(io) if io.read_buffer().is_empty())
+                        && upload_obligations.queued_len() >= target
+                        && upload.upload_rate.network_budget.paced_upload_group(upload.upload_rate.peer)
+                            .is_some_and(|group| group >= target)
+                    {
+                        threshold.arm(&peer_io, probe);
+                    }
                     let write = send_upload_batch(
                         &mut peer_io, &upload_completions, following.as_ref(), &ready_uploads, &mut send_cursor,
                     );
@@ -10221,7 +10259,10 @@ where
                     // held over the pause. Controls already buffered by the
                     // codec must run immediately. Recheck live credit after
                     // the pause through the regular admission path.
-                    if collect_refills
+                    if threshold.active() && (send_error.is_some() || completed_frames < target || queued_count < target) {
+                        threshold.restore(&peer_io, threshold::Resume::Command, probe)?;
+                    }
+                    if threshold.active() || (collect_refills
                         && !upload_choked && !upload_dispatch_pending
                         && completed_frames >= UPLOAD_GROUP_BLOCKS
                         && queued_count >= UPLOAD_GROUP_BLOCKS
@@ -10231,8 +10272,11 @@ where
                         && deferred_peer_message.is_none()
                         && matches!(&peer_io, PeerIo::Tcp(io) if io.read_buffer().is_empty())
                         && upload.upload_rate.network_budget.paced_upload_group(upload.upload_rate.peer)
-                            .is_some_and(|group| group >= UPLOAD_GROUP_BLOCKS)
+                            .is_some_and(|group| group >= UPLOAD_GROUP_BLOCKS))
                     {
+                        // The queue already covers the next turn. Replace
+                        // any outstanding coalescing delay with a hard stop.
+                        upload_dispatch_pending = false;
                         drain.record_refill();
                         refill_waiting = true;
                         upload_intake_messages = 0;
@@ -10307,6 +10351,7 @@ where
             }
             _ = upload_coalescing_flush.as_mut(),
                 if refill_waiting || (upload_dispatch_pending && !upload_coalescing_expired) => {
+                threshold.restore(&peer_io, threshold::Resume::Deadline, probe)?;
                 // Poll the decoder before dispatch. A cancel or disconnect
                 // that arrived during the pause must precede new reads.
                 if std::mem::take(&mut refill_waiting) {
@@ -11727,6 +11772,7 @@ mod tests {
             .register(upload_rate.peer, false, MAX_UPLOAD_WORK)
             .unwrap();
         let upload = UploadReadContext {
+            probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,
             save_root: dir.path().to_path_buf(),
@@ -17707,6 +17753,7 @@ mod tests {
         };
 
         let read_context = UploadReadContext {
+            probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,
             save_root: upload.save_root.clone(),
@@ -17989,6 +18036,7 @@ mod tests {
             .register(upload.upload_rate.peer, false, MAX_UPLOAD_WORK)
             .unwrap();
         let ctx = Arc::new(UploadReadContext {
+            probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: true,
             save_root: upload.save_root.clone(),
@@ -18129,6 +18177,7 @@ mod tests {
             .register(upload_rate.peer, false, MAX_UPLOAD_WORK)
             .unwrap();
         let read_context = UploadReadContext {
+            probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,
             save_root: dir.path().to_path_buf(),
@@ -18243,6 +18292,7 @@ mod tests {
             u64::from(MAX_BLOCK_SIZE);
         let resources = ResourceGovernor::new(resource_config);
         let read_context = UploadReadContext {
+            probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,
             save_root: dir.path().to_path_buf(),
@@ -18318,6 +18368,7 @@ mod tests {
             .register(upload_rate.peer, false, MAX_UPLOAD_WORK)
             .unwrap();
         let upload = UploadReadContext {
+            probe: None,
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             mapped_upload: false,
             save_root: dir.path().to_path_buf(),

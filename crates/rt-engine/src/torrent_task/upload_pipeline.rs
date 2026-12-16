@@ -468,11 +468,12 @@ pub(super) fn upload_read_batch_future(
             let credit = read_context
                 .upload_rate
                 .network_budget
-                .acquire_upload_batch(
+                .acquire_upload_batch_observed(
                     read_context.upload_rate.peer,
                     &lengths,
                     &read_context.upload_control,
                     generation,
+                    read_context.probe.as_deref(),
                 )
                 .await?;
             let Some(credit) = credit else {

@@ -414,12 +414,25 @@ impl GlobalNetworkBudget {
 
     /// Reserve one bounded upload segment before its payload is materialized.
     /// Only adjacent, already funded blocks can extend a limited grant.
-    pub(crate) async fn acquire_upload_batch(
+    #[cfg(test)]
+    async fn acquire_upload_batch(
         &self,
         peer_id: RatePeerId,
         lengths: &[u32],
         cancellation: &RateLimitCancellation,
         generation: u64,
+    ) -> anyhow::Result<Option<RateAdmissionGrant>> {
+        self.acquire_upload_batch_observed(peer_id, lengths, cancellation, generation, None)
+            .await
+    }
+
+    pub(crate) async fn acquire_upload_batch_observed(
+        &self,
+        peer_id: RatePeerId,
+        lengths: &[u32],
+        cancellation: &RateLimitCancellation,
+        generation: u64,
+        probe: Option<&crate::upload_probe::UploadProbe>,
     ) -> anyhow::Result<Option<RateAdmissionGrant>> {
         if self.pace_upload_batches == UploadPacing::Lone && lengths.len() > 1 {
             // Two simultaneous read slots may race for one refill. Give each
@@ -450,6 +463,7 @@ impl GlobalNetworkBudget {
                 cancellation,
                 generation,
                 self.pace_upload_batches,
+                probe,
             )
             .await
     }
@@ -1289,10 +1303,12 @@ impl HierarchicalRateService {
             cancellation,
             generation,
             UploadPacing::Off,
+            None,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn acquire_sized(
         self: &Arc<Self>,
         peer_id: RatePeerId,
@@ -1301,6 +1317,7 @@ impl HierarchicalRateService {
         cancellation: &RateLimitCancellation,
         generation: u64,
         pacing: UploadPacing,
+        probe: Option<&crate::upload_probe::UploadProbe>,
     ) -> anyhow::Result<Option<RateAdmissionGrant>> {
         if bytes == 0 {
             anyhow::bail!("zero-byte payload cannot consume rate admission");
@@ -1309,6 +1326,9 @@ impl HierarchicalRateService {
             return Ok(None);
         }
 
+        if let Some(p) = probe {
+            p.grants.fetch_add(1, Ordering::Relaxed);
+        }
         // Most payload grants are immediately available. Probe before
         // allocating a demand ID or waiter guard; if the attempt must wait,
         // the persistent path below snapshots generations and retries under
@@ -1347,6 +1367,9 @@ impl HierarchicalRateService {
             Grant::Wait { .. } => {}
         }
 
+        if let Some(p) = probe {
+            p.waiting.fetch_add(1, Ordering::Relaxed);
+        }
         let demand_changes = self.demand_changes_for(peer_id.torrent);
         let demand_id = self.new_demand_id();
         let mut demand = RateDemandGuard {
@@ -1358,6 +1381,9 @@ impl HierarchicalRateService {
         loop {
             if cancellation.generation() != generation {
                 return Ok(None);
+            }
+            if let Some(p) = probe {
+                p.retries.fetch_add(1, Ordering::Relaxed);
             }
             let changed_generation = self.changed.generation();
             let demand_generation = demand_changes.generation();
@@ -1393,21 +1419,25 @@ impl HierarchicalRateService {
                     peer_id.connection.generation
                 ),
                 Grant::Wait { until } => {
-                    if until == CHANGE_ONLY_WAKE {
+                    let timer = if until == CHANGE_ONLY_WAKE {
                         tokio::select! {
-                            _ = demand.wait_for_turn() => {}
-                            _ = self.changed.wait_for_change(changed_generation) => {}
-                            _ = demand_changes.wait_for_change(demand_generation) => {}
+                            _ = demand.wait_for_turn() => false,
+                            _ = self.changed.wait_for_change(changed_generation) => false,
+                            _ = demand_changes.wait_for_change(demand_generation) => false,
                             _ = cancellation.wait_for_change(generation) => return Ok(None),
                         }
                     } else {
                         let delay = Duration::from_nanos(until.saturating_sub(self.now()));
                         tokio::select! {
-                            _ = tokio::time::sleep(delay) => {}
-                            _ = self.changed.wait_for_change(changed_generation) => {}
-                            _ = demand_changes.wait_for_change(demand_generation) => {}
+                            _ = tokio::time::sleep(delay) => true,
+                            _ = self.changed.wait_for_change(changed_generation) => false,
+                            _ = demand_changes.wait_for_change(demand_generation) => false,
                             _ = cancellation.wait_for_change(generation) => return Ok(None),
                         }
+                    };
+                    if let Some(p) = probe {
+                        if timer { &p.deadlines } else { &p.signals }
+                            .fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
@@ -1697,6 +1727,42 @@ mod tests {
         let before = changed.generation();
         tree.wake_after_grant(torrent, GrantWake::Next(99));
         assert_ne!(changed.generation(), before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn observed_credit_distinguishes_notifications_and_funded_deadlines() {
+        use crate::upload_probe::UploadProbe;
+        for interrupt in [false, true] {
+            let mut budget = GlobalNetworkBudget::new(16, None, None);
+            budget.pace_upload_batches = UploadPacing::Auto;
+            let torrent = budget.new_transfer_torrent_key();
+            budget.register_upload_torrent(torrent, None);
+            let peer = rate_peer(torrent, 0);
+            budget.register_transfer_peer(peer);
+            budget.register_transfer_peer(rate_peer(torrent, 1));
+            budget.set_upload_limit(Some(8 << 20));
+            let control = RateLimitCancellation::default();
+            let probe = UploadProbe::default();
+            let request =
+                budget.acquire_upload_batch_observed(peer, &[16384; 8], &control, 0, Some(&probe));
+            tokio::pin!(request);
+            assert!(futures::poll!(&mut request).is_pending());
+            if interrupt {
+                budget.set_upload_limit(None);
+            }
+            let grant = request.await.unwrap().unwrap();
+            assert!(grant.bytes() >= 16384);
+            assert_eq!(probe.grants.load(Ordering::Relaxed), 1);
+            assert_eq!(probe.waiting.load(Ordering::Relaxed), 1);
+            let signals = probe.signals.load(Ordering::Relaxed);
+            let deadlines = probe.deadlines.load(Ordering::Relaxed);
+            assert_eq!(signals > 0, interrupt);
+            assert_eq!(deadlines > 0, !interrupt);
+            assert_eq!(
+                probe.retries.load(Ordering::Relaxed),
+                1 + deadlines + signals
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
