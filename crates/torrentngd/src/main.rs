@@ -40,6 +40,8 @@ mod export;
 mod migrate;
 mod remote;
 mod requirements;
+#[cfg(target_os = "linux")]
+mod startup_pages;
 #[cfg(windows)]
 mod wfp;
 
@@ -697,6 +699,13 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         // SAFETY: glibc's thread-safe malloc_trim takes no pointers and
         // can only release unused pages. Failure is harmless.
         unsafe { libc::malloc_trim(0) };
+    }
+
+    // Only before the API starts serving. No timer or per-transfer reclaim.
+    #[cfg(target_os = "linux")]
+    if std::env::var("TNG_DAEMON_TEXT_RECLAIM").as_deref() == Ok("1") {
+        let released = startup_pages::release().unwrap_or(false);
+        info!(component = "startup", released, "executable text reclaim");
     }
 
     let listener = match tokio::net::TcpListener::bind(api_addr)
