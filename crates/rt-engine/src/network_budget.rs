@@ -1150,7 +1150,7 @@ impl HierarchicalRateService {
             GrantWake::Torrent => {}
         }
         // A peer may still be registering, or already retiring. Its
-        // generation snapshot predates the rate decision, so broadcasting
+        // generation snapshot precedes the tree unlock, so broadcasting
         // is safe even when the listener has yet to be polled.
         self.notify_demand_change(torrent);
     }
@@ -1329,71 +1329,63 @@ impl HierarchicalRateService {
         if let Some(p) = probe {
             p.grants.fetch_add(1, Ordering::Relaxed);
         }
-        // Most payload grants are immediately available. Probe before
-        // allocating a demand ID or waiter guard; if the attempt must wait,
-        // the persistent path below snapshots generations and retries under
-        // the tree lock before it can sleep, so this probe cannot lose a wake.
-        let now = self.now();
-        let (grant, grant_id, wake, granted_bytes) = {
-            let mut tree = self.lock_tree();
-            let (grant, grant_id, bytes) =
-                tree.try_payload_grant(peer_id, None, bytes, lengths, now, pacing);
-            let wake = self.after_grant(&tree, grant, peer_id, pacing);
-            (grant, grant_id, wake, bytes)
-        };
-        self.wake_after_grant(peer_id.torrent, wake);
-        match grant {
-            Grant::Granted => {
-                let grant = RateAdmissionGrant {
-                    scheduler: Arc::clone(self),
-                    peer_id,
-                    grant_id: grant_id.expect("granted payload has a reservation identity"),
-                    bytes: granted_bytes,
-                    transferred: 0,
-                    active: true,
-                };
-                if cancellation.generation() != generation {
-                    drop(grant);
-                    return Ok(None);
-                }
-                return Ok(Some(grant));
-            }
-            Grant::Unknown => anyhow::bail!(
-                "rate peer is not registered: torrent={} connection={}.{}",
-                peer_id.torrent.0,
-                peer_id.connection.slot,
-                peer_id.connection.generation
-            ),
-            Grant::Wait { .. } => {}
-        }
-
-        if let Some(p) = probe {
-            p.waiting.fetch_add(1, Ordering::Relaxed);
-        }
-        let demand_changes = self.demand_changes_for(peer_id.torrent);
-        let demand_id = self.new_demand_id();
-        let mut demand = RateDemandGuard {
-            signal: None,
-            scheduler: Arc::clone(self),
-            peer_id,
-            demand_id,
-        };
+        // Most uncapped requests need no waiter at all. For a blocked
+        // probe, register its exact deadline before releasing the tree.
+        // Retrying immediately used to repeat the whole fairness decision.
+        let mut waiting: Option<(RateDemandGuard<'_>, RateLimitCancellation)> = None;
         loop {
             if cancellation.generation() != generation {
                 return Ok(None);
             }
-            if let Some(p) = probe {
-                p.retries.fetch_add(1, Ordering::Relaxed);
+            if waiting.is_some() {
+                if let Some(p) = probe {
+                    p.retries.fetch_add(1, Ordering::Relaxed);
+                }
             }
-            let changed_generation = self.changed.generation();
-            let demand_generation = demand_changes.generation();
             let now = self.now();
-            let (grant, grant_id, wake, granted_bytes) = {
+            let (grant, grant_id, wake, granted_bytes, generations) = {
                 let mut tree = self.lock_tree();
+                let owner = waiting.as_ref().map(|(guard, _)| guard.demand_id);
                 let (grant, grant_id, bytes) =
-                    tree.try_payload_grant(peer_id, Some(demand_id), bytes, lengths, now, pacing);
+                    tree.try_payload_grant(peer_id, owner, bytes, lengths, now, pacing);
+                let generations = match grant {
+                    Grant::Wait { until } => {
+                        let (_, changes) = waiting.get_or_insert_with(|| {
+                            if let Some(p) = probe {
+                                p.waiting.fetch_add(1, Ordering::Relaxed);
+                            }
+                            // Lock order is rate tree then change map. Map
+                            // operations never enter the tree or wake tasks
+                            // while holding the map lock.
+                            let changes = self.demand_changes_for(peer_id.torrent);
+                            let demand_id = self.new_demand_id();
+                            tree.park_demand(peer_id, demand_id, until);
+                            (
+                                RateDemandGuard {
+                                    signal: None,
+                                    scheduler: self,
+                                    peer_id,
+                                    demand_id,
+                                    registered: true,
+                                },
+                                changes,
+                            )
+                        });
+                        // All changes to rate eligibility take the tree lock.
+                        // Snapshot before unlocking, even on the first wait.
+                        (self.changed.generation(), changes.generation())
+                    }
+                    Grant::Granted => {
+                        if let Some((guard, _)) = &mut waiting {
+                            // try_grant_for retired this exact owner already.
+                            guard.registered = false;
+                        }
+                        (0, 0)
+                    }
+                    Grant::Unknown => (0, 0),
+                };
                 let wake = self.after_grant(&tree, grant, peer_id, pacing);
-                (grant, grant_id, wake, bytes)
+                (grant, grant_id, wake, bytes, generations)
             };
             self.wake_after_grant(peer_id.torrent, wake);
             match grant {
@@ -1419,6 +1411,9 @@ impl HierarchicalRateService {
                     peer_id.connection.generation
                 ),
                 Grant::Wait { until } => {
+                    let (demand, demand_changes) =
+                        waiting.as_mut().expect("registered under tree lock");
+                    let (changed_generation, demand_generation) = generations;
                     let timer = if until == CHANGE_ONLY_WAKE {
                         tokio::select! {
                             _ = demand.wait_for_turn() => false,
@@ -1448,14 +1443,15 @@ impl HierarchicalRateService {
 /// A pending rate demand is owned by one asynchronous request. Dropping or
 /// cancelling that request clears only its own waiter, so another request
 /// from the same connection remains represented in the fairness queue.
-struct RateDemandGuard {
+struct RateDemandGuard<'a> {
     signal: Option<Arc<Notify>>,
-    scheduler: Arc<HierarchicalRateService>,
+    scheduler: &'a HierarchicalRateService,
+    registered: bool,
     peer_id: RatePeerId,
     demand_id: u64,
 }
 
-impl RateDemandGuard {
+impl RateDemandGuard<'_> {
     async fn wait_for_turn(&mut self) {
         let Some(signals) = &self.scheduler.turn_signals else {
             return std::future::pending().await;
@@ -1472,7 +1468,7 @@ impl RateDemandGuard {
     }
 }
 
-impl Drop for RateDemandGuard {
+impl Drop for RateDemandGuard<'_> {
     fn drop(&mut self) {
         if self.signal.is_some() {
             if let Some(signals) = &self.scheduler.turn_signals {
@@ -1482,7 +1478,9 @@ impl Drop for RateDemandGuard {
                     .remove(&self.demand_id);
             }
         }
-        self.scheduler.retire_demand(self.peer_id, self.demand_id);
+        if self.registered {
+            self.scheduler.retire_demand(self.peer_id, self.demand_id);
+        }
     }
 }
 
@@ -1747,6 +1745,7 @@ mod tests {
                 budget.acquire_upload_batch_observed(peer, &[16384; 8], &control, 0, Some(&probe));
             tokio::pin!(request);
             assert!(futures::poll!(&mut request).is_pending());
+            assert_eq!(probe.retries.load(Ordering::Relaxed), 0);
             if interrupt {
                 budget.set_upload_limit(None);
             }
@@ -1758,10 +1757,7 @@ mod tests {
             let deadlines = probe.deadlines.load(Ordering::Relaxed);
             assert_eq!(signals > 0, interrupt);
             assert_eq!(deadlines > 0, !interrupt);
-            assert_eq!(
-                probe.retries.load(Ordering::Relaxed),
-                1 + deadlines + signals
-            );
+            assert_eq!(probe.retries.load(Ordering::Relaxed), deadlines + signals);
         }
     }
 

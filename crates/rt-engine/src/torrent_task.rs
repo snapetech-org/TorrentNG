@@ -2471,6 +2471,7 @@ struct UploadReadSlot<T> {
 }
 
 struct UploadReadTasks<T> {
+    paced_pending: bool,
     track_after_miss: bool,
     recent_writes: Option<Box<read_ahead::RecentWrites>>,
     disk_turns: Option<Box<rt_storage::backend::PeerReadTurns>>,
@@ -2485,6 +2486,7 @@ struct UploadReadTasks<T> {
 impl<T> Default for UploadReadTasks<T> {
     fn default() -> Self {
         Self {
+            paced_pending: false,
             track_after_miss: false,
             recent_writes: None,
             disk_turns: None,
@@ -2550,6 +2552,9 @@ impl<T> UploadReadTasks<T> {
 
     fn finish_batch(&mut self, count: usize) {
         self.pending_requests = self.pending_requests.saturating_sub(count);
+        if self.pending_requests == 0 {
+            self.paced_pending = false;
+        }
     }
     fn pending_request_count(&self) -> usize {
         self.pending_requests
@@ -9929,7 +9934,10 @@ where
                         let intake = admit_ready_requests(&upload_obligations, &upload, &requests);
                         if upload_dispatch_pending {
                             upload_intake_messages += requests.len() - 1;
-                        } else if let Some(first) = intake.first_queued {
+                        } else if let Some(first) = intake.first_queued.filter(|_| !upload_reads.paced_pending) {
+                            // A paced group owns the only dispatch slot until completion.
+                            // Its completion checks the queue even on cancellation or retry.
+                            // Keep polling the socket without arming a futile gather timer.
                             upload_dispatch_pending = true;
                             upload_intake_messages = requests.len() - first;
                             upload_coalescing_expired = false;
@@ -11158,11 +11166,27 @@ where
             make_upload_read_future(batch, Arc::clone(read_context)),
             request_count,
         );
+        upload_reads.paced_pending = paced.is_some();
         if paced.is_some() || queued == 0 {
             break;
         }
     }
     Ok(())
+}
+
+#[test]
+fn paced_upload_dispatch_resumes_after_completion_or_abort() {
+    let mut reads = UploadReadTasks::<()>::default();
+    reads.push_batch(std::future::pending(), 8);
+    reads.paced_pending = true;
+    reads.finish_batch(3);
+    assert!(reads.paced_pending);
+    reads.finish_batch(5);
+    assert!(!reads.paced_pending);
+    reads.paced_pending = true;
+    abort_upload_reads(&mut reads);
+    assert!(!reads.paced_pending);
+    assert!(reads.is_empty());
 }
 
 #[test]
@@ -18217,6 +18241,7 @@ mod tests {
         read.unwrap();
         assert_eq!(sent.unwrap(), ready.len());
         assert_eq!(cursor.payload_bytes, (ready.len() * size) as u64);
+        read_ahead::check_sent_history(&ctx.piece_map, &mut done, &ready);
         for (frame, n) in wire
             .chunks_exact(size + 13)
             .zip(ready.into_iter().map(|i| order[i]))

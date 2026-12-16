@@ -157,6 +157,47 @@ pub(super) fn record_batch(
     }
 }
 
+/// Exercise both worker outcomes on the scatter test's actual send list,
+/// including the omitted second request. The host cache state is immaterial.
+#[cfg(test)]
+pub(super) fn check_sent_history(
+    map: &PieceMap,
+    batch: &mut UploadBatchCompletion,
+    ready: &[usize],
+) {
+    let mut state = None;
+    let set_miss = |batch: &mut UploadBatchCompletion, value| {
+        let Ok(UploadPayloadBatch::Packed { missed, .. }) = &mut batch.result else {
+            panic!("expected packed completion")
+        };
+        *missed = value;
+    };
+    set_miss(batch, false);
+    record_batch(&mut state, map, batch, ready.iter().copied());
+    assert!(state.is_none());
+    set_miss(batch, true);
+    record_batch(&mut state, map, batch, ready.iter().copied());
+    let history = state.as_ref().unwrap();
+    assert_eq!(history.filled, ready.len());
+    assert_eq!(history.remaining, FOLLOW_BLOCKS - ready.len());
+    let second = batch.requests[ready[1]];
+    assert_eq!(
+        history.offsets[1],
+        u64::from(second.piece) * map.piece_length + u64::from(second.begin)
+    );
+    set_miss(batch, false);
+    for _ in ready.len()..FOLLOW_BLOCKS - 1 {
+        record_batch(&mut state, map, batch, std::iter::once(ready[0]));
+    }
+    assert_eq!(state.as_ref().unwrap().remaining, 1);
+    record_batch(&mut state, map, batch, std::iter::once(ready[0]));
+    let history = state.as_ref().unwrap();
+    assert_eq!(history.remaining, 0);
+    assert_eq!(history.filled, 0);
+    record_batch(&mut state, map, batch, ready.iter().copied());
+    assert_eq!(state.unwrap().filled, 0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

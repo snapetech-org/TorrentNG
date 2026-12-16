@@ -42,7 +42,7 @@ def receive(sock, deadline, pending, discarded, output):
     raise TimeoutError("Peer stalled while shrinking the request window")
 
 
-def exercise(sock, source, deadline):
+def exercise(sock, source, deadline, split_refill=False):
     def reference(index):
         return source[index * seed.BLOCK:(index + 1) * seed.BLOCK]
 
@@ -54,7 +54,16 @@ def exercise(sock, source, deadline):
         # This speculative block isn't needed until the final serial phase.
         # The other 31 requests must remain live after a short standalone cancel.
         spare = SERIAL_START + turn
-        sock.sendall(b"".join(trace.request(i) for i in [*pending, spare]))
+        requests = [*pending, spare]
+        if split_refill:
+            # Leave a second group outstanding, then refill while the
+            # peer is consuming the first response. Send no more requests
+            # until both halves have drained, even after the lone cancel.
+            first = WINDOW // 2
+            sock.sendall(b"".join(trace.request(i) for i in requests[:first]))
+            receive(sock, deadline, pending, {}, output)
+            requests = requests[first:]
+        sock.sendall(b"".join(trace.request(i) for i in requests))
         receive(sock, deadline, pending, {}, output)
         cancelled[spare] = reference(spare)
         sock.sendall(trace.request(spare, cancel=True))
@@ -96,24 +105,30 @@ def trial(args, root):
            "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid"}
     if args.rcvlowat is not None:
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
+    # At 8 MiB/s two peers earn eight blocks per paced group. Each
+    # half-window therefore spans two groups even on the widest policy.
+    limit = 8 if args.split_refill else 16
     item = seed.start_client(("shrink", "torrentngd", str(args.daemon)), root, payload.parent,
                              torrent, ih, 30, env_overrides=env, client_cpus=args.client_cpus,
-                             upload_limit=16 * trace.MIB)
+                             upload_limit=limit * trace.MIB)
     child = item["process"]
     try:
         deadline = time.monotonic() + 30
         # A second registered receiver keeps automatic shared pacing eligible.
         with closing(trace.connect(item, ih, SIZE // seed.PIECE, 0, deadline)), \
                 closing(trace.connect(item, ih, SIZE // seed.PIECE, 1, deadline)) as peer:
-            result = exercise(peer, source, deadline)
+            result = exercise(peer, source, deadline, args.split_refill)
         storage_delta(item)
         with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
             counters = wake_totals(log, 1)
+        if args.split_refill and not counters["grant_waits"]:
+            raise RuntimeError("No shared rate wait exercised")
         if args.rcvlowat is not None and not counters["lowat_armed"]:
             raise RuntimeError("No receive threshold exercised")
         if digest != result["sha256"] or child.poll() is not None:
             raise RuntimeError("Bad hash or unexpected daemon exit")
-        return dict(result, seed=args.seed, rcvlowat=args.rcvlowat, wake_stats=counters,
+        return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
+                    rcvlowat=args.rcvlowat, wake_stats=counters,
                     binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
     finally:
         child.terminate()
@@ -132,6 +147,8 @@ if __name__ == "__main__":
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--seed", type=int, default=971221)
     parser.add_argument("--client-cpus", default="1-4")
+    parser.add_argument("--split-refill", action="store_true",
+                        help="Split each full window into two bursts with no trailing wake request")
     parser.add_argument("--rcvlowat", type=int, choices=(4, 8))
     options = parser.parse_args()
     options.daemon = options.daemon.resolve(strict=True)

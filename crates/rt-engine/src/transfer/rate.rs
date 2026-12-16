@@ -530,6 +530,12 @@ impl RateTree {
         self.clear_waiting_for(peer_id, WaitOwner::Sync)
     }
 
+    /// Convert a blocked probe to an owned wait under the same tree
+    /// lock. No balance, peer rank or policy may change in between.
+    pub(crate) fn park_demand(&mut self, peer: RatePeerId, id: u64, until: Nanos) {
+        self.set_waiting_for(peer, WaitOwner::Demand(id), until);
+    }
+
     /// Retire one asynchronous admission's demand without clearing sibling
     /// waiters owned by concurrent requests from the same peer.
     pub fn retire_demand(&mut self, peer_id: RatePeerId, demand_id: u64) -> bool {
