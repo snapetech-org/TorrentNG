@@ -1,0 +1,47 @@
+{
+  "source_tree_for_recheck_script": "4ce3b94189ed98b0baa08570aab5f1b62653a94c",
+  "rust_source": "e1b996b2e143b33fb5385791e3e47545c38977bb",
+  "packages": [
+    "rt-engine",
+    "rt-storage",
+    "rt-peer-wire",
+    "rt-session",
+    "rt-db",
+    "rt-api-qbit",
+    "torrentngd"
+  ],
+  "rust_passed": 1647,
+  "rust_ignored": 2,
+  "rust_failed": 0,
+  "ignored": [
+    "codec::tests::benchmark_direct_encode_against_owned_encode",
+    "tests::panic_hook_child_entrypoint"
+  ],
+  "clippy": "passed with -D warnings",
+  "diagnostics_clippy": "rt-storage with seed-diagnostics, passed with -D warnings",
+  "format": "passed",
+  "python_passed": 201,
+  "interoperability": [
+    {
+      "build": "seed",
+      "libtorrent": "2.0.11.0",
+      "passed": 11
+    },
+    {
+      "build": "seed",
+      "libtorrent": "2.1.3.0",
+      "passed": 11
+    },
+    {
+      "build": "retry",
+      "libtorrent": "2.0.11.0",
+      "passed": 11
+    },
+    {
+      "build": "retry",
+      "libtorrent": "2.1.3.0",
+      "passed": 11
+    }
+  ],
+  "scored_trials": 14
+}

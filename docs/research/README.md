@@ -5,6 +5,17 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 16 memory baseline and storage recovery
+
+The [224-transfer comparison](seed-baseline-20261216.md) reran the
+archived compact executable alongside current TorrentNG and rTorrent.
+With eight-block reads and an eight-frame threshold the latest
+packed daemon came within 1.18% of the archive's warm PSS. It used
+9.9% more PSS and 9.0% less RSS than rTorrent in that series. The
+shared cap remains the largest CPU gap. Keep single-probe recovery
+and the extra text release off. The [comparison procedure](../seed-efficiency-pipeline.md)
+can check absolute memory, the prior build and rTorrent independently.
+
 ## December 16 deferred timer retest
 
 The [timer follow-up](seed-timers-20261216.md) compared three ordinary

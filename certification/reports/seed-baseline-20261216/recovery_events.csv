@@ -1,0 +1,7 @@
+case,position,label,attempts,hits,resumed,max_probe_us
+17,1,repeat,0,0,0,
+17,2,retry,0,0,0,
+12,1,repeat,0,0,0,
+12,2,retry,0,0,0,
+11,1,retry,0,0,0,
+11,2,repeat,0,0,0,

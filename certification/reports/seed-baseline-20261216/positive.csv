@@ -1,0 +1,4 @@
+launch,arm,delays,attempts,full_hits,resumed
+1,retry,64,4,4,1
+2,small,48,0,0,0
+3,retry,64,4,4,0
