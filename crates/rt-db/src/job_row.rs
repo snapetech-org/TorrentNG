@@ -479,8 +479,28 @@ pub fn get_job(conn: &Connection, job_id: &str) -> Result<JobRow, DbError> {
     })
 }
 
+// Keep the cheap index probe, the bounded read and the statistics query in sync.
+macro_rules! active_jobs_sql {
+    ($select:literal, $tail:literal) => {
+        concat!(
+            $select,
+            " FROM jobs WHERE state IN ('queued', 'running', 'paused', 'cancelling', 'commit_pending')",
+            $tail
+        )
+    };
+}
+
 pub fn list_active_jobs(conn: &Connection) -> Result<Vec<JobRow>, DbError> {
-    let mut stmt = conn.prepare(
+    // The window functions below allocate temporary tables even for an empty
+    // queue. Cache the statement only. Every poll still reads the current DB.
+    let has_active: bool = conn
+        .prepare_cached(active_jobs_sql!("SELECT EXISTS(SELECT 1", ")"))?
+        .query_row([], |row| row.get(0))?;
+    if !has_active {
+        return Ok(Vec::new());
+    }
+
+    let mut stmt = conn.prepare_cached(active_jobs_sql!(
         "SELECT job_id, kind, state, dry_run, affected_torrents, total, done,
                 checkpoint, file_index, piece_index, byte_offset, verified_bytes,
                 invalid_pieces, error, created_at, started_at, updated_at, finished_at,
@@ -492,12 +512,9 @@ pub fn list_active_jobs(conn: &Connection) -> Result<Vec<JobRow>, DbError> {
                     COALESCE(length(CAST(affected_torrents AS BLOB)), 0) +
                     COALESCE(length(CAST(invalid_pieces AS BLOB)), 0) +
                     COALESCE(length(CAST(error AS BLOB)), 0)
-                ) OVER (), 0) AS result_bytes
-         FROM jobs
-         WHERE state IN ('queued', 'running', 'paused', 'cancelling', 'commit_pending')
-         ORDER BY updated_at DESC
-         LIMIT ?1",
-    )?;
+                ) OVER (), 0) AS result_bytes",
+        " ORDER BY updated_at DESC LIMIT ?1"
+    ))?;
     let mut rows = stmt.query(params![MAX_JOB_RESULT_ITEMS as i64])?;
     let Some(first) = rows.next()? else {
         return Ok(Vec::new());
@@ -576,13 +593,9 @@ fn validate_job_result_window(row: &Row<'_>) -> Result<usize, DbError> {
 /// Count non-terminal jobs without materializing their payloads. This is the
 /// hot-path counterpart to `list_active_jobs`, used by engine statistics.
 pub fn count_active_jobs(conn: &Connection) -> Result<u64, DbError> {
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*)
-         FROM jobs
-         WHERE state IN ('queued', 'running', 'paused', 'cancelling', 'commit_pending')",
-        [],
-        |row| row.get(0),
-    )?;
+    let count: i64 = conn
+        .prepare_cached(active_jobs_sql!("SELECT COUNT(*)", ""))?
+        .query_row([], |row| row.get(0))?;
     Ok(count.max(0) as u64)
 }
 
@@ -647,6 +660,32 @@ mod tests {
         assert_eq!(fetched.state, "running");
         assert_eq!(fetched.checkpoint, 50);
         assert_eq!(fetched.verified_bytes, 4096);
+    }
+
+    #[test]
+    fn empty_queue_probe_observes_each_transition_and_propagates_errors() {
+        let conn = setup();
+        let mut job = sample();
+        for state in [
+            "queued",
+            "running",
+            "paused",
+            "cancelling",
+            "commit_pending",
+        ] {
+            assert!(list_active_jobs(&conn).unwrap().is_empty());
+            assert_eq!(count_active_jobs(&conn).unwrap(), 0);
+            job.state = state.into();
+            upsert_job(&conn, &job).unwrap();
+            assert_eq!(count_active_jobs(&conn).unwrap(), 1);
+            let active = list_active_jobs(&conn).unwrap();
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0].state, state);
+            job.state = "completed".into();
+            upsert_job(&conn, &job).unwrap();
+        }
+        conn.execute("DROP TABLE jobs", []).unwrap();
+        assert!(list_active_jobs(&conn).is_err());
     }
 
     #[test]
