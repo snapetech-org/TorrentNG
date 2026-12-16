@@ -224,6 +224,32 @@ command leaves existing installation, release and PGO workflows alone.
 Use the normal link as a control when measuring CPU, peak PSS and
 transfer speed. Retrain whenever the code or toolchain changes.
 
+Compare the two links on loopback with Python 3.11+, Linux procfs,
+`taskset` and at least two available CPUs. Choose a new output directory
+without spaces on a filesystem that permits executable files. To include
+a third client using a disposable configuration, install `defusedxml==0.7.1`
+in the Python environment and supply the optional rTorrent path.
+
+```sh
+python3 scripts/compare_compact_seed.py target/my-packed-build --output /var/tmp/seed-short
+python3 scripts/compare_compact_seed.py target/my-packed-build --output /var/tmp/seed-capped \
+  --workload capped --rtorrent /usr/bin/rtorrent --repeats 4 --tuned
+```
+
+The default is six rounds of four receivers with 16 MiB each and a
+shared 16 MiB/s limit. `capped` uses 64 MiB each at the same limit.
+`warm` uses one uncapped receiver with 512 MiB and randomized requests.
+`--tuned` applies the experimental upload options to both TorrentNG links
+and adds text reclaim for the warm run. Add `--device-counters` only
+when the output filesystem has an entry in `/proc/diskstats`.
+
+The runner checks both executable hashes before launching private
+copies, uses separate CPU sets for clients and receivers and preserves
+completed records in `raw.jsonl`. Only a complete, verified set produces
+`results.json`. Inspect the paired ratios and win counts as well as the
+individual medians. A ratio below one favors the compact build for CPU,
+peak PSS and request latency. Higher throughput is better.
+
 ### PGO and code placement
 
 The code-placement experiment uses LLVM BOLT to learn a function order and LLD

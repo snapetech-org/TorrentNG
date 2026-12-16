@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_compact_seed as compact
+import compare_compact_seed as compare
 import native_seed_function_order as layout
 import seed_layout_pair as pair
 from seed_efficiency_tools import sha256
@@ -599,6 +600,85 @@ class CompactSeedTests(unittest.TestCase):
                 compact.build(exe.parent, "bolt", "merge")
         self.assertEqual(len(drivers), 2)
         self.assertTrue(all(not driver.exists() for driver in drivers))
+
+
+class LocalComparisonTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name in ("ordinary", "torrentngd"):
+            executable = self.root / name
+            executable.write_bytes(name.encode())
+            executable.chmod(0o700)
+        self.manifest = dict(format="torrentng-compact-seed-v1",
+                             ordinary_sha256=sha256(self.root / "ordinary"),
+                             sha256=sha256(self.root / "torrentngd"))
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+
+    def test_distinct_allowed_cpu_groups(self):
+        self.assertEqual(compare.cpu_sets({8, 2}), ("2", "8"))
+        self.assertEqual(compare.cpu_sets(range(9)), ("1,2,3,4", "5,6,7,8"))
+        with self.assertRaises(ValueError):
+            compare.cpu_sets([1])
+
+    def test_manifest_pins_both_daemons(self):
+        self.assertEqual(compare.check_build(self.root)[1], self.manifest)
+        for name in ("ordinary", "torrentngd"):
+            exe = self.root / name
+            exe.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                compare.check_build(self.root)
+            exe.write_bytes(name.encode())
+
+    def test_check_rtorrent_dependency_before_launch(self):
+        from argparse import Namespace
+        args = Namespace(build=self.root, repeats=1, rtorrent=self.root / "rtorrent")
+        with patch.object(compare, "find_spec", return_value=None):
+            with self.assertRaisesRegex(ValueError, "defusedxml"):
+                compare.compare(args)
+
+    def test_apply_tuning_to_both_links_and_only_them(self):
+        for label in ("compact", "ordinary"):
+            for case in (12, 14, 17):
+                self.assertEqual(len(compare.client_options(label, "exe", case, False)), 2)
+                opts = compare.client_options(label, "exe", case, True)
+                self.assertIn("--hybrid-nowait", opts)
+                self.assertIn(f"{label}=16", opts)
+                self.assertEqual("--text-reclaim" in opts, case == 12)
+        self.assertEqual(compare.client_options("rt", "exe", 12, True), ["--client", "rt=rtorrent:exe"])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
+    def test_reject_changed_copy_or_row_and_keep_failed_run(self):
+        from argparse import Namespace
+        args = Namespace(build=self.root, workload="short", rtorrent=None, tuned=False,
+                         repeats=1, output=self.root / "trial", device_counters=False)
+        def fake_sweep(cmd, check):
+            for label in ("compact", "ordinary"):
+                arg = next(s for s in cmd if s.startswith(label + "="))
+                exe = Path(arg.split(":", 1)[1])
+                self.assertEqual(exe.parent.name, label)
+                self.assertTrue(exe.is_relative_to(args.output))
+            (args.output / "raw.jsonl").write_text('{"client":"compact","binary_sha256":"wrong"}\n')
+
+        with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
+                patch.object(compare.subprocess, "run", side_effect=fake_sweep) as run:
+            args.output = self.root / "unexpected\ncommand"
+            with self.assertRaisesRegex(ValueError, "simple output path"):
+                compare.compare(args)
+            self.assertFalse(args.output.exists())
+            args.output = self.root / "trial"
+            with patch.object(compare, "private_executable", return_value=("copy", "changed")):
+                with self.assertRaisesRegex(ValueError, "changed while preparing"):
+                    compare.compare(args)
+                run.assert_not_called()
+            args.output = self.root / "trial2"
+            with self.assertRaisesRegex(ValueError, "unexpected executable"):
+                compare.compare(args)
+            self.assertEqual(list(args.output.iterdir()), [args.output / "raw.jsonl"])
+            with self.assertRaises(FileExistsError):
+                compare.compare(args)
+            run.assert_called_once()
 
 
 if __name__ == "__main__":
