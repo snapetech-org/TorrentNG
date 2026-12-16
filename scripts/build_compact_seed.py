@@ -16,7 +16,7 @@ from seed_layout_pair import verify_packed
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def training_env(env, folder, bolt, merge, cpus, packed, parts=2):
+def training_env(env, folder, bolt, merge, cpus, packed, parts=2, train_recheck=False):
     # The linker accepts existing orders for other experiments. This command
     # always trains its own planner and never inherits a previous order.
     child = {k: v for k, v in env.items() if not k.startswith("TNG_LAYOUT_")}
@@ -25,10 +25,12 @@ def training_env(env, folder, bolt, merge, cpus, packed, parts=2):
                  TNG_LAYOUT_RELR="1" if packed else "0")
     if cpus:
         child["TNG_LAYOUT_CPUS"] = cpus
+    if train_recheck:
+        child["TNG_LAYOUT_TRAIN_RECHECK"] = "1"
     return child
 
 
-def check_links(pair, packed, parts=2):
+def check_links(pair, packed, parts=2, train_recheck=False):
     record = json.loads((pair / "comparison.json").read_text())
     order = pair / "training/function-order.txt"
     profile = json.loads(order.with_suffix(".txt.manifest.json").read_text())
@@ -47,6 +49,19 @@ def check_links(pair, packed, parts=2):
             or record[chosen + "_sha256"] != sha256(pair / chosen)
             or record["ordinary_sha256"] != sha256(pair / "ordinary")):
         raise ValueError("Incomplete or inconsistent fresh layout comparison")
+    for index, partition in enumerate(profile["partitions"]):
+        if ("recheck" in partition) != train_recheck:
+            raise ValueError("Unexpected recheck training profile")
+        if train_recheck:
+            check = partition["recheck"]
+            folder = pair / "training" / f"part-{index}"
+            if (check.get("native_listing") is not True or check.get("mib") != 32
+                    or check.get("backend_bytes") != 32 * 2**20
+                    or check.get("parent_sha256") != sha256(folder / "seed.fdata")
+                    or partition.get("profile_sha256") != sha256(folder / "with-recheck.fdata")
+                    or check.get("recheck_sha256") not in {sha256(p) for p in (folder / "raw").glob("*.fdata*")
+                                                          if p.stat().st_size}):
+                raise ValueError("Incomplete recheck training profile")
     if packed:
         verify_packed(pair / chosen)
     return chosen, record
@@ -59,7 +74,7 @@ def daemon_version(path):
     return version
 
 
-def build(output, bolt, merge, cpus=None, packed=False, target=None, parts=2):
+def build(output, bolt, merge, cpus=None, packed=False, target=None, parts=2, train_recheck=False):
     if not 1 <= parts <= 16:
         raise ValueError("Use 1 to 16 training partitions")
     if not sys.platform.startswith("linux") or platform.machine() != "x86_64":
@@ -80,12 +95,12 @@ def build(output, bolt, merge, cpus=None, packed=False, target=None, parts=2):
         # executable path forces this final link even on a warm target.
         driver = stage / "cc"
         driver.symlink_to(ROOT / "scripts/seed_layout_pair.py")
-        env = training_env(os.environ, pair, bolt, merge, cpus, packed, parts)
+        env = training_env(os.environ, pair, bolt, merge, cpus, packed, parts, train_recheck)
         subprocess.run(["cargo", "rustc", "--locked", "--release", "--target-dir",
                         str(target.absolute() if target else ROOT / "target/seed-compact"),
                         "-p", "torrentngd", "--bin", "torrentngd", "--", "-C", f"linker={driver}"],
                        cwd=ROOT, env=env, check=True)
-        chosen, record = check_links(pair, packed, parts)
+        chosen, record = check_links(pair, packed, parts, train_recheck)
         version = daemon_version(pair / chosen)
         if version != daemon_version(pair / "ordinary"):
             raise ValueError("Ordinary and compact versions differ")
@@ -100,6 +115,8 @@ def build(output, bolt, merge, cpus=None, packed=False, target=None, parts=2):
                         workspace_digest=digest, rustc=command("rustc", "-Vv"),
                         version=version, link=chosen, sha256=record[chosen + "_sha256"],
                         ordinary_sha256=record["ordinary_sha256"], scope="Local experiment")
+        if train_recheck:
+            manifest["train_recheck"] = True
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         # Publish the usable filename last, only after every check passed.
         (pair / chosen).rename(output / "torrentngd")
@@ -117,10 +134,12 @@ def main():
                         help="Split BOLT instrumentation into 1–16 passes to reduce peak build memory")
     parser.add_argument("--pack-relocations", action="store_true",
                         help="Also use ELF RELR, requiring a compatible GNU loader on the destination")
+    parser.add_argument("--train-recheck", action="store_true",
+                        help="Include a native listing and a full verified recheck in every training pass")
     args = parser.parse_args()
     try:
         binary = build(args.output, args.bolt, args.merge_fdata, args.client_cpus,
-                       args.pack_relocations, args.target_dir, args.parts)
+                       args.pack_relocations, args.target_dir, args.parts, args.train_recheck)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Compact build failed: {error}\n")
     print(binary)

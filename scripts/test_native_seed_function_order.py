@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_compact_seed as compact
@@ -96,8 +96,9 @@ class FunctionOrderTests(unittest.TestCase):
             bits = bytes([any("symbol-ordering-file" in flag for flag in argv),
                           "-Wl,-z,pack-relative-relocs" in argv, "-Wl,--emit-relocs" in argv])
             dest.write_bytes(bits)
-        def train(planner, folder, bolt, merge, cpus, count, train_removal):
+        def train(planner, folder, bolt, merge, cpus, count, train_removal, train_recheck):
             self.assertTrue(train_removal)
+            self.assertTrue(train_recheck)
             self.assertEqual(count, 2)
             self.assertEqual(planner.read_bytes(), bytes([0, 0, 1]))
             metadata = json.loads(self.sidecar.read_text())
@@ -110,7 +111,7 @@ class FunctionOrderTests(unittest.TestCase):
                 patch.object(pair.subprocess, "check_output", side_effect=inspect), \
                 patch.object(pair.subprocess, "run", side_effect=link), \
                 patch.object(layout, "train_exact", side_effect=train):
-            pair.link_pair(args, None, out, train_parts=2, packed=True, train_removal=True)
+            pair.link_pair(args, None, out, train_parts=2, packed=True, train_removal=True, train_recheck=True)
         for ordered, name in enumerate(["ordinary", "ordered"]):
             self.assertEqual((out / name).read_bytes(), bytes([ordered, 0, 0]))
             self.assertEqual((out / (name + "-relr")).read_bytes(), bytes([ordered, 1, 0]))
@@ -163,31 +164,61 @@ class FunctionOrderTests(unittest.TestCase):
                 pair.link_pair(args, self.order, self.root / "stale")
             self.assertFalse((self.root / "stale/ordered").exists())
 
-    def test_exact_layout_merges_and_identifies_every_removal_profile(self):
+    def test_exact_layout_merges_and_identifies_each_control_profile(self):
         def tool(argv, **kwargs):
             if "--no-threads" in argv:
                 order = next(a.split("=", 1)[1] for a in argv if a.startswith("-generate-function-order="))
                 Path(order).write_text("main\nsecond\n")
             else:
-                self.assertEqual([Path(p).name for p in argv[1:]], ["both", "both"])
+                self.assertEqual([Path(p).name for p in argv[1:]], ["recheck", "recheck"])
                 kwargs["stdout"].write("merged")
 
-        def detach(run, binary, folder, cpus, profile, merge):
-            combined = folder / "both"
-            combined.write_text("transfer and removal")
+        def control(run, binary, folder, cpus, profile, merge, action):
+            combined = folder / action
+            combined.write_text(profile.read_text() + action)
             return combined, {"parent_sha256": sha256(profile)}
 
         with patch.object(layout, "command", return_value="0001 T main\n0002 T second\n"), \
                 patch.object(layout, "collect_profile", return_value=(self.binary, self.profile)), \
-                patch.object(layout, "merge_detach", side_effect=detach) as extra, \
+                patch.object(layout, "merge_control", side_effect=control) as extra, \
                 patch.object(layout.subprocess, "run", side_effect=tool):
             order = layout.train_exact(self.binary, self.root / "new", str(self.bolt), str(self.bolt),
-                                       "1-4", 2, train_removal=True)
-        self.assertEqual(extra.call_count, 2)
+                                       "1-4", 2, train_removal=True, train_recheck=True)
+        self.assertEqual(extra.call_count, 4)
         record = json.loads(Path(str(order) + ".manifest.json").read_text())
         for index, part in enumerate(record["partitions"]):
             self.assertEqual(part["detach"]["parent_sha256"], sha256(self.profile))
-            self.assertEqual(part["profile_sha256"], sha256(order.parent / f"part-{index}" / "both"))
+            folder = order.parent / f"part-{index}"
+            self.assertEqual(part["recheck"]["parent_sha256"], sha256(folder / "detach"))
+            self.assertEqual(part["profile_sha256"], sha256(folder / "recheck"))
+
+    def test_recheck_training_requires_the_list_and_exact_reads_and_always_stops(self):
+        import native_seed_cpu_ram_probe as seed
+        import native_seed_recheck as checks
+        import native_seed_sweep as sweep
+        size = 32 * 2**20
+        for delta in (-1, 0, 1):
+            proc, log = Mock(returncode=0), Mock()
+            item = dict(process=proc, log=log, api_port=123)
+            with patch.object(seed, "make_fixture", return_value=(self.binary, None, b"key", "abc")), \
+                    patch.object(seed, "start_client", return_value=item), \
+                    patch.object(checks, "prime_native") as listing, patch.object(checks, "recheck") as check, \
+                    patch.object(sweep, "storage_delta", return_value={"backend_bytes_read_total": size+delta}), \
+                    patch.object(layout, "sha256", return_value="abc"):
+                args = (self.binary, self.root, "1-4", "recheck")
+                if delta:
+                    with self.assertRaisesRegex(RuntimeError, "Backend reads"):
+                        layout.train_control(*args)
+                else:
+                    proof = layout.train_control(*args)
+                    self.assertTrue(proof["native_listing"])
+                    self.assertEqual(proof["backend_bytes"], size)
+                listing.assert_called_once_with(123, b"key")
+                check.assert_called_once_with(item, b"key", size)
+                proc.terminate.assert_called_once()
+                log.close.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "Recheck profiling"):
+            pair.link_pair([], self.order, self.root / "candidate", train_recheck=True)
 
     def test_removal_profile_requires_fresh_single_nonempty_sample(self):
         raw = self.root / "raw"
@@ -208,13 +239,13 @@ class FunctionOrderTests(unittest.TestCase):
         for n, files in enumerate(([], [""], ["a", "b"], ["detach"])):
             for path in raw.glob("extra*"):
                 path.unlink()
-            with patch.object(layout, "train_detach", side_effect=train(files)):
-                args = (merge, self.binary, self.root, None, self.profile, "merge")
+            with patch.object(layout, "train_control", side_effect=train(files)):
+                args = (merge, self.binary, self.root, None, self.profile, "merge", "detach")
                 if n < 3:
                     with self.assertRaises(ValueError):
-                        layout.merge_detach(*args)
+                        layout.merge_control(*args)
                 else:
-                    profile, meta = layout.merge_detach(*args)
+                    profile, meta = layout.merge_control(*args)
                     self.assertEqual(profile.read_text(), "combined")
                     self.assertEqual(meta["parent_sha256"], sha256(self.profile))
                     self.assertEqual(meta["removal_sha256"], sha256(raw / "extra.fdata.0"))
@@ -569,6 +600,33 @@ class CompactSeedTests(unittest.TestCase):
                                    TNG_LAYOUT_PAIR=str(self.pair), TNG_LAYOUT_TRAIN_PARTS="2",
                                    TNG_LAYOUT_RELR="0"))
         self.assertEqual(source["TNG_LAYOUT_ORDER"], "old")
+
+    def test_optional_recheck_requires_matching_fresh_profiles_in_every_partition(self):
+        inherited = {"TNG_LAYOUT_TRAIN_RECHECK": "1"}
+        ordinary = compact.training_env(inherited, self.pair, "bolt", "merge", None, False)
+        self.assertNotIn("TNG_LAYOUT_TRAIN_RECHECK", ordinary)
+        active = compact.training_env({}, self.pair, "bolt", "merge", None, False, train_recheck=True)
+        self.assertEqual(active["TNG_LAYOUT_TRAIN_RECHECK"], "1")
+        sidecar = self.training / "function-order.txt.manifest.json"
+        profile = json.loads(sidecar.read_text())
+        for i, entry in enumerate(profile["partitions"]):
+            with self.assertRaisesRegex(ValueError, "Unexpected recheck"):
+                compact.check_links(self.pair, False, train_recheck=True)
+            folder = self.training / f"part-{i}"
+            (folder / "raw").mkdir(parents=True)
+            for path in ("seed.fdata", "with-recheck.fdata", "raw/profile.fdata.1"):
+                (folder / path).write_text(path + str(i))
+            entry.update(profile_sha256=sha256(folder / "with-recheck.fdata"),
+                         recheck=dict(mib=32, native_listing=True, backend_bytes=32 * 2**20,
+                                      parent_sha256=sha256(folder / "seed.fdata"),
+                                      recheck_sha256=sha256(folder / "raw/profile.fdata.1")))
+            sidecar.write_text(json.dumps(profile))
+        compact.check_links(self.pair, False, train_recheck=True)
+        with self.assertRaisesRegex(ValueError, "Unexpected recheck"):
+            compact.check_links(self.pair, False)
+        (self.training / "part-0/raw/profile.fdata.1").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "Incomplete recheck"):
+            compact.check_links(self.pair, False, train_recheck=True)
 
     def test_compact_training_requires_exact_partition_count(self):
         env = compact.training_env({"TNG_LAYOUT_TRAIN_PARTS": "2"}, self.pair,

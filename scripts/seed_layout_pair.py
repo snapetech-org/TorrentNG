@@ -50,7 +50,9 @@ def verify_packed(binary):
         raise ValueError("Packed comparison needs RELR and the GNU loader ABI marker")
 
 
-def link_pair(args, order, output, train_parts=None, packed=False, train_removal=False):
+def link_pair(args, order, output, train_parts=None, packed=False, train_removal=False, train_recheck=False):
+    if train_recheck and train_parts is None:
+        raise ValueError("Recheck profiling requires training the current link")
     if train_removal and train_parts is None:
         raise ValueError("Removal profiling requires training the current link")
     if (order is None) == (train_parts is None):
@@ -98,7 +100,7 @@ def link_pair(args, order, output, train_parts=None, packed=False, train_removal
         order = train_exact(planner, output / "training",
                             os.environ.get("TNG_LAYOUT_BOLT", "llvm-bolt-20"),
                             os.environ.get("TNG_LAYOUT_MERGE", "merge-fdata-20"),
-                            os.environ.get("TNG_LAYOUT_CPUS"), train_parts, train_removal)
+                            os.environ.get("TNG_LAYOUT_CPUS"), train_parts, train_removal, train_recheck)
     table = subprocess.check_output(["nm", "--defined-only", regular], text=True)
     ranked, record = select(order, table)
     if record["required_planner_sha256"]:
@@ -138,4 +140,5 @@ if __name__ == "__main__":
     parts = os.environ.get("TNG_LAYOUT_TRAIN_PARTS")
     link_pair(sys.argv[1:], Path(existing) if existing else None,
               Path(os.environ["TNG_LAYOUT_PAIR"]), int(parts) if parts else None,
-              os.environ.get("TNG_LAYOUT_RELR") == "1", os.environ.get("TNG_LAYOUT_TRAIN_DETACH") == "1")
+              os.environ.get("TNG_LAYOUT_RELR") == "1", os.environ.get("TNG_LAYOUT_TRAIN_DETACH") == "1",
+              os.environ.get("TNG_LAYOUT_TRAIN_RECHECK") == "1")

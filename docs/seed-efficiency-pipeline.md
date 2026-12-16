@@ -252,6 +252,26 @@ completed records in `raw.jsonl`. Only a complete, verified set produces
 individual medians. A ratio below one favors the compact build for CPU,
 peak PSS and request latency. Higher throughput is better.
 
+### Train the layout on a native listing and a full recheck
+
+For an optional memory experiment, repeat the compact build with
+`--train-recheck` in a separate output directory. Use the same compiler,
+source, partition count and packing options. Compare the ordinary and
+planner hashes across builds before attributing any change to layout.
+
+Each partition gets one extra instrumented daemon and a fresh 32 MiB
+fixture. After import, the trainer requests the native list, issues a
+native recheck, waits for seeding, verifies the exact backend read count
+and checks the payload hash. It requires one new nonempty BOLT profile.
+The per-partition `recheck` record in `function-order.txt.manifest.json`
+identifies the prior transfer profile and the added sample. The compact
+builder verifies the profile hashes before publishing the new executable.
+
+Use the [recheck procedure](#separate-recheck-commands-and-the-first-native-listing)
+to measure both layouts on independent data. Compare first-use memory,
+memory after serving the file and the ordinary warm and capped workloads.
+The option changes the link order and adds no recheck to the running service.
+
 ### Keep the low-memory seeding baseline comparable
 
 Use the same packed profile for the warm and capped headline comparisons.
