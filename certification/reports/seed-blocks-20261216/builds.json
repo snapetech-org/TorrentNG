@@ -1,0 +1,68 @@
+{
+  "allocator": "system",
+  "control_source": {
+    "base": "e6e3eb318462ad5f53e0b56fcdbcafa56483be3c",
+    "patch_sha256": "4978a75270277d76911ee0a76c635e60caf87307dbe3f0c4a5154a38ddadeb8f",
+    "paths": [
+      "crates/rt-engine/src/torrent_task.rs",
+      "crates/rt-engine/src/torrent_task/upload_pipeline.rs"
+    ],
+    "restore_files_from": "55bd764"
+  },
+  "counters": "Separate glibc allocation requests and separate Linux scatter timing, excluded from scores",
+  "daemon_cpus": "1-4",
+  "filesystem": "ext4",
+  "flags": "CXXFLAGS=-O2 -g0, CFLAGS=-O2 -g0, --disable-static --disable-debug, --with-xmlrpc-tinyxml2 (client only)",
+  "gxx": "Debian 14.2.0-19",
+  "harness_cpus": "5-8",
+  "layout": {
+    "defined_text": 38943,
+    "format": "torrentng-layout-comparison-v1",
+    "loader_abi": "GLIBC_ABI_DT_RELR",
+    "matched": 7714,
+    "ordered-relr_sha256": "ab983690cb6e85e22f28aeb45252a08ecc9bfb266eca0d5c1302ba63f105c82c",
+    "ordered_sha256": "111c4570dd79f36f0432bfde00ed591ad069f387afe3a347c17ff673bc2543be",
+    "ordinary-relr_sha256": "b301b14f2726ec516c42ea30262b422adebb3997290424289a5ccde2e261db55",
+    "ordinary_sha256": "8463809c7bcf88d01568aa63f4ddedd6766f7a99bbdcb15248e04c965ae4613b",
+    "planner_commit": null,
+    "planner_order_sha256": "4217d13ce487e33fa18e819c0976f9a0de8e91c5d61a831d009d752c6eb95a81",
+    "ranked": 7714,
+    "required_planner_sha256": "2b5722721ef12fbab696dbd81b7774d0f80b74ffbadd0d9c88e6dcc95f159c54",
+    "scope": "Exploratory same-object comparison only",
+    "selected_sha256": "4217d13ce487e33fa18e819c0976f9a0de8e91c5d61a831d009d752c6eb95a81"
+  },
+  "layout_training": "Two BOLT partitions, five training fixtures each, same compiler objects, bundled LLD",
+  "linux": "6.18.64 x86_64",
+  "meter_only": "--features torrentngd/seed-diagnostics",
+  "revision": {
+    "baseline": "3b77ded8400dca975bca5d251b3762fed2d45a18",
+    "control": "e6e3eb318462ad5f53e0b56fcdbcafa56483be3c + control.patch",
+    "libtorrent": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+    "meter": "31cbebe069d918b44325b87fab54d0754f097faa",
+    "ordered": "31cbebe069d918b44325b87fab54d0754f097faa",
+    "ordinary": "31cbebe069d918b44325b87fab54d0754f097faa",
+    "ordinary_relr": "31cbebe069d918b44325b87fab54d0754f097faa",
+    "packed": "31cbebe069d918b44325b87fab54d0754f097faa",
+    "reuse": "0297d45bdf851b1335840f48f326d87c99e2aa51",
+    "rt": "0c23d278a7838402d4cec9689bf71e051332be67",
+    "slots": "a87acf8a1cd48d974847a861200d152154485626",
+    "v2tail": "e6e3eb318462ad5f53e0b56fcdbcafa56483be3c"
+  },
+  "rtorrent": "rakshasa/rtorrent v0.16.28, rakshasa/libtorrent v0.16.28",
+  "rustc": "1.100.0 (0ef1bc386 2026-11-09)",
+  "sha256": {
+    "baseline": "5e4bc88c848468c2c7a581ed03951a6abd284755e415b50dd502e1f8184587b4",
+    "control": "b4a6a83582edb1b40196835b38dd68a7945ef49384d966c16d847dd808ed7811",
+    "libtorrent": "992c95456600105213e5b19ffec079311fcb1b2de4faed943a4e98db4507a9d7",
+    "meter": "aacef505c8abe4345cf0eadd08f297e8560c954e1355d302aae8e0b4a1b29f07",
+    "ordered": "111c4570dd79f36f0432bfde00ed591ad069f387afe3a347c17ff673bc2543be",
+    "ordinary": "8463809c7bcf88d01568aa63f4ddedd6766f7a99bbdcb15248e04c965ae4613b",
+    "ordinary_relr": "b301b14f2726ec516c42ea30262b422adebb3997290424289a5ccde2e261db55",
+    "packed": "ab983690cb6e85e22f28aeb45252a08ecc9bfb266eca0d5c1302ba63f105c82c",
+    "reuse": "3ea624da1c945544db4cc83a427cb7ee4f3659a67eeace917a06bf678dad16c6",
+    "rt": "edfcb0d1956dbfeed9f98711e5e70543a5b7a03d0db4ef6acc7419f9ca0ad875",
+    "slots": "1449f73ba49a6531c5d80e94d9668d4db49ae9b16f4a40fcfadd7a73d407b84e",
+    "v2tail": "1449a690ee04385fae2a3139b74932353b4a4ef21cc1fa957657e2da679682a1"
+  },
+  "torrentng": "cargo build --locked --offline --release -p torrentngd --bin torrentngd"
+}

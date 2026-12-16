@@ -4,6 +4,20 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
+## December 16 upload allocations and executable layout
+
+The [162-session study](seed-blocks-20261216.md) finds that carrying
+wide plans through settlement and simplifying frame preparation cut
+allocation requests by 38% in the tuned four-peer test. The ordinary
+build lost CPU against the baseline under the sustained cap. Two
+follow-up comparisons gave mixed results for removing the changes.
+Ordering and packing that same code cut peak PSS by 41% on both
+workloads. The packed build used less CPU than rTorrent in nine of
+twelve warm rounds, but 37% more in the median sustained capped pair.
+Ordering alone reduced post-transfer PSS by 36% in a separate
+four-way comparison. A pure v2 interoperability fix ended a file-tail
+retry loop with libtorrent 2.0.11.
+
 ## December 16 upload wakeups and sustained CPU
 
 The [196-session comparison](seed-wakes-20261216.md) tests overlapping
