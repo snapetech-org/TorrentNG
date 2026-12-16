@@ -1,0 +1,10 @@
+seed,window,split_refill,verified,verified_bytes,late_replies,cancels,fragments,serial,half_close,queue_before,queue_after,per_receiver,waits,armed
+1093220,32,False,True,4194304,7,7,7,32,True,,,,0,13
+1093220,32,True,True,4194304,0,7,7,32,True,,,,16,12
+1093220,96,False,True,11534336,1,7,7,32,True,,,,19,40
+1093220,96,True,True,11534336,0,7,7,32,True,,,,77,69
+1093221,32,False,True,4194304,0,7,7,32,True,,,,0,8
+1093221,32,True,True,4194304,1,7,7,32,True,,,,17,13
+1093221,96,False,True,11534336,1,7,7,32,True,,,,21,41
+1093221,96,True,True,11534336,0,7,7,32,True,,,,72,70
+1093222,,,True,,,,,,,3866624,3866624,16777216,862,56

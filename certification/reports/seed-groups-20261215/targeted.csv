@@ -1,0 +1,5 @@
+trial,seed,verified,waits,signals,before,after,cancels,fragments,serial
+turnstall,1082250,True,833,1,3866624,3866624,,,
+turnsplit1082261,1082261,True,18,0,,,7,7,32
+turnsplit1082262,1082262,True,14,0,,,7,7,32
+turnsplit1082263,1082263,True,9,0,,,7,7,32

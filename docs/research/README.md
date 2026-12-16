@@ -4,6 +4,17 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
+## December 15 grouped upload requests
+
+In the [queue, capped upload and restart study](seed-groups-20261215.md),
+the new queue cut heap use per peer from 1,488 to 384 bytes with 32
+requests outstanding. The ordinary release beat rTorrent on CPU and
+speed in all six large warm repeat pairs. It used 73.6% more CPU under
+the short shared cap in the repeat. Combining experimental settings
+left a 4.4% median paired CPU gap with only one win in five. Total
+CPU across those five transfers was 12.3% higher than rTorrent's.
+The restart study measured executable residency before each launch.
+
 ## December 15 capped uploads and executable memory
 
 The [matched seeding study](seed-gaps-20261215.md) covers the ordinary
