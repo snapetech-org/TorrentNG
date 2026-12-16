@@ -5,6 +5,19 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 16 upload deadlines and recheck layout
+
+The [upload and memory study](seed-turn-width-20261216.md) found that
+the compact eight-block profile won CPU and speed in eight warm pairs
+but cost 3.58 times rTorrent's CPU under the four-peer cap. Median PSS
+was within 0.05 MiB of each earlier absolute target, about 10% above
+rTorrent on paired PSS. Fixing the timing of eight-block wakeups nearly
+halved retries. Total CPU rose in the longer comparison. The optional
+recheck layout saved 1–2.3 MiB after rechecks and cost 2.47% more PSS
+in warm transfers. Keep the transfer-only layout and selective policy
+as the control. The [procedure](../seed-efficiency-pipeline.md) now
+includes matched receiver pacing and an optional recheck profile.
+
 ## December 16 memory baseline and storage recovery
 
 The [224-transfer comparison](seed-baseline-20261216.md) reran the

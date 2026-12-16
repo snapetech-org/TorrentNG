@@ -1,0 +1,56 @@
+{
+  "scope": "Local Linux x86-64 seeding, plaintext loopback TCP",
+  "daemon_source": "762f8ec8777408751de9ca4a68518b65ce164b46",
+  "packages": [
+    "rt-engine",
+    "rt-storage",
+    "rt-peer-wire",
+    "rt-session",
+    "rt-db",
+    "rt-api-qbit",
+    "torrentngd"
+  ],
+  "rust_passed": 1648,
+  "rust_ignored": 2,
+  "rust_failed": 0,
+  "ignored": [
+    "codec::tests::benchmark_direct_encode_against_owned_encode",
+    "tests::panic_hook_child_entrypoint"
+  ],
+  "clippy": "passed with -D warnings",
+  "format": "passed",
+  "python_passed": 206,
+  "interoperability": [
+    {
+      "build": "new",
+      "mode": "round",
+      "libtorrent": "2.0.11.0",
+      "passed": 11
+    },
+    {
+      "build": "new",
+      "mode": "round",
+      "libtorrent": "2.1.3.0",
+      "passed": 11
+    }
+  ],
+  "measured_transfers": 160,
+  "measured_gib": 31,
+  "diagnostics": 32,
+  "write_probes": 8,
+  "recheck_sessions": 48,
+  "controls": 10,
+  "controls_verified": true,
+  "bench_source": "5cfd78a1d3b674122a0e192dc3d0d668ad253201",
+  "reference_app": "rTorrent 0.16.28 with Rakshasa libtorrent 0.16.28",
+  "benchmarks": {
+    "seed-rate-corpus.json": "f846e5880af00ea1c74488fd93567d2c7659de85dc3f1763d75b1418a26a31e8",
+    "native_seed_sweep.py": "b4feb437a9b73d2c2a71a9daf26ff8cb1d2358eb16802704501de130aa349dfb",
+    "seed_sweep_report.py": "13a71b78ebecb96b4456db3659cfecc850bb49ef8ced8c5fd1459b8b31bb33a4",
+    "compare_compact_seed.py": "53177825a29cdaf4797fc3a429f77d2dfcb9de7f40691706887c41780d8ab1d2",
+    "build_compact_seed.py": "8f5eb90ab24890bb522664a47c606979cbe7bc1f6462dfb10f61befb0496e711",
+    "native_seed_function_order.py": "fe156386a849c61231e2513291fa6119b75304a3ccde98c2dcfa63c5a24f19d9",
+    "native_seed_recheck.py": "46d287172ea2904fd1cddd6ad4531b5a995e83b18614b3dbdf64ffcc11d83468",
+    "seed_layout_pair.py": "2d3d0410280eef79c006ac117c8a3a80d5ef13c2727d48aa2704e837d5fc109a"
+  }
+}

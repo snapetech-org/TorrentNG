@@ -1,0 +1,17 @@
+series,arm,reference,rounds,limit_ratio,median_ratio,passed,rounds_within
+capped,selective,reference,4,1.02,0.993085,True,3
+capped,selective,rt,4,1.02,1.091982,False,0
+capped,selective,absolute,4,1.0,0.996617,True,2
+capped,compact,reference,4,1.02,1.036013,False,1
+capped,compact,rt,4,1.02,1.134423,False,0
+capped,compact,absolute,4,1.0,1.013918,False,0
+warm,selective,reference,4,1.02,1.018969,True,2
+warm,selective,rt,4,1.02,1.098019,False,0
+warm,selective,absolute,4,1.0,0.998699,True,2
+warm,compact,reference,4,1.02,1.0208,False,2
+warm,compact,rt,4,1.02,1.107827,False,0
+warm,compact,absolute,4,1.0,1.003255,False,2
+evicted,selective,reference,4,1.02,1.016831,True,2
+evicted,selective,rt,4,1.02,1.099316,False,0
+evicted,compact,reference,4,1.02,1.007574,True,3
+evicted,compact,rt,4,1.02,1.095013,False,0

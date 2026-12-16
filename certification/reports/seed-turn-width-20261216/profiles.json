@@ -1,0 +1,343 @@
+{
+  "sha256": {
+    "old": "1af21a4e3e6221b64bbfd70fdffe559fed470e8bf9a47b6ff2932c5206ec89e2",
+    "new": "e9a5fed449464a70cb51ee9624727a18445c692c778c51dec8d8fb88d30c021d",
+    "rt": "edfcb0d1956dbfeed9f98711e5e70543a5b7a03d0db4ef6acc7419f9ca0ad875",
+    "layout": "e6eecdf9ba983d6f8466b732bdb2a00e77815e4409ea021390985d5b15316576"
+  },
+  "source_commit": {
+    "old": "e1b996b2e143b33fb5385791e3e47545c38977bb",
+    "new": "762f8ec8777408751de9ca4a68518b65ce164b46",
+    "layout": "11cd83e049aeae4e03867d295318402d4f4a9b03"
+  },
+  "runtime": {
+    "stock": {},
+    "next": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1"
+    },
+    "deadline": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "deadline",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1"
+    },
+    "round": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "round",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1"
+    },
+    "next16": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "16",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "16",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1"
+    },
+    "round16": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "16",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "16",
+      "TNG_UPLOAD_TURN_WAKE": "round",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1"
+    }
+  },
+  "trials": {
+    "capped": {
+      "case": 17,
+      "rounds": 4,
+      "seed": 1610617,
+      "candidate": "compact",
+      "arms": {
+        "selective": [
+          "new",
+          "next"
+        ],
+        "compact": [
+          "new",
+          "round"
+        ],
+        "reference": [
+          "old",
+          "next"
+        ],
+        "rt": [
+          "rt",
+          "stock"
+        ]
+      }
+    },
+    "warm": {
+      "case": 12,
+      "rounds": 4,
+      "seed": 1610612,
+      "candidate": "compact",
+      "arms": {
+        "selective": [
+          "new",
+          "next"
+        ],
+        "compact": [
+          "new",
+          "round"
+        ],
+        "reference": [
+          "old",
+          "next"
+        ],
+        "rt": [
+          "rt",
+          "stock"
+        ]
+      }
+    },
+    "evicted": {
+      "case": 11,
+      "rounds": 4,
+      "seed": 1610611,
+      "candidate": "compact",
+      "arms": {
+        "selective": [
+          "new",
+          "next"
+        ],
+        "compact": [
+          "new",
+          "round"
+        ],
+        "reference": [
+          "old",
+          "next"
+        ],
+        "rt": [
+          "rt",
+          "stock"
+        ]
+      }
+    },
+    "duplicate": {
+      "case": 14,
+      "rounds": 4,
+      "seed": 1612414,
+      "candidate": "roundA",
+      "arms": {
+        "nextA": [
+          "new",
+          "next"
+        ],
+        "roundA": [
+          "new",
+          "round"
+        ],
+        "nextB": [
+          "new",
+          "next"
+        ],
+        "roundB": [
+          "new",
+          "round"
+        ]
+      }
+    },
+    "timing": {
+      "case": 14,
+      "rounds": 4,
+      "seed": 1612514,
+      "candidate": "round",
+      "arms": {
+        "next": [
+          "new",
+          "next"
+        ],
+        "round": [
+          "new",
+          "round"
+        ],
+        "deadline": [
+          "new",
+          "deadline"
+        ],
+        "rt": [
+          "rt",
+          "stock"
+        ]
+      }
+    },
+    "layoutwarm": {
+      "case": 12,
+      "rounds": 4,
+      "seed": 1610612,
+      "candidate": "trained",
+      "arms": {
+        "base": [
+          "new",
+          "next"
+        ],
+        "trained": [
+          "layout",
+          "next"
+        ],
+        "previous": [
+          "old",
+          "next"
+        ],
+        "rt": [
+          "rt",
+          "stock"
+        ]
+      }
+    },
+    "layoutcap": {
+      "case": 14,
+      "rounds": 4,
+      "seed": 1612414,
+      "candidate": "trained",
+      "arms": {
+        "base": [
+          "new",
+          "next"
+        ],
+        "trained": [
+          "layout",
+          "next"
+        ],
+        "previous": [
+          "old",
+          "next"
+        ],
+        "rt": [
+          "rt",
+          "stock"
+        ]
+      }
+    },
+    "layoutevict": {
+      "case": 11,
+      "rounds": 4,
+      "seed": 1610611,
+      "candidate": "trained",
+      "arms": {
+        "base": [
+          "new",
+          "next"
+        ],
+        "trained": [
+          "layout",
+          "next"
+        ],
+        "previous": [
+          "old",
+          "next"
+        ],
+        "rt": [
+          "rt",
+          "stock"
+        ]
+      }
+    }
+  },
+  "diagnostics": {
+    "case": 14,
+    "rounds": 4,
+    "seed": 1612014,
+    "arms": [
+      "next",
+      "round",
+      "next16",
+      "round16"
+    ],
+    "series": {
+      "diagbefore": "old",
+      "diagafter": "new"
+    }
+  },
+  "pacing": {
+    "cases": [
+      14,
+      18
+    ],
+    "rounds": 4,
+    "seed": 1613414,
+    "labels": [
+      "next",
+      "rt"
+    ]
+  },
+  "rechecks": {
+    "seed": 1619610,
+    "rounds": 4,
+    "mib": 64,
+    "labels": [
+      "base",
+      "trained",
+      "listed_base",
+      "listed_trained"
+    ],
+    "apis": [
+      "native",
+      "qbit"
+    ]
+  },
+  "sustained": {
+    "cases": [
+      17,
+      19
+    ],
+    "rounds": 4,
+    "seed": 1610617,
+    "labels": [
+      "next",
+      "rt"
+    ]
+  },
+  "retest": {
+    "seed": 1619611,
+    "rounds": 8,
+    "mib": 64,
+    "labels": [
+      "listed_base",
+      "listed_trained"
+    ],
+    "apis": [
+      "retest"
+    ]
+  },
+  "write_probes": {
+    "seed": 1613414,
+    "rounds": 2,
+    "cases": [
+      14,
+      18
+    ],
+    "labels": [
+      "a",
+      "b"
+    ]
+  }
+}
