@@ -1,0 +1,29 @@
+{
+  "allocator": "system",
+  "daemon_cpus": "1-4",
+  "filesystem": "ext4",
+  "flags": "CXXFLAGS=-O2 -g0, CFLAGS=-O2 -g0, --disable-static --disable-debug, --with-xmlrpc-tinyxml2 (client only)",
+  "gxx": "Debian 14.2.0-19",
+  "harness_cpus": "5-8",
+  "linux": "6.18.64 x86_64",
+  "meter_only": "--features torrentngd/seed-diagnostics",
+  "revision": {
+    "base": "16b638db3329d84863d4dfaebb182fdaabc81461",
+    "final": "3b77ded8400dca975bca5d251b3762fed2d45a18",
+    "libtorrent": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+    "meter": "0b6f4222b177f7323d79f1cc1eb39763b5bd731b",
+    "new": "7765a38218304a2ee1d56fdc331d3d62315ca94a",
+    "rt": "0c23d278a7838402d4cec9689bf71e051332be67"
+  },
+  "rtorrent": "rakshasa/rtorrent v0.16.28, rakshasa/libtorrent v0.16.28",
+  "rustc": "1.100.0 (0ef1bc386 2026-11-09)",
+  "sha256": {
+    "base": "633cb2ed8e1cc30a9daf979e3f4e30e83683055749cabed2317ea0167224b0f4",
+    "final": "5e4bc88c848468c2c7a581ed03951a6abd284755e415b50dd502e1f8184587b4",
+    "libtorrent": "992c95456600105213e5b19ffec079311fcb1b2de4faed943a4e98db4507a9d7",
+    "meter": "15b592ebfc3465561f94bb8f7b0328bdb8395454b13c792241ab6a6684ad7f51",
+    "new": "fc8383c2cbec1c9b374ef55c258f81156e095a772ee3db5dc577793ae227a6b8",
+    "rt": "edfcb0d1956dbfeed9f98711e5e70543a5b7a03d0db4ef6acc7419f9ca0ad875"
+  },
+  "torrentng": "cargo build --locked --offline --release -p torrentngd --bin torrentngd"
+}

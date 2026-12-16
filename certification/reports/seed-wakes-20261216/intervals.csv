@@ -1,0 +1,5 @@
+series,arm,reference,metric,median_pct,low_pct,high_pct
+holdout,compact,rt,cpu_s_gib,14.088666,-39.09282,44.052673
+holdout,compact,rt,mib_s,-1.098167,-38.110286,40.35638
+holdout,compact,rt,peak_pss_mib,69.928478,67.150881,71.679419
+holdout,compact,rt,worst_peer_p99_ms,-34.977795,-64.708014,79.667245

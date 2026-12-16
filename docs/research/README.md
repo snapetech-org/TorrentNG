@@ -4,6 +4,18 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
+## December 16 upload wakeups and sustained CPU
+
+The [196-session comparison](seed-wakes-20261216.md) tests overlapping
+replacement requests with the next paced read. Combined options cut
+CPU 32.2% and 14.2% versus default TorrentNG in two short capped
+series. They still used 57–75% more CPU than rTorrent in two longer
+four-peer comparisons. With one uncapped receiver and a warm 512 MiB
+file, a separate 12-pair repeat yielded almost equal total CPU.
+Tuned TorrentNG won both CPU and speed in four pairs and used 69.9%
+more peak PSS. The study includes per-stage CPU, read-path counters,
+34 functional controls and commands to reproduce the warm comparison.
+
 ## December 15 grouped upload requests
 
 In the [queue, capped upload and restart study](seed-groups-20261215.md),
