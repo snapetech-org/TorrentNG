@@ -31,19 +31,39 @@ fn is_qbit_large_upload_path(path: &str) -> bool {
     path.ends_with("/torrents/add")
 }
 
-pub fn build_qbit_router(state: AppState) -> Router {
+#[derive(Clone, Copy)]
+pub enum QbitMount {
+    Both,
+    Standard,
+    Prefixed,
+}
+
+/// Build either mount on demand without multiplying the daemon-wide limit
+/// for large multipart requests. All mounts use the same session state.
+pub fn qbit_router_factory(state: AppState) -> impl Fn(QbitMount) -> Router + Clone {
     let large_body_limit = GlobalConcurrencyLimitLayer::new(MAX_QBIT_LARGE_BODY_REQUESTS);
-    Router::new()
-        .nest(
-            "/api/qb/v2",
-            protected_qbit_routes(state.clone(), large_body_limit.clone()),
-        )
-        .nest(
-            "/api/v2",
-            protected_qbit_routes(state.clone(), large_body_limit),
-        )
-        .layer(middleware::from_fn(qbit_request_uri_guard))
-        .with_state(state)
+    move |mount| {
+        let mut router = Router::new();
+        if matches!(mount, QbitMount::Both | QbitMount::Prefixed) {
+            router = router.nest(
+                "/api/qb/v2",
+                protected_qbit_routes(state.clone(), large_body_limit.clone()),
+            );
+        }
+        if matches!(mount, QbitMount::Both | QbitMount::Standard) {
+            router = router.nest(
+                "/api/v2",
+                protected_qbit_routes(state.clone(), large_body_limit.clone()),
+            );
+        }
+        router
+            .layer(middleware::from_fn(qbit_request_uri_guard))
+            .with_state(state.clone())
+    }
+}
+
+pub fn build_qbit_router(state: AppState) -> Router {
+    qbit_router_factory(state)(QbitMount::Both)
 }
 
 async fn qbit_request_uri_guard(req: Request<Body>, next: Next) -> Response {

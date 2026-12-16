@@ -725,17 +725,23 @@ def scgi_headers(body_length):
             + b"REQUEST_METHOD\0POST\0REQUEST_URI\0/RPC2\0CONTENT_TYPE\0text/xml\0")
 
 
-def add_torrent(api_port, torrent, save_path):
+def add_torrent(api_port, torrent, save_path, *, native_api=False):
     boundary = "native-seed-probe-boundary"
-    parts = [("savepath", save_path.encode(), None), ("paused", b"false", None),
-             ("torrents", torrent, "fixture.torrent")]
+    if native_api:
+        endpoint = "/api/v1/torrents"
+        parts = [("save_path", save_path.encode(), None), ("start", b"true", None),
+                 ("torrent", torrent, "fixture.torrent")]
+    else:
+        endpoint = "/api/qb/v2/torrents/add"
+        parts = [("savepath", save_path.encode(), None), ("paused", b"false", None),
+                 ("torrents", torrent, "fixture.torrent")]
     body = bytearray()
     for name, value, filename in parts:
         body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"".encode())
         if filename: body.extend(f"; filename=\"{filename}\"\r\nContent-Type: application/x-bittorrent".encode())
         body.extend(b"\r\n\r\n" + value + b"\r\n")
     body.extend(f"--{boundary}--\r\n".encode())
-    req = urllib.request.Request(f"http://127.0.0.1:{api_port}/api/qb/v2/torrents/add", data=body,
+    req = urllib.request.Request(f"http://127.0.0.1:{api_port}{endpoint}", data=body,
         headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": f"multipart/form-data; boundary={boundary}"})
     # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- URL host is the generated loopback API port; route and scheme are fixed.
     with urllib.request.urlopen(req, timeout=30) as response:
@@ -774,6 +780,12 @@ def detach_training_fixture(item, info):
     with urllib.request.urlopen(req, timeout=10) as response:
         response.read()
     wait_for(lambda: api_json(port, path) == [], item["process"], 10, "training fixture removal")
+
+
+def native_seed_ready(row):
+    return (isinstance(row, dict) and str(row.get("state")).lower() == "seeding"
+            and type(row.get("amount_left")) is int and row["amount_left"] == 0
+            and type(row.get("total_length")) is int and row["total_length"] > 0)
 
 
 def torrentng_seed_ready(row):
@@ -840,8 +852,13 @@ def rtorrent_config_text(download, session, peer_port, scgi_port):
             f"network.scgi.open_port = 127.0.0.1:{scgi_port}\n")
 
 
-def wait_seed_ready(kind, proc, api_port, scgi_path, ih, timeout):
-    if kind == "torrentngd":
+def wait_seed_ready(kind, proc, api_port, scgi_path, ih, timeout, *, native_api=False):
+    if kind == "torrentngd" and native_api:
+        def ready():
+            rows = api_json(api_port, "/api/v1/torrents")["torrents"]
+            row = next((item for item in rows if str(item.get("info_hash", "")).lower() == ih.hex()), None)
+            return row if native_seed_ready(row) else None
+    elif kind == "torrentngd":
         def ready():
             rows = api_json(api_port, f"/api/qb/v2/torrents/info?hashes={ih.hex()}")
             row = next((item for item in rows if str(item.get("hash", "")).lower() == ih.hex()), None)
@@ -1008,7 +1025,7 @@ def cleanup_run_payloads(run_dir, client_name):
 def start_client(client, run_dir, fixture_dir, torrent, ih, ready_timeout, env_overrides=None,
                  profile_preload=None, profile_path=None, pgo_profile_path=None,
                  storage_io_queue_depth=None, storage_io_worker_threads=None, client_cpus=None, max_peers=8, upload_limit=0,
-                 phase_observer=None, peer_cache_mib=None):
+                 phase_observer=None, peer_cache_mib=None, native_api=False):
     name, kind, binary = client
     work = run_dir / name; work.mkdir()
     download = work / "download"; download.mkdir()
@@ -1087,8 +1104,8 @@ def start_client(client, run_dir, fixture_dir, torrent, ih, ready_timeout, env_o
             pre_add_diagnostics = collect_diagnostics(api_port, proc_pid, diagnostics_dir, "before-torrent-add")
             if phase_observer is not None:
                 phase_observer("startup", proc_pid)
-            add_torrent(api_port, torrent, str(download))
-            wait_seed_ready(kind, proc, api_port, None, ih, ready_timeout)
+            add_torrent(api_port, torrent, str(download), native_api=native_api)
+            wait_seed_ready(kind, proc, api_port, None, ih, ready_timeout, native_api=native_api)
             post_seed_diagnostics = collect_diagnostics(api_port, proc_pid, diagnostics_dir, "after-seed-recheck")
         else:
             wait_for(lambda: socket.create_connection(scgi_endpoint, .2), proc, 60, "rTorrent SCGI")

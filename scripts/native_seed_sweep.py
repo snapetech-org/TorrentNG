@@ -408,7 +408,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_UPLOAD_PACED_BATCH"] = "fair"
     item = seed.start_client(client, folder, fixture, torrent, ih, 30,
         env_overrides=env, client_cpus=args.client_cpus, max_peers=max(8, peers + 4),
-        upload_limit=case.get("upload_limit", 0), peer_cache_mib=args.peer_cache_mib.get(label))
+        upload_limit=case.get("upload_limit", 0), peer_cache_mib=args.peer_cache_mib.get(label),
+        native_api=label in args.native_api)
     proc, pid = item["process"], item["proc_pid"]
     samples, stop = [], threading.Event()
 
@@ -493,7 +494,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
                     one_arena=label in args.one_arena, trim_startup=label in args.trim_startup,
-                    lazy_qbit=label in args.lazy_qbit,
+                    lazy_qbit=label in args.lazy_qbit, native_api=label in args.native_api,
                     tcache_count=args.tcache_count.get(label),
                     drain=label in args.drain, retained=label in args.retained,
                     handoff=handoff, handoff_stats=handoff_stats, scatter_nowait=label in args.scatter_nowait,
@@ -583,6 +584,8 @@ def main():
                    help="Set MALLOC_ARENA_MAX=1 on this TorrentNG client")
     p.add_argument("--tcache-count", action="append", default=[],
                    help="Explore glibc per-thread cache counts with LABEL=0..7 (0 disables)")
+    p.add_argument("--native-api", action="append", default=[],
+                   help="Use only the native v1 API to add and check this TorrentNG label")
     p.add_argument("--lazy-qbit", action="append", default=[],
                    help="Defer qBittorrent route construction until the first request for this TorrentNG label")
     p.add_argument("--trim-startup", action="append", default=[],
@@ -697,7 +700,7 @@ def main():
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
                   + args.merge_prefetch + args.window_prefetch + args.refill_wait
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch
-                  + args.hybrid_nowait + args.one_arena + args.trim_startup + args.lazy_qbit + args.miss_prefetch
+                  + args.hybrid_nowait + args.one_arena + args.trim_startup + args.lazy_qbit + args.native_api + args.miss_prefetch
                   + args.share + args.pace + args.wide + args.fair + args.nowait + args.next_turn
                   + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)
     if not set(controlled) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:

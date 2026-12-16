@@ -27,6 +27,7 @@ use rt_api_model::{
     MAX_API_URI_BYTES as MAX_REQUEST_URI_BYTES,
 };
 use rt_api_native::state::{AppState as TorrentNgApiState, AuthCredentials};
+use rt_api_qbit::router::{qbit_router_factory, QbitMount};
 use rt_api_qbit::state::AppState as QbitState;
 #[cfg(feature = "compat-transmission")]
 use rt_api_transmission::AppState as TransmissionState;
@@ -233,13 +234,13 @@ fn apply_daemon_guards(app: Router, auth: DaemonAuthGate, limiter: Arc<Semaphore
     )
 }
 
-/// Keep a single guarded compatibility router for both qBit prefixes. In
-/// deferred mode the first matching request builds it once, without I/O.
+/// In deferred mode build each qBit prefix once on first use, without I/O.
+/// Both mounts share the request limiter and the factory's upload limit.
 /// Select before routing so the original URI, MatchedPath and ConnectInfo
 /// are available to the same layers in either mode.
 fn daemon_routes(
     core: Router,
-    build_qbit: impl FnOnce() -> Router + Send + Sync + 'static,
+    build_qbit: impl Fn(QbitMount) -> Router + Clone + Send + Sync + 'static,
     static_dir: PathBuf,
     auth: DaemonAuthGate,
     limiter: Arc<Semaphore>,
@@ -256,15 +257,22 @@ fn daemon_routes(
     };
     let (core, deferred) = if lazy {
         let core = guard(core);
-        let qbit = std::sync::LazyLock::new(move || guard(build_qbit()));
+        let qbit = [QbitMount::Standard, QbitMount::Prefixed].map(|mount| {
+            let build = build_qbit.clone();
+            let guard = guard.clone();
+            std::sync::LazyLock::new(move || guard(build(mount)))
+        });
         (core, Some(Arc::new(qbit)))
     } else {
-        (guard(core.merge(build_qbit())), None)
+        (guard(core.merge(build_qbit(QbitMount::Both))), None)
     };
     move |path| {
         if let Some(qbit) = &deferred {
-            if path.starts_with("/api/v2/") || path.starts_with("/api/qb/v2/") {
-                return std::sync::LazyLock::force(qbit).clone();
+            if path.starts_with("/api/v2/") {
+                return std::sync::LazyLock::force(&qbit[0]).clone();
+            }
+            if path.starts_with("/api/qb/v2/") {
+                return std::sync::LazyLock::force(&qbit[1]).clone();
             }
         }
         core.clone()
@@ -668,7 +676,7 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         merge_compatibility_routers(torrentng_api_router, transmission_router, deluge_router);
     let select = daemon_routes(
         core,
-        move || rt_api_qbit::router::build_qbit_router(qbit_state),
+        qbit_router_factory(qbit_state),
         static_dir,
         DaemonAuthGate {
             grants,
@@ -1516,7 +1524,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn qbit_routes_share_guards_and_build_once_across_aliases() {
+    async fn qbit_routes_share_guards_and_build_once_per_requested_alias() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         for lazy in [true, false] {
             let limiter = Arc::new(tokio::sync::Semaphore::new(1));
@@ -1524,11 +1532,12 @@ mod tests {
             let track = Arc::clone(&builds);
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("index.html"), "index").unwrap();
+            let factory = super::qbit_router_factory(super::QbitState::new());
             let select = super::daemon_routes(
                 Router::new().route("/api/v1/local", get(|| async { "local" })),
-                move || {
+                move |mount| {
                     track.fetch_add(1, Ordering::SeqCst);
-                    rt_api_qbit::router::build_qbit_router(super::QbitState::new())
+                    factory(mount)
                 },
                 dir.path().to_owned(),
                 DaemonAuthGate {
@@ -1559,11 +1568,12 @@ mod tests {
             assert_eq!(builds.load(Ordering::SeqCst), usize::from(!lazy));
             let aliases = ["/api/v2/app/version", "/api/qb/v2/app/version"];
             std::thread::scope(|scope| {
-                for path in aliases {
+                for path in [aliases[0]; 4] {
                     let f = &select;
                     scope.spawn(move || f(path));
                 }
             });
+            assert_eq!(builds.load(Ordering::SeqCst), 1);
             for path in aliases {
                 let response = request(path, false).await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
@@ -1599,7 +1609,7 @@ mod tests {
                     "index"
                 );
             }
-            assert_eq!(builds.load(Ordering::SeqCst), 1);
+            assert_eq!(builds.load(Ordering::SeqCst), if lazy { 2 } else { 1 });
         }
     }
 

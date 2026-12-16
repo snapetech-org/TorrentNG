@@ -169,7 +169,8 @@ class SweepReport(unittest.TestCase):
 
     def test_hybrid_misses_and_startup_options_are_separate_native_treatments(self):
         rows = sample()
-        options = dict(hybrid_nowait=True, miss_prefetch=True, one_arena=True, trim_startup=True, lazy_qbit=True)
+        options = dict(hybrid_nowait=True, miss_prefetch=True, one_arena=True, trim_startup=True,
+                       lazy_qbit=True, native_api=True)
         for row in rows:
             if row["client"] == "new":
                 row.update(options)

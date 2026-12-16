@@ -45,6 +45,13 @@ def decode(data):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_native_api_setup_requires_fully_rechecked_active_seed(self):
+        row = dict(total_length=42, amount_left=0, state="seeding")
+        self.assertTrue(probe.native_seed_ready(row))
+        for change in (dict(state="checking"), dict(state="paused"), dict(total_length=0),
+                       dict(amount_left=False), dict(amount_left=1), dict(amount_left=None)):
+            self.assertFalse(probe.native_seed_ready({**row, **change}))
+
     def test_grouped_requests_keep_wire_offsets_and_the_short_final_block(self):
         import struct
         sock = Mock()

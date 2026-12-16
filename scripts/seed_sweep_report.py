@@ -205,7 +205,10 @@ def report(rows, candidate, labels, repeats, cases):
         lazy_qbit = row.get("lazy_qbit", False)
         if type(lazy_qbit) is not bool or (lazy_qbit and identity[1] != "torrentngd"):
             raise ValueError("Invalid deferred qBittorrent route setting")
-        identity += (scatter, *allocator, cache, tcache, lazy_qbit)
+        native_api = row.get("native_api", False)
+        if type(native_api) is not bool or (native_api and identity[1] != "torrentngd"):
+            raise ValueError("Invalid native API setup setting")
+        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]
