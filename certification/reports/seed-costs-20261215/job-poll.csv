@@ -1,0 +1,7 @@
+active,query,allocations,requested_bytes,cpu_ns
+0,indexed-in,8.0,98784.0,3317.2
+0,compound-exists,0.0,0.0,1574.2
+0,or-exists,0.0,0.0,1612.6
+1,indexed-in,8.0,98784.0,3324.1
+1,compound-exists,0.0,0.0,585.0
+1,or-exists,0.0,0.0,530.5

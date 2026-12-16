@@ -1,0 +1,3 @@
+client,n,native_kib,first_kib,second_kib,first_ms,first_hot_ms,second_ms,second_hot_ms
+eager,12,11451.5,11731.5,11731.5,1.395862,0.693746,1.066087,0.610036
+lazy,12,11061.5,11597.5,11777.5,1.933893,0.525444,1.925904,0.718511

@@ -4,6 +4,13 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
+## December 15 allocation measurements
+
+The [allocation breakdown](seed-allocations-20261215.md) covers the
+bounded session journal, SQLite queue checks, TCP request decoding,
+file path handling and first-use API routing. It separates allocation
+counts, live heap and sampled process memory.
+
 ## December 15 warm-cache seeding
 
 The compact experimental Linux build was tested against stock rTorrent
