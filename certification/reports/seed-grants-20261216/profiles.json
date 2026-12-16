@@ -1,0 +1,73 @@
+{
+  "sha256": {
+    "old": "e9a5fed449464a70cb51ee9624727a18445c692c778c51dec8d8fb88d30c021d",
+    "rt": "edfcb0d1956dbfeed9f98711e5e70543a5b7a03d0db4ef6acc7419f9ca0ad875",
+    "test": "3f35d34a1600c98e7dffe57086414695727539bdc2a041eb02ee6bbd4e6b8af5",
+    "fixed": "76338a822c132f84523e490dae0564a605d8ac03fc3ba52d6032fca163e78cae"
+  },
+  "runtime": {
+    "next": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1"
+    },
+    "batch": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "batch",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1"
+    },
+    "ramp": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-ramp",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1"
+    }
+  },
+  "test_build": {
+    "format": "torrentng-compact-seed-v1",
+    "link": "ordered-relr",
+    "ordinary_sha256": "aacafdb25c77e3689b3e20f740ecc7f0f4937bdec507d3076e793ae0d929cff6",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+    "scope": "Local experiment",
+    "sha256": "3f35d34a1600c98e7dffe57086414695727539bdc2a041eb02ee6bbd4e6b8af5",
+    "source_commit": "9bf348540412d876df8566fe1cbdf36b8e6c2b86",
+    "version": "torrentngd 0.1.0-dev",
+    "workspace_digest": "dd077829e82427aa7371f7cbedb95b9bf64c07cba5efb355dbb09b0200f811b9"
+  },
+  "production_commit": "0fee2247ce12c044d11df4cb187073add22ed64e",
+  "previous_build": "762f8ec8777408751de9ca4a68518b65ce164b46",
+  "corrected_build": {
+    "format": "torrentng-compact-seed-v1",
+    "link": "ordered-relr",
+    "ordinary_sha256": "fc206c2c6be45bfc0f8febc0200227333452daba56cdc185e1b293490168e4c6",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+    "scope": "Local experiment",
+    "sha256": "76338a822c132f84523e490dae0564a605d8ac03fc3ba52d6032fca163e78cae",
+    "source_commit": "180dfdbf86a8d08440e49c6b4dc799b52473c4a8",
+    "version": "torrentngd 0.1.0-dev",
+    "workspace_digest": "0e7ffc926e516cdad8f7d43cb08b73177919e26e4c88e5f673d6a56389cb700b"
+  },
+  "corrected_rust_commit": "7da19c1722dd0209de00138b1944ac055c943990",
+  "corrected_runner_commit": "c9129e0890d1ab855d078b4d66db1840d32c0bab",
+  "correction_commit": "180dfdbf86a8d08440e49c6b4dc799b52473c4a8",
+  "history_allocator_override": {
+    "GLIBC_TUNABLES": "glibc.malloc.tcache_count=0"
+  }
+}

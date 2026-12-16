@@ -1,0 +1,119 @@
+{
+  "date": "2026-12-16",
+  "platform": "x86_64 Linux 6.18.64, ext4, local plaintext TCP, one VM",
+  "scope": "Local tests and benchmarking. No public swarm, release qualification or deployment.",
+  "initial_executable_sha256": "3f35d34a1600c98e7dffe57086414695727539bdc2a041eb02ee6bbd4e6b8af5",
+  "corrected_executable_sha256": "76338a822c132f84523e490dae0564a605d8ac03fc3ba52d6032fca163e78cae",
+  "corrected_rust_commit": "7da19c1722dd0209de00138b1944ac055c943990",
+  "scheduler_fix_commit": "180dfdbf86a8d08440e49c6b4dc799b52473c4a8",
+  "runner_commit": "c9129e0890d1ab855d078b4d66db1840d32c0bab",
+  "packages": [
+    "rt-engine",
+    "rt-storage",
+    "rt-peer-wire",
+    "rt-session",
+    "rt-db",
+    "rt-api-qbit",
+    "torrentngd"
+  ],
+  "rust": {
+    "features": [
+      "torrentngd/seed-diagnostics"
+    ],
+    "targets": "lib and torrentngd bin",
+    "passed": 1660,
+    "ignored": 2,
+    "failed": 0,
+    "format": "pass",
+    "clippy": "pass with -D warnings on lib, torrentngd and tests",
+    "regression": {
+      "name": "funded_turn_ignores_a_coalesced_or_late_deadline",
+      "before": "failed",
+      "after": "passed"
+    }
+  },
+  "python": {
+    "modules": 11,
+    "passed": 212,
+    "failed": 0
+  },
+  "bindings": [
+    {
+      "daemon": "test",
+      "libtorrent_rasterbar": "2.0.11.0",
+      "storage": "hybrid-confirm",
+      "wake": "batch",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "daemon": "test",
+      "libtorrent_rasterbar": "2.1.3.0",
+      "storage": "hybrid-confirm",
+      "wake": "batch",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "daemon": "fixed",
+      "libtorrent_rasterbar": "2.0.11.0",
+      "storage": "hybrid-confirm",
+      "wake": "batch",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "daemon": "fixed",
+      "libtorrent_rasterbar": "2.1.3.0",
+      "storage": "hybrid-confirm",
+      "wake": "batch",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "daemon": "fixed",
+      "libtorrent_rasterbar": "2.0.11.0",
+      "storage": "hybrid-ramp",
+      "wake": "batch",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "daemon": "fixed",
+      "libtorrent_rasterbar": "2.1.3.0",
+      "storage": "hybrid-ramp",
+      "wake": "batch",
+      "passed": 11,
+      "failed": 0
+    }
+  ],
+  "peer_scenarios": {
+    "test": 10,
+    "fixed": 10,
+    "table": "controls.csv"
+  },
+  "probes": {
+    "classified_writes": 24,
+    "clocked_operations": 8,
+    "grant_counters": 4
+  },
+  "scored": {
+    "initial": 88,
+    "corrected": 96,
+    "history": 16,
+    "allocator_capped": 8,
+    "verified_gib": 64
+  },
+  "excluded": {
+    "incomplete_warm": 5,
+    "interrupted_capped": 2
+  },
+  "kit": {
+    "name": "TorrentNG-Upload-Grants-Linux-x86_64.tar.gz",
+    "sha256": "44b2332dc6e2e3cb9cd440a4424a5e9d536f1bbaf73f44e098e66b85b1186f60",
+    "source_digest": "0e7ffc926e516cdad8f7d43cb08b73177919e26e4c88e5f673d6a56389cb700b",
+    "permissions": "local development kit",
+    "launcher_version_checks": 3,
+    "isolated_replay_launches": 48
+  }
+}

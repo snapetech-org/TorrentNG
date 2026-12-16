@@ -1,0 +1,3 @@
+arm,cpu_ns,clock_mean_ns,event_count,event_pct,write_count,write_pct,vector_count,vector_pct,preadv2_count,preadv2_pct,poll_count,poll_pct,receive_count,receive_pct
+next,2463295416,200.710591,3809,0.396229,0,0.0,2113,10.671874,16076,13.726292,9059,3.586343,19279,1.387407
+batch,3012321130,220.8279,2849,0.362629,0,0.0,2141,8.121077,16123,15.535202,7445,3.051158,20001,1.403744

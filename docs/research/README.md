@@ -5,6 +5,18 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 16 upload grant and memory retest
+
+The [corrected comparison](seed-grants-20261216.md) found 23% lower
+aggregate CPU per GiB than rTorrent on the warm file and 24% lower
+after eviction. The shared cap still required 3.96 times as much CPU
+at similar throughput. Median paired peak PSS was within 2% of
+rTorrent on all three workloads. Absolute PSS still exceeded the
+older targets with the standard compact settings. Batch grants and
+gradual storage pauses remain opt-in. The
+[procedure](../seed-efficiency-pipeline.md) reproduces the separate
+arms on one packed file with selectable fixture and request seeds.
+
 ## December 16 upload deadlines and recheck layout
 
 The [upload and memory study](seed-turn-width-20261216.md) found that

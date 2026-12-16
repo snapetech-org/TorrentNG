@@ -1,0 +1,5 @@
+trial,slot,arm,grant_deadlines,grant_followers,grant_requests,grant_retries,grant_signals,grant_waits,lowat_armed,lowat_expired,lowat_interrupted,lowat_ready,lowat_unsupported,receive_polls,receive_wakes
+1,1,batch,259,235,552,537,278,503,479,56,11,412,0,3212,899
+1,2,next,376,0,606,801,425,424,398,49,25,324,0,4281,1298
+2,1,next,442,0,575,903,461,463,435,31,12,392,0,3411,915
+2,2,batch,275,245,545,534,259,515,493,31,4,458,0,2771,732
