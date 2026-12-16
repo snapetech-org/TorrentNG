@@ -12,7 +12,7 @@
 //! and hybrid peer loops use this owner after translating v2 requests to the
 //! actor's canonical v1 coordinates and projecting replies back to the wire.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 
 use super::coords::{BlockExtent, BLOCK_SIZE};
 
@@ -64,20 +64,17 @@ pub struct InboundObligations {
     /// We are choking this peer.
     choked: bool,
     allowed_fast: HashSet<u32>,
+    /// Reads occupy the prefix, followed by waiting requests in FIFO order.
+    /// Starting a read moves the boundary without copying the coordinates.
     queue: VecDeque<BlockExtent>,
-    /// One index for both queued and in-service requests. Keeping separate
-    /// queued and in-service sets retained two hash tables for one bounded
-    /// obligation set, while the FIFO already stores queued coordinates.
-    outstanding: HashMap<BlockExtent, RequestState>,
     in_service_len: usize,
+    /// Deep pipelines get a duplicate index. Keep it across refills so that
+    /// oscillating around the threshold cannot repeatedly rebuild the table.
+    index: Option<HashSet<BlockExtent>>,
     max_outstanding: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RequestState {
-    Queued,
-    InService,
-}
+const LINEAR_LIMIT: usize = 64;
 
 impl InboundObligations {
     pub fn new(fast_negotiated: bool, max_outstanding: usize) -> Self {
@@ -86,7 +83,7 @@ impl InboundObligations {
             choked: true,
             allowed_fast: HashSet::new(),
             queue: VecDeque::new(),
-            outstanding: HashMap::new(),
+            index: None,
             in_service_len: 0,
             max_outstanding,
         }
@@ -101,7 +98,7 @@ impl InboundObligations {
     }
 
     pub fn queued_len(&self) -> usize {
-        self.queue.len()
+        self.queue.len() - self.in_service_len
     }
 
     pub fn in_service_len(&self) -> usize {
@@ -110,7 +107,7 @@ impl InboundObligations {
 
     /// Number of unique queued and in-service request obligations.
     pub fn outstanding_len(&self) -> usize {
-        self.outstanding.len()
+        self.queue.len()
     }
 
     pub fn allow_fast(&mut self, piece: u32) {
@@ -130,7 +127,11 @@ impl InboundObligations {
     }
 
     fn request_decision(&self, block: BlockExtent, have_piece: bool) -> InboundDecision {
-        if self.outstanding.contains_key(&block) {
+        let duplicate = match &self.index {
+            Some(index) => index.contains(&block),
+            None => self.queue.contains(&block),
+        };
+        if duplicate {
             return InboundDecision::Duplicate;
         }
         if block.length == 0 || block.length > BLOCK_SIZE {
@@ -142,7 +143,7 @@ impl InboundObligations {
         if !have_piece {
             return self.refuse(RejectReason::PieceNotHeld);
         }
-        if self.outstanding.len() >= self.max_outstanding {
+        if self.queue.len() >= self.max_outstanding {
             return self.refuse(RejectReason::QueueFull);
         }
         InboundDecision::Queue
@@ -185,19 +186,30 @@ impl InboundObligations {
         if decision != InboundDecision::Queue {
             return decision;
         }
-        let required_slots = self.outstanding.len().saturating_add(1);
+        let required_slots = self.queue.len().saturating_add(1);
         if !admit_memory(required_slots) {
             return self.refuse(RejectReason::QueueFull);
         }
-        // Reserve both bounded containers before mutating either. Runtime
-        // adapters lease the expected bytes first; these fallible reserves
-        // also turn allocator failure into the protocol's bounded queue-full
-        // outcome instead of aborting the peer task.
-        if self.queue.try_reserve(1).is_err() || self.outstanding.try_reserve(1).is_err() {
+        // Reserve only after the lease succeeds. Publish a new index only
+        // once it has room for every existing obligation plus this request.
+        if self.queue.try_reserve(1).is_err() {
             return self.refuse(RejectReason::QueueFull);
         }
+        if let Some(index) = &mut self.index {
+            if index.try_reserve(1).is_err() {
+                return self.refuse(RejectReason::QueueFull);
+            }
+            index.insert(block);
+        } else if required_slots > LINEAR_LIMIT {
+            let mut index = HashSet::new();
+            if index.try_reserve(required_slots).is_err() {
+                return self.refuse(RejectReason::QueueFull);
+            }
+            index.extend(self.queue.iter().copied());
+            index.insert(block);
+            self.index = Some(index);
+        }
         self.queue.push_back(block);
-        self.outstanding.insert(block, RequestState::Queued);
         InboundDecision::Queue
     }
 
@@ -206,11 +218,21 @@ impl InboundObligations {
     /// it keeps the one-answer-per-request rule unconditional). A request
     /// already being served finishes normally.
     pub fn on_cancel(&mut self, block: BlockExtent) -> Option<Reject> {
-        if self.outstanding.get(&block) != Some(&RequestState::Queued) {
+        if self
+            .index
+            .as_ref()
+            .is_some_and(|index| !index.contains(&block))
+        {
             return None;
         }
-        self.outstanding.remove(&block);
-        self.queue.retain(|queued| *queued != block);
+        let offset = self
+            .queue
+            .range(self.in_service_len..)
+            .position(|&b| b == block)?;
+        self.queue.remove(self.in_service_len + offset);
+        if let Some(index) = &mut self.index {
+            index.remove(&block);
+        }
         self.fast.then_some(Reject {
             block,
             reason: RejectReason::Cancelled,
@@ -222,35 +244,30 @@ impl InboundObligations {
     /// Requests already in service are resolved by their `finish` result.
     pub fn on_local_choke(&mut self) -> Vec<Reject> {
         self.choked = true;
-        let mut rejects = Vec::new();
-        let queued_before_choke = self.queue.len();
-        for _ in 0..queued_before_choke {
-            let block = self
-                .queue
-                .pop_front()
-                .expect("the queue length was captured before draining");
-            if self.is_allowed_fast(block.piece) {
-                // Rotate surviving requests through the existing allocation
-                // instead of building a second FIFO during the choke pass.
-                self.queue.push_back(block);
-                continue;
-            }
-            self.outstanding.remove(&block);
-            if self.fast {
-                rejects.push(Reject {
-                    block,
-                    reason: RejectReason::ChokeTransition,
-                });
-            }
-        }
         if !self.fast {
-            // Legacy Choke implicitly ends even reads that have started. The
-            // actor cancels those jobs; a late completion then finds no live
-            // obligation and cannot produce a response.
-            self.outstanding
-                .retain(|_, state| *state != RequestState::InService);
-            self.in_service_len = 0;
+            // Legacy Choke implicitly ends even reads that have started.
+            self.close();
+            return Vec::new();
         }
+        let mut rejects = Vec::new();
+        let mut active = self.in_service_len;
+        self.queue.retain(|block| {
+            if active != 0 {
+                active -= 1;
+                return true;
+            }
+            if self.allowed_fast.contains(&block.piece) {
+                return true;
+            }
+            if let Some(index) = &mut self.index {
+                index.remove(block);
+            }
+            rejects.push(Reject {
+                block: *block,
+                reason: RejectReason::ChokeTransition,
+            });
+            false
+        });
         rejects
     }
 
@@ -260,20 +277,24 @@ impl InboundObligations {
 
     /// The request `next_request` would return, without dequeuing it.
     pub fn peek_request(&self) -> Option<BlockExtent> {
-        self.queue.front().copied()
+        self.queue.get(self.in_service_len).copied()
     }
 
     /// Next request to serve, if any.
     pub fn next_request(&mut self) -> Option<BlockExtent> {
-        let next = self.queue.front().copied()?;
+        let next = self.peek_request()?;
         if self.choked && !self.is_allowed_fast(next.piece) {
             return None;
         }
-        let block = self.queue.pop_front()?;
-        let state = self.outstanding.get_mut(&block)?;
-        *state = RequestState::InService;
-        self.in_service_len = self.in_service_len.saturating_add(1);
-        Some(block)
+        self.in_service_len += 1;
+        Some(next)
+    }
+
+    // Only the bounded set of active reads can be requeued or retired.
+    fn active_position(&self, block: &BlockExtent) -> Option<usize> {
+        self.queue
+            .range(..self.in_service_len)
+            .position(|b| b == block)
     }
 
     /// Return an in-service request to the front of the queue when a
@@ -281,38 +302,71 @@ impl InboundObligations {
     /// obligation stays live and it keeps its original priority relative to
     /// requests accepted later.
     pub fn requeue_front(&mut self, block: BlockExtent) -> bool {
-        if self.outstanding.get(&block) != Some(&RequestState::InService)
-            || self.queue.len() >= self.max_outstanding
-        {
+        let Some(pos) = self.active_position(&block) else {
             return false;
+        };
+        self.in_service_len -= 1;
+        if pos != self.in_service_len {
+            self.queue.remove(pos);
+            self.queue.insert(self.in_service_len, block);
         }
-        if let Some(state) = self.outstanding.get_mut(&block) {
-            *state = RequestState::Queued;
-        }
-        self.in_service_len = self.in_service_len.saturating_sub(1);
-        self.queue.push_front(block);
         true
     }
 
     /// Whether the data for an in-service request may still be sent: we must
     /// not send a Piece to a peer we have since choked (except allowed-fast).
     pub fn may_send(&self, block: &BlockExtent) -> bool {
-        self.outstanding.get(block) == Some(&RequestState::InService)
-            && (!self.choked || self.is_allowed_fast(block.piece))
+        self.active_position(block).is_some() && (!self.choked || self.is_allowed_fast(block.piece))
+    }
+
+    /// Check an ordered batch in one pass. A second read group, or one
+    /// that completed out of order, can start elsewhere in the active prefix.
+    pub(crate) fn may_send_group(&self, blocks: impl Iterator<Item = BlockExtent>) -> bool {
+        blocks.enumerate().all(|(i, block)| {
+            (i < self.in_service_len && self.queue[i] == block
+                || self.active_position(&block).is_some())
+                && (!self.choked || self.is_allowed_fast(block.piece))
+        })
+    }
+
+    /// Retire complete frames. Drain an ordered run once, falling back to
+    /// exact active membership for skipped, stale or reordered completions.
+    pub(crate) fn finish_sent_group(&mut self, blocks: impl Iterator<Item = BlockExtent>) {
+        let mut prefix = 0;
+        for block in blocks {
+            if prefix < self.in_service_len && self.queue[prefix] == block {
+                prefix += 1;
+            } else {
+                self.retire_prefix(prefix);
+                prefix = 0;
+                self.finish(block, Served::Sent);
+            }
+        }
+        self.retire_prefix(prefix);
+    }
+
+    fn retire_prefix(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.in_service_len -= count;
+        let retired = self.queue.drain(..count);
+        if let Some(index) = &mut self.index {
+            for block in retired {
+                index.remove(&block);
+            }
+        }
     }
 
     /// Resolve an in-service request. A Fast peer gets a Reject for anything
     /// that did not end in a Piece.
     pub fn finish(&mut self, block: BlockExtent, served: Served) -> Option<Reject> {
-        let std::collections::hash_map::Entry::Occupied(entry) = self.outstanding.entry(block)
-        else {
-            return None;
-        };
-        if *entry.get() != RequestState::InService {
-            return None;
+        let pos = self.active_position(&block)?;
+        self.queue.remove(pos);
+        self.in_service_len -= 1;
+        if let Some(index) = &mut self.index {
+            index.remove(&block);
         }
-        entry.remove();
-        self.in_service_len = self.in_service_len.saturating_sub(1);
         match (served, self.fast) {
             (Served::Sent, _) => None,
             (Served::Failed, true) => Some(Reject {
@@ -329,44 +383,30 @@ impl InboundObligations {
 
     /// Connection closed: every outstanding obligation ends with it.
     pub fn close(&mut self) -> usize {
-        let outstanding = self.outstanding.len();
+        let outstanding = self.queue.len();
         self.queue.clear();
-        self.outstanding.clear();
+        if let Some(index) = &mut self.index {
+            index.clear();
+        }
         self.in_service_len = 0;
         outstanding
     }
 
     /// Every admitted request is in exactly one of queued / in service.
     pub fn check_invariants(&self) -> Result<(), String> {
-        let queued_count = self
-            .outstanding
-            .values()
-            .filter(|state| **state == RequestState::Queued)
-            .count();
-        if self.queue.len() != queued_count {
-            return Err("queue and request index disagree".into());
+        if self.in_service_len > self.queue.len() || self.queue.len() > self.max_outstanding {
+            return Err("invalid request queue bounds".into());
         }
-        let mut queued_index = HashSet::with_capacity(self.queue.len());
-        if self.queue.iter().any(|block| {
-            self.outstanding.get(block) != Some(&RequestState::Queued)
-                || !queued_index.insert(*block)
-        }) || self
-            .outstanding
-            .iter()
-            .any(|(block, state)| *state == RequestState::Queued && !queued_index.contains(block))
-        {
-            return Err("queue contents and request index disagree".into());
+        let unique: HashSet<_> = self.queue.iter().copied().collect();
+        if unique.len() != self.queue.len() {
+            return Err("duplicate request obligation".into());
         }
-        let indexed_in_service = self
-            .outstanding
-            .values()
-            .filter(|state| **state == RequestState::InService)
-            .count();
-        if indexed_in_service != self.in_service_len {
-            return Err("in-service count and request index disagree".into());
-        }
-        if self.outstanding.len() > self.max_outstanding {
-            return Err("outstanding request limit exceeded".into());
+        match &self.index {
+            None if self.queue.len() > LINEAR_LIMIT => return Err("missing request index".into()),
+            Some(index) if index != &unique => {
+                return Err("request index disagrees with queue".into())
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -631,5 +671,108 @@ mod tests {
         ob.next_request();
         assert_eq!(ob.close(), 2);
         assert_eq!(ob.queued_len() + ob.in_service_len(), 0);
+    }
+    #[test]
+    fn group_retirement_handles_skips_and_never_retires_a_waiting_request() {
+        let mut peer = InboundObligations::new(true, 6);
+        peer.on_local_unchoke();
+        for i in 0..6 {
+            assert_eq!(peer.on_request(b(i), true), InboundDecision::Queue);
+        }
+        for i in 0..5 {
+            assert_eq!(peer.next_request(), Some(b(i)));
+        }
+        assert!(peer.may_send_group([b(2), b(3)].into_iter()));
+        assert!(!peer.may_send_group([b(4), b(5)].into_iter()));
+        assert!(!peer.may_send_group([b(0), b(9)].into_iter()));
+        assert_eq!(peer.on_cancel(b(2)), None);
+        // Two completed frames, a skipped read and a completion from the
+        // following group. A stale frame cannot consume the queued suffix.
+        peer.finish_sent_group([b(0), b(1), b(4), b(1), b(5)].into_iter());
+        assert_eq!((peer.in_service_len(), peer.queued_len()), (2, 1));
+        assert_eq!(peer.peek_request(), Some(b(5)));
+        assert!(peer.requeue_front(b(2)));
+        assert_eq!(peer.peek_request(), Some(b(2)));
+        assert!(peer.may_send(&b(3)));
+        assert!(!peer.may_send(&b(2)));
+        assert_eq!(peer.next_request(), Some(b(2)));
+        peer.finish_sent_group([b(2), b(3)].into_iter());
+        assert_eq!(peer.next_request(), Some(b(5)));
+        assert_eq!(peer.close(), 1);
+        peer.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn deep_index_promotes_only_on_admission_and_tracks_wrapped_refills() {
+        let limit = LINEAR_LIMIT as u32;
+        let mut peer = InboundObligations::new(true, LINEAR_LIMIT + 1);
+        peer.on_local_unchoke();
+        for i in 0..limit {
+            assert_eq!(peer.on_request(b(i), true), InboundDecision::Queue);
+        }
+        for i in 0..8 {
+            assert_eq!(peer.next_request(), Some(b(i)));
+        }
+        assert_eq!(
+            peer.on_request_with_memory_admission(b(limit), true, false),
+            InboundDecision::Reject(RejectReason::QueueFull)
+        );
+        assert!(peer.index.is_none());
+        assert_eq!(peer.on_request(b(limit), true), InboundDecision::Queue);
+        assert!(peer.index.is_some());
+        assert_eq!(peer.on_request(b(0), true), InboundDecision::Duplicate);
+        assert_eq!(peer.on_request(b(limit), true), InboundDecision::Duplicate);
+        peer.finish_sent_group((0..8).map(b));
+        for start in (8..=limit * 4).step_by(8) {
+            for i in start..start + 8 {
+                assert_eq!(
+                    peer.on_request(b(i + limit - 7), true),
+                    InboundDecision::Queue
+                );
+                assert_eq!(peer.next_request(), Some(b(i)));
+            }
+            assert!(peer.may_send_group((start..start + 8).map(b)));
+            peer.finish_sent_group((start..start + 8).map(b));
+            peer.check_invariants().unwrap();
+        }
+        let next = peer.peek_request().unwrap().piece;
+        peer.allow_fast(next + 1);
+        peer.allow_fast(next + 4);
+        assert_eq!(peer.next_request(), Some(b(next)));
+        assert_eq!(peer.next_request(), Some(b(next + 1)));
+        assert_eq!(
+            peer.on_cancel(b(next + 3)).unwrap().reason,
+            RejectReason::Cancelled
+        );
+        let rejects = peer.on_local_choke();
+        assert_eq!(rejects[0].block, b(next + 2));
+        assert_eq!(rejects[1].block, b(next + 5));
+        assert!(!peer.may_send_group([b(next), b(next + 1)].into_iter()));
+        assert!(peer.may_send_group([b(next + 1)].into_iter()));
+        assert_eq!(peer.peek_request(), Some(b(next + 4)));
+        assert_eq!(
+            peer.finish(b(next), Served::Discarded).unwrap().reason,
+            RejectReason::ChokeTransition
+        );
+        assert_eq!(peer.close(), 2);
+        peer.check_invariants().unwrap();
+        assert_eq!(peer.on_request(b(next + 1), true), InboundDecision::Queue);
+    }
+
+    #[test]
+    fn legacy_group_cannot_finish_fresh_queued_work_after_choke() {
+        let mut peer = InboundObligations::new(false, LINEAR_LIMIT + 1);
+        peer.on_local_unchoke();
+        for i in 0..=LINEAR_LIMIT as u32 {
+            assert_eq!(peer.on_request(b(i), true), InboundDecision::Queue);
+        }
+        assert_eq!(peer.next_request(), Some(b(0)));
+        assert!(peer.on_local_choke().is_empty());
+        peer.on_local_unchoke();
+        assert_eq!(peer.on_request(b(0), true), InboundDecision::Queue);
+        assert!(!peer.may_send_group([b(0)].into_iter()));
+        peer.finish_sent_group([b(0)].into_iter());
+        assert_eq!(peer.next_request(), Some(b(0)));
+        peer.check_invariants().unwrap();
     }
 }

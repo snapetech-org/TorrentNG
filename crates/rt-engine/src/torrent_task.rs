@@ -10305,11 +10305,11 @@ where
                     let (sent_bytes, queued_count) = upload_obligations.with_requests(|state, _| {
                         let first = ready_uploads.iter().map(|&i| &upload_completions.requests[i]);
                         let rest = following.iter().flat_map(|group| group.requests.iter());
-                        let bytes = first.chain(rest).take(completed_frames).map(|request| {
-                            let reject = state.finish(request.canonical_block(), InboundServed::Sent);
-                            debug_assert!(reject.is_none());
-                            u64::from(request.wire_length)
-                        }).sum::<u64>();
+                        let mut bytes = 0u64;
+                        state.finish_sent_group(first.chain(rest).take(completed_frames).map(|request| {
+                            bytes += u64::from(request.wire_length);
+                            request.canonical_block()
+                        }));
                         (bytes, state.queued_len())
                     });
                     // Only retired frames count. A second drained group can

@@ -606,9 +606,7 @@ impl UploadBatchCompletion {
     }
 
     fn live(&self, state: &InboundObligations) -> bool {
-        self.requests
-            .iter()
-            .all(|r| state.may_send(&r.canonical_block()))
+        state.may_send_group(self.requests.iter().map(|r| r.canonical_block()))
     }
 }
 
