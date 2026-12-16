@@ -166,7 +166,8 @@ def report(rows, candidate, labels, repeats, cases):
         modes = (prefetch, adaptive, row.get("miss_prefetch", False),
                  row.get("cluster_prefetch", False), row.get("extent_prefetch", False),
                  row.get("merge_prefetch", False), row.get("window_prefetch", False),
-                 row.get("reuse_prefetch", False), row.get("feedback_prefetch", False))
+                 row.get("reuse_prefetch", False), row.get("demand_prefetch", False),
+                 row.get("feedback_prefetch", False))
         if (any(type(mode) is not bool for mode in modes) or sum(modes) > 1
                 or (modes[-1] and not (row.get("hybrid_nowait") or row.get("scatter_nowait")))
                 or (any(modes) and identity[1] != "torrentngd")):
@@ -191,8 +192,8 @@ def report(rows, candidate, labels, repeats, cases):
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8, 16)
                                     or identity[1] != "torrentngd"):
             raise ValueError("Invalid scattered read setting")
-        if row.get("reuse_prefetch", False) and scatter in (0, 2, 4):
-            raise ValueError("Reuse prefetch requires groups of eight")
+        if (row.get("reuse_prefetch") or row.get("demand_prefetch")) and scatter in (0, 2, 4):
+            raise ValueError("Reuse and demand prefetch require groups of eight")
         allocator = (row.get("two_arenas", False), row.get("one_arena", False), row.get("vector", False),
                      row.get("verify_chunks", False), row.get("trim_startup", False))
         if (any(type(flag) is not bool for flag in allocator) or all(allocator[:2]) or all(allocator[2:4])
@@ -204,6 +205,9 @@ def report(rows, candidate, labels, repeats, cases):
         tcache = row.get("tcache_count")
         if tcache is not None and (type(tcache) is not int or not 0 <= tcache <= 7 or identity[1] != "torrentngd"):
             raise ValueError("Invalid glibc per-thread cache count")
+        text_reclaim = row.get("text_reclaim", False)
+        if type(text_reclaim) is not bool or (text_reclaim and identity[1] != "torrentngd"):
+            raise ValueError("Invalid executable page reclaim treatment")
         lazy_qbit = row.get("lazy_qbit", False)
         if type(lazy_qbit) is not bool or (lazy_qbit and identity[1] != "torrentngd"):
             raise ValueError("Invalid deferred qBittorrent route setting")
@@ -213,7 +217,7 @@ def report(rows, candidate, labels, repeats, cases):
         confirm_slow = row.get("confirm_slow", False)
         if type(confirm_slow) is not bool or (confirm_slow and not row.get("hybrid_nowait")):
             raise ValueError("Slow hit confirmation requires hybrid scatter reads")
-        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api, confirm_slow)
+        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api, confirm_slow, text_reclaim)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]

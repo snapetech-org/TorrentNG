@@ -24,6 +24,7 @@ from seed_efficiency_tools import balanced_orders
 PIECES = 96
 REQUESTS = 64
 CLIENTS = ("extent", "merge", "window", "rt")
+DEMAND_CLIENTS = ("miss", "demand", "window", "rt")
 REUSE_CLIENTS = ("miss", "reuse", "window", "rt")
 SETTLE = 0.5
 
@@ -121,13 +122,16 @@ def main():
     parser.add_argument("rtorrent", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--client-cpus")
-    parser.add_argument("--compare-reuse", action="store_true",
-                        help="Rotate exact miss, peer reuse, wide window and rTorrent")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--compare-reuse", dest="clients", action="store_const", const=REUSE_CLIENTS,
+                       help="Rotate exact miss, peer reuse, wide window and rTorrent")
+    modes.add_argument("--compare-demand", dest="clients", action="store_const", const=DEMAND_CLIENTS,
+                       help="Rotate exact miss, miss-triggered history, wide window and rTorrent")
     parser.add_argument("--take", type=int, choices=range(1, REQUESTS + 1), default=REQUESTS)
     parser.add_argument("--repeats", type=int, default=len(CLIENTS))
     parser.add_argument("--seed", type=int, default=924010)
     args = parser.parse_args()
-    clients = REUSE_CLIENTS if args.compare_reuse else CLIENTS
+    clients = args.clients or CLIENTS
     if args.repeats <= 0 or args.repeats % len(clients):
         parser.error("Use full four-round rotations")
     args.daemon = args.daemon.resolve(strict=True)

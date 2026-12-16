@@ -178,7 +178,7 @@ class SweepReport(unittest.TestCase):
     def test_hybrid_misses_and_startup_options_are_separate_native_treatments(self):
         rows = sample()
         options = dict(hybrid_nowait=True, miss_prefetch=True, one_arena=True, trim_startup=True,
-                       lazy_qbit=True, native_api=True, confirm_slow=True)
+                       lazy_qbit=True, native_api=True, confirm_slow=True, text_reclaim=True)
         for row in rows:
             if row["client"] == "new":
                 row.update(options)
@@ -264,7 +264,7 @@ class SweepReport(unittest.TestCase):
                 probe.wake_totals(bad, 1)
 
     def test_grouped_and_window_advice_and_refill_wait_remain_separate(self):
-        for mode in ("window_prefetch", "merge_prefetch", "reuse_prefetch"):
+        for mode in ("window_prefetch", "merge_prefetch", "reuse_prefetch", "demand_prefetch"):
             rows = sample()
             for row in rows:
                 if row["client"] == "new":
@@ -284,17 +284,22 @@ class SweepReport(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     sweep.report(bad, "new", ["old", "new"], 10, [1])
 
-    def test_reuse_needs_an_attainable_eight_block_group(self):
-        for width in (0, 2, 4, 8):
-            rows = sample()
-            for row in rows:
-                if row["client"] == "new":
-                    row.update(reuse_prefetch=True, scatter=width)
-            if width == 8:
+    def test_history_needs_an_attainable_eight_block_group(self):
+        for mode in ("reuse_prefetch", "demand_prefetch"):
+            for width in (0, 2, 4, 8, 16):
+                with self.subTest(mode=mode, width=width):
+                    self.check_history_group(mode, width)
+
+    def check_history_group(self, mode, width):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row.update({mode: True, "scatter": width})
+        if width >= 8:
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+        else:
+            with self.assertRaisesRegex(ValueError, "groups of eight"):
                 sweep.report(rows, "new", ["old", "new"], 10, [1])
-            else:
-                with self.assertRaisesRegex(ValueError, "groups of eight"):
-                    sweep.report(rows, "new", ["old", "new"], 10, [1])
 
     def test_intake_diagnostics_are_complete_or_absent_per_daemon(self):
         fields = dict(message="upload_drain_summary", turns=2, probes=0, paired=0, pending=0,
