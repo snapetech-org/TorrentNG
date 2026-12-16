@@ -797,10 +797,10 @@ def crossover_orders(count, repeats, seed):
     return orders[:repeats]
 
 
-def run_order(indices, client_count, repeats, seed):
+def run_order(indices, client_count, repeats, seed, *, balanced_pairs=False):
     """Rotate all client/workload combinations, preserving per-case positions."""
     entries = [(index, k) for index in indices for k in range(client_count)]
-    plan = crossover_orders if len(indices) > 1 else balanced_orders
+    plan = crossover_orders if len(indices) > 1 or balanced_pairs else balanced_orders
     for pair, order in enumerate(plan(len(entries), repeats, seed + indices[0]), 1):
         positions = dict.fromkeys(indices, 0)
         for slot, entry in enumerate(order, 1):
@@ -913,6 +913,8 @@ def main():
     p.add_argument("--timeout", type=int, default=90)
     p.add_argument("--output", type=Path, required=True)
     interleave = p.add_mutually_exclusive_group()
+    interleave.add_argument("--balanced-pairs", action="store_true",
+                            help="Balance launch slots and both pair orders within each case")
     interleave.add_argument("--interleave-bursts", action="store_true",
                             help="Rotate matched individual and grouped receiver requests on one fixture")
     interleave.add_argument("--interleave-limits", action="store_true",
@@ -984,6 +986,8 @@ def main():
         p.error("Experimental storage, pacing and allocator settings require a named TorrentNG client")
     if not (1 <= args.repeats <= 100 and 0 <= args.seed < 2**64 and 1 <= args.timeout <= 3600):
         p.error("Invalid repeat count, seed or timeout")
+    if args.balanced_pairs and (len(args.client) % 2 or args.repeats % len(args.client)):
+        p.error("Balanced pairs need an even number of clients and complete cycles")
     path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"
     corpus = json.loads(path.read_text())
     cases = corpus["validation"] + corpus.get("scatter_validation", []) + corpus.get("drain_validation", [])
@@ -1012,7 +1016,7 @@ def main():
                 fixture = root / "fixture"
                 _, torrent, ih, digest = seed.make_fixture(fixture, size, args.seed)
                 for index, pair, position, k, slot in run_order(
-                        schedule, len(args.client), args.repeats, args.seed):
+                        schedule, len(args.client), args.repeats, args.seed, balanced_pairs=args.balanced_pairs):
                     case = cases[index - 1]
                     client = args.client[k]
                     print(index, pair, position, client[0], flush=True)

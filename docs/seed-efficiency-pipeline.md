@@ -343,6 +343,22 @@ identical tuning. The live refill, stall and trace scripts take
 request seed and compare worst-peer p99 as well as rate, CPU per GiB
 and sampled peak proportional memory.
 
+### Separate refill timing from progress reporting
+
+Run all TorrentNG arms on a single private copy. The `round` candidate
+changes only the refill deadline relative to `base`. The `pack` arm
+also changes progress reporting. The fourth arm runs rTorrent if
+supplied, or uses windowed reporting alone. Each block of four rounds
+places every arm in every launch position once and balances which
+arm runs first in each pair. Use a fresh output directory.
+
+```sh
+python3 scripts/compare_compact_seed.py target/my-packed-build \
+  --isolate-refills compact --workload capped --tuned --repeats 4 \
+  --cpu-steal --device-counters --rtorrent /usr/bin/rtorrent \
+  --output target/refill-only
+```
+
 ### Check live seed accounting
 
 Run the following twice, adding `--qbit-snapshot` on the second run

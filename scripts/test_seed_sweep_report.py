@@ -733,6 +733,16 @@ class SweepReport(unittest.TestCase):
         orders = probe.balanced_orders(3, 4, 6)
         self.assertEqual([i[3] for i in plain], sum(orders, []))
 
+    def test_single_case_pair_order_keeps_each_arm_in_each_position_once(self):
+        rows = list(probe.run_order([17], 4, 8, 1, balanced_pairs=True))
+        self.assertEqual([r[3] for r in rows], sum(probe.crossover_orders(4, 8, 18), []))
+        for offset in (0, 16):
+            cycle = rows[offset:offset + 16]
+            for arm in range(4):
+                self.assertEqual(sorted(r[2] for r in cycle if r[3] == arm), [1, 2, 3, 4])
+            for case, _, position, _, slot in cycle:
+                self.assertEqual((case, position), (17, slot))
+
     def test_capped_receiver_cases_use_the_same_warm_fixture(self):
         import json
         corpus = json.loads((Path(__file__).resolve().parents[1] /

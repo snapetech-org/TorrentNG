@@ -660,6 +660,59 @@ class LocalComparisonTests(unittest.TestCase):
         self.assertEqual(compare.client_options("rt", "exe", 17, True, True),
                          ["--client", "rt=rtorrent:exe"])
 
+    def test_refill_isolation_rejects_incomplete_or_uncapped_runs(self):
+        from argparse import Namespace
+        for workload, n, tuned in [("warm", 4, True), ("capped", 6, True), ("short", 8, False)]:
+            with self.assertRaisesRegex(ValueError, "multiple of four"):
+                compare.compare(Namespace(workload=workload, repeats=n, tuned=tuned,
+                                          isolate_refills="compact", round_progress=False))
+
+    def test_refill_order_checks_the_observed_launch_sequence(self):
+        from native_seed_sweep import run_order
+        labels = ["base", "round", "pack", "rt"]
+        rows = [dict(round=trial, position=pos, client=labels[index])
+                for _, trial, pos, index, _ in run_order([17], 4, 4, 7, balanced_pairs=True)]
+        compare.check_refill_order(rows, labels, 4, 24)
+        rows[0]["client"], rows[1]["client"] = rows[1]["client"], rows[0]["client"]
+        with self.assertRaisesRegex(ValueError, "balanced launch"):
+            compare.check_refill_order(rows, labels, 4, 24)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
+    def test_refill_isolation_shares_one_copy_and_keeps_the_progress_arm_separate(self):
+        from argparse import Namespace
+        args = Namespace(build=self.root, workload="capped", tuned=True, repeats=4,
+                         device_counters=False, turn_deadline=False, compare_wakes=None,
+                         cpu_steal=True, round_progress=False, isolate_refills="compact")
+
+        def fake_sweep(cmd, check):
+            self.assertIn("--balanced-pairs", cmd)
+            copies = {k: Path(v) for k, v in (item.split("=torrentngd:")
+                      for item in cmd if "=torrentngd:" in item)}
+            self.assertEqual(len(set(copies.values())), 1)
+            self.assertEqual(sha256(copies["base"]), self.manifest["sha256"])
+            def clients(flag):
+                return sorted(cmd[i+1] for i, x in enumerate(cmd) if x == flag)
+            self.assertEqual(clients("--turn-round"), ["pack", "round"])
+            if args.rtorrent:
+                self.assertEqual(clients("--next-turn"), ["base"])
+                self.assertEqual(clients("--window-progress"), ["pack"])
+                self.assertEqual(sum("=rtorrent:" in opt for opt in cmd), 1)
+            else:
+                self.assertEqual(clients("--next-turn"), ["base", "window"])
+                self.assertEqual(clients("--window-progress"), ["pack", "window"])
+            row = dict(client="round", binary_sha256=self.manifest["sha256"],
+                       next_turn=True, turn_round=True, window_progress=True)
+            (args.output / "raw.jsonl").write_text(json.dumps(row))
+
+        with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
+                patch.object(compare, "find_spec", return_value=object()), \
+                patch.object(compare.subprocess, "run", side_effect=fake_sweep):
+            for rt in (None, self.root / "ordinary"):
+                args.rtorrent = rt
+                args.output = self.root / ("vs-rt" if rt else "factor")
+                with self.assertRaisesRegex(ValueError, "Unexpected wake mode"):
+                    compare.compare(args)
+
     @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
     def test_same_link_wake_trial_requires_both_the_hash_and_the_selected_mode(self):
         from argparse import Namespace

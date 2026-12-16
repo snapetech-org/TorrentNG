@@ -40,17 +40,31 @@ def check_build(folder):
     return paths, manifest
 
 
-def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progress=False):
+def check_refill_order(rows, labels, repeats, seed):
+    from native_seed_sweep import crossover_orders
+    orders = crossover_orders(len(labels), repeats, seed)
+    expected = [(trial, pos, labels[k]) for trial, order in enumerate(orders, 1)
+                for pos, k in enumerate(order, 1)]
+    if [(r["round"], r["position"], r["client"]) for r in rows] != expected:
+        raise ValueError("Refill trial did not follow the balanced launch order")
+
+
+def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progress=False,
+                   turn_round=False, window_progress=False):
     kind = "rtorrent" if label == "rt" else "torrentngd"
     options = ["--client", f"{label}={kind}:{exe}"]
-    if round_progress:
-        if kind != "torrentngd" or turn_deadline or not tuned:
-            raise ValueError("Round and progress trials require tuned TorrentNG without a single-turn deadline")
-        options.extend(["--turn-round", label, "--window-progress", label])
+    turn_round = turn_round or round_progress
+    window_progress = window_progress or round_progress
+    if (turn_round or window_progress) and (kind != "torrentngd" or turn_deadline or not tuned):
+        raise ValueError("Round and progress trials require tuned TorrentNG without a single-turn deadline")
+    if turn_round:
+        options.extend(["--turn-round", label])
     elif turn_deadline and kind == "torrentngd":
         options.extend(["--turn-deadline", label])
     elif kind == "torrentngd" and (tuned or label == "selective"):
         options.extend(["--next-turn", label])
+    if window_progress:
+        options.extend(["--window-progress", label])
     if tuned and kind == "torrentngd":
         for flag in ("--one-arena", "--verify-chunks", "--hybrid-nowait", "--confirm-slow",
                      "--demand-prefetch", "--overlap-refill"):
@@ -66,9 +80,17 @@ def compare(args):
         raise ValueError("Use 1 to 100 rounds")
     if args.round_progress and (not args.tuned or args.turn_deadline or args.compare_wakes):
         raise ValueError("--round-progress needs --tuned and its own wake mode")
+    isolate = getattr(args, "isolate_refills", None)
+    if isolate and (not args.tuned or args.workload == "warm" or args.repeats % 4):
+        raise ValueError("--isolate-refills needs --tuned, a capped workload and a multiple of four rounds")
     paths, manifest = check_build(args.build)
     hashes = {"ordinary": manifest["ordinary_sha256"], "compact": manifest["sha256"]}
     candidate = "compact"
+    if isolate:
+        candidate = "round"
+        labels = ["base", "round", "pack"] if args.rtorrent else ["base", "round", "pack", "window"]
+        paths = dict.fromkeys(labels, paths[isolate])
+        hashes = dict.fromkeys(labels, hashes[isolate])
     if args.compare_wakes:
         candidate = "deadline"
         paths = dict.fromkeys(("selective", candidate), paths[args.compare_wakes])
@@ -80,6 +102,7 @@ def compare(args):
         hashes["rt"] = sha256(paths["rt"])
     client, receiver = cpu_sets(os.sched_getaffinity(0))
     case = CASES[args.workload]
+    seed = 1610600 + case
     out = args.output.absolute()
     # The probe interpolates these paths into TOML and rTorrent commands.
     for path in (out, out.resolve()):
@@ -89,25 +112,35 @@ def compare(args):
     raw = out / "raw.jsonl"
     cmd = ["taskset", "-c", receiver, sys.executable, str(SWEEP), "--output", str(raw),
            "--client-cpus", client, "--case", str(case), "--repeats", str(args.repeats),
-           "--seed", str(1610600 + case), "--os-counters", "--thread-costs",
+           "--seed", str(seed), "--os-counters", "--thread-costs",
            "--request-timings", "--vary-requests"]
     if args.cpu_steal:
         cmd.append("--cpu-steal")
+    if isolate:
+        cmd.append("--balanced-pairs")
     if args.device_counters:
         cmd.append("--device-counters")
     if case == CASES["warm"]:
         cmd.extend(["--read-checkpoint-mib", "4"])
     with tempfile.TemporaryDirectory(dir=out) as tmp:
+        prepared = {}
         for label, source in paths.items():
-            folder = Path(tmp) / label
-            folder.mkdir()
-            exe, digest = private_executable(source, folder, "4k")
+            slot = "shared" if isolate and label != "rt" else label
+            if slot not in prepared:
+                folder = Path(tmp) / slot
+                folder.mkdir()
+                prepared[slot] = private_executable(source, folder, "4k")
+            exe, digest = prepared[slot]
             if digest != hashes[label]:
                 raise ValueError(f"{label} changed while preparing the run")
             deadline = args.turn_deadline or label == "deadline"
             cmd.extend(client_options(label, exe, case, args.tuned, deadline,
-                                      round_progress=args.round_progress and label != "rt"))
+                                      round_progress=args.round_progress and label != "rt",
+                                      turn_round=label in ("round", "pack"),
+                                      window_progress=label in ("window", "pack")))
         subprocess.run(cmd, check=True)
+        if isolate and any(sha256(exe) != digest for exe, digest in prepared.values()):
+            raise ValueError("Executable changed during the refill trial")
 
     rows = [json.loads(line) for line in raw.read_text().splitlines()]
     for row in rows:
@@ -117,13 +150,16 @@ def compare(args):
         combined = native and args.round_progress
         deadline = native and (args.turn_deadline or row["client"] == "deadline")
         selective = native and (args.tuned or deadline or row["client"] == "selective")
-        if (row.get("turn_round", False) is not combined or row.get("window_progress", False) is not combined
+        if (row.get("turn_round", False) is not (combined or row["client"] in ("round", "pack"))
+                or row.get("window_progress", False) is not (combined or row["client"] in ("window", "pack"))
                 or row.get("turn_deadline", False) is not deadline or row.get("next_turn", False) is not selective):
             raise ValueError("Unexpected wake mode or progress policy in compact comparison")
+    if isolate:
+        check_refill_order(rows, list(paths), args.repeats, seed + case)
     result = report(rows, candidate, list(paths), args.repeats, [case])
     result.update(build=manifest, hashes=hashes, client_cpus=client, receiver_cpus=receiver,
                   workload=args.workload, tuned=args.tuned, turn_deadline=args.turn_deadline,
-                  compare_wakes=args.compare_wakes, round_progress=args.round_progress,
+                  compare_wakes=args.compare_wakes, round_progress=args.round_progress, isolate_refills=isolate,
                   device_counters=args.device_counters,
                   cpu_steal=args.cpu_steal)
     summary = out / "results.json"
@@ -144,6 +180,9 @@ def main():
     parser.add_argument("--workload", choices=CASES, default="short")
     parser.add_argument("--repeats", type=int, default=6)
     wake = parser.add_mutually_exclusive_group()
+    wake.add_argument("--isolate-refills", choices=("compact", "ordinary"),
+                      help="run selective, shared and combined policies on one tuned executable plus "
+                           "either rTorrent or progress alone, in blocks of four rounds")
     wake.add_argument("--compare-wakes", choices=("compact", "ordinary"),
                       help="compare selective and deadline wakeups on one link")
     wake.add_argument("--turn-deadline", action="store_true",
