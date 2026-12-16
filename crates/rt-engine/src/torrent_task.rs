@@ -74,6 +74,8 @@ mod peer_connections;
 mod peer_session;
 #[path = "torrent_task/peer_transfer.rs"]
 mod peer_transfer;
+#[path = "torrent_task/read_ahead.rs"]
+mod read_ahead;
 #[path = "torrent_task/threshold.rs"]
 mod threshold;
 #[path = "torrent_task/upload_pipeline.rs"]
@@ -2288,6 +2290,7 @@ struct UploadReadSpan {
 struct UploadReadSpec {
     request: UploadRequest,
     span: Option<UploadReadSpan>,
+    reused_regions: bool,
     choke_critical: bool,
 }
 
@@ -2466,6 +2469,7 @@ struct UploadReadSlot<T> {
 }
 
 struct UploadReadTasks<T> {
+    recent_writes: Option<Box<read_ahead::RecentWrites>>,
     disk_turns: Option<Box<rt_storage::backend::PeerReadTurns>>,
     slots: smallvec::SmallVec<[UploadReadSlot<T>; 2]>,
     deferred: Option<Box<T>>,
@@ -2478,6 +2482,7 @@ struct UploadReadTasks<T> {
 impl<T> Default for UploadReadTasks<T> {
     fn default() -> Self {
         Self {
+            recent_writes: None,
             disk_turns: None,
             slots: smallvec::SmallVec::new(),
             deferred: None,
@@ -9303,6 +9308,9 @@ where
         let probe = upload_read_context.probe.as_deref();
         if plain_upload {
             upload_reads.disk_turns = rt_storage::backend::PeerReadTurns::configured();
+            if upload_read_context.storage.track_scatter_reuse() {
+                upload_reads.recent_writes = Some(Box::new(read_ahead::RecentWrites::new()));
+            }
         }
         let mut drain = UploadDrain::new(plain_upload);
         // Only a complete, plaintext v1 seed can defer a socket refill.
@@ -9506,6 +9514,9 @@ where
                     PeerCommand::Choke => {
                         upload.upload_control.cancel();
                         upload_choked = true;
+                        if let Some(history) = &mut upload_reads.recent_writes {
+                            history.reset();
+                        }
                         peer_io.send(Message::Choke).await?;
                         for reject in upload_obligations.on_local_choke() {
                             send_upload_obligation_reject(&mut peer_io, &upload, reject).await?;
@@ -9954,6 +9965,9 @@ where
                         let Some(block) = upload.wire_to_canonical_block(wire_block) else {
                             continue;
                         };
+                        if let Some(history) = &mut upload_reads.recent_writes {
+                            history.reset();
+                        }
                         if let Some(reject) = upload_obligations.on_cancel(block) {
                             send_upload_obligation_reject(&mut peer_io, &upload, reject).await?;
                         }
@@ -10285,6 +10299,15 @@ where
                         }).sum::<u64>();
                         (bytes, state.queued_len())
                     });
+                    // Record actual writes outside the shared obligation lock.
+                    if let Some(history) = &mut upload_reads.recent_writes {
+                        let now = std::time::Instant::now();
+                        let first = ready_uploads.iter().map(|&i| &upload_completions.requests[i]);
+                        let rest = following.iter().flat_map(|group| group.requests.iter());
+                        for &request in first.chain(rest).take(completed_frames) {
+                            history.record(upload_read_span(&upload_read_context, request), now);
+                        }
+                    }
                     // This loop is the only request producer for this peer.
                     // Do not take the queue lock again to plan an empty batch.
                     refill = queued_count != 0;
@@ -10862,6 +10885,7 @@ fn upload_read_spec(
     Ok(UploadReadSpec {
         request,
         span: upload_read_span(read_context, request),
+        reused_regions: false,
         choke_critical,
     })
 }
@@ -11087,13 +11111,20 @@ where
             (plan, state.queued_len())
         });
         let Some(PlannedUpload {
-            batch,
+            mut batch,
             batch_bytes,
             boundary,
         }) = plan?
         else {
             break;
         };
+        if let Some(history) = &upload_reads.recent_writes {
+            if let Some(first) = batch.first_mut() {
+                first.reused_regions = first
+                    .span
+                    .is_some_and(|s| history.eligible(s.file_ordinal, std::time::Instant::now()));
+            }
+        }
         let request_count = batch.len();
         debug!(
             target: "torrentng::upload_batches",
@@ -11133,7 +11164,12 @@ fn upload_geometry_reprobes_after_a_tight_rate_window() {
 
 fn abort_upload_reads<F>(upload_reads: &mut UploadReadTasks<F>) {
     let disk_turns = upload_reads.disk_turns.take();
+    let mut recent_writes = upload_reads.recent_writes.take();
+    if let Some(history) = &mut recent_writes {
+        history.reset();
+    }
     *upload_reads = UploadReadTasks {
+        recent_writes,
         disk_turns,
         ..UploadReadTasks::default()
     };
@@ -11859,6 +11895,7 @@ mod tests {
             smallvec::smallvec![UploadReadSpec {
                 request,
                 span: None,
+                reused_regions: false,
                 choke_critical: false
             }],
             Arc::new(upload),
@@ -18276,6 +18313,7 @@ mod tests {
         let specs = requests.map(|request| UploadReadSpec {
             request,
             span: upload_read_span(&read_context, request),
+            reused_regions: false,
             choke_critical: false,
         });
         let mut batch_bytes = MAX_BLOCK_SIZE as usize;
@@ -18298,6 +18336,7 @@ mod tests {
                 offset: payload.len() as u64,
                 length: MAX_BLOCK_SIZE as usize,
             }),
+            reused_regions: false,
             choke_critical: false,
         };
         assert!(!can_append_upload_read(&specs, &ninth, batch_bytes));
@@ -18390,6 +18429,7 @@ mod tests {
             UploadReadSpec {
                 request,
                 span: upload_read_span(&read_context, request),
+                reused_regions: false,
                 choke_critical: false,
             }
         });

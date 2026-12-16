@@ -24,6 +24,7 @@ from seed_efficiency_tools import balanced_orders
 PIECES = 96
 REQUESTS = 64
 CLIENTS = ("extent", "merge", "window", "rt")
+REUSE_CLIENTS = ("miss", "reuse", "window", "rt")
 SETTLE = 0.5
 
 
@@ -120,18 +121,21 @@ def main():
     parser.add_argument("rtorrent", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--client-cpus")
+    parser.add_argument("--compare-reuse", action="store_true",
+                        help="Rotate exact miss, peer reuse, wide window and rTorrent")
     parser.add_argument("--take", type=int, choices=range(1, REQUESTS + 1), default=REQUESTS)
     parser.add_argument("--repeats", type=int, default=len(CLIENTS))
     parser.add_argument("--seed", type=int, default=924010)
     args = parser.parse_args()
-    if args.repeats <= 0 or args.repeats % len(CLIENTS):
+    clients = REUSE_CLIENTS if args.compare_reuse else CLIENTS
+    if args.repeats <= 0 or args.repeats % len(clients):
         parser.error("Use full four-round rotations")
     args.daemon = args.daemon.resolve(strict=True)
     args.rtorrent = args.rtorrent.resolve(strict=True)
-    for number, order in enumerate(balanced_orders(len(CLIENTS), args.repeats, args.seed), 1):
+    for number, order in enumerate(balanced_orders(len(clients), args.repeats, args.seed), 1):
         for position, index in enumerate(order, 1):
             with tempfile.TemporaryDirectory(dir=args.scratch) as work:
-                result = trial(args, Path(work).resolve(), CLIENTS[index], args.seed + number)
+                result = trial(args, Path(work).resolve(), clients[index], args.seed + number)
             print(json.dumps(dict(result, round=number, position=position), sort_keys=True), flush=True)
 
 

@@ -166,7 +166,7 @@ def report(rows, candidate, labels, repeats, cases):
         modes = (prefetch, adaptive, row.get("miss_prefetch", False),
                  row.get("cluster_prefetch", False), row.get("extent_prefetch", False),
                  row.get("merge_prefetch", False), row.get("window_prefetch", False),
-                 row.get("feedback_prefetch", False))
+                 row.get("reuse_prefetch", False), row.get("feedback_prefetch", False))
         if (any(type(mode) is not bool for mode in modes) or sum(modes) > 1
                 or (modes[-1] and not (row.get("hybrid_nowait") or row.get("scatter_nowait")))
                 or (any(modes) and identity[1] != "torrentngd")):
@@ -191,6 +191,8 @@ def report(rows, candidate, labels, repeats, cases):
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8, 16)
                                     or identity[1] != "torrentngd"):
             raise ValueError("Invalid scattered read setting")
+        if row.get("reuse_prefetch", False) and scatter in (0, 2, 4):
+            raise ValueError("Reuse prefetch requires groups of eight")
         allocator = (row.get("two_arenas", False), row.get("one_arena", False), row.get("vector", False),
                      row.get("verify_chunks", False), row.get("trim_startup", False))
         if (any(type(flag) is not bool for flag in allocator) or all(allocator[:2]) or all(allocator[2:4])

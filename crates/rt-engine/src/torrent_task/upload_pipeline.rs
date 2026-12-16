@@ -395,11 +395,12 @@ pub(super) async fn read_upload_batch_blocks(
         }
         let data = upload
             .storage
-            .read_peer_scatter(
+            .read_peer_scatter_with_reuse(
                 &path,
                 &offsets[..specs.len()],
                 MAX_BLOCK_SIZE as usize,
                 priority,
+                first.reused_regions,
             )
             .await?;
         anyhow::ensure!(data.len() == total_len, "incomplete packed peer read");

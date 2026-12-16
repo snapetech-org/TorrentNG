@@ -358,6 +358,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "cluster"
     elif label in args.merge_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "merge"
+    elif label in args.reuse_prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "reuse"
     elif label in args.window_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "window"
     elif label in args.feedback_prefetch:
@@ -489,6 +491,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
                     merge_prefetch=label in args.merge_prefetch, window_prefetch=label in args.window_prefetch,
+                    reuse_prefetch=label in args.reuse_prefetch,
                     refill_wait=label in args.refill_wait, rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats,
                     next_turn=label in args.next_turn, feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
@@ -599,6 +602,8 @@ def main():
                    help="On eligible worker misses, hint the containing 128 KiB cluster")
     p.add_argument("--merge-prefetch", action="append", default=[],
                    help="Merge overlapping hints and read adjacent misses directly into their wire slots")
+    p.add_argument("--reuse-prefetch", action="append", default=[],
+                   help="Allow wide Linux scatter hints for LABEL after sustained region reuse")
     p.add_argument("--window-prefetch", action="append", default=[],
                    help="Merge with up to one MiB per missed region in a full eight-block scatter group")
     p.add_argument("--rcvlowat", action="append", default=[],
@@ -693,17 +698,19 @@ def main():
         p.error("Choose --vector or --verify-chunks for each client")
     prefetch_modes = [set(mode) for mode in (args.prefetch, args.adaptive_prefetch, args.miss_prefetch,
                                             args.cluster_prefetch, args.extent_prefetch, args.feedback_prefetch,
-                                            args.merge_prefetch, args.window_prefetch)]
+                                            args.merge_prefetch, args.window_prefetch, args.reuse_prefetch)]
     if sum(map(len, prefetch_modes)) != len(set.union(*prefetch_modes)):
         p.error("Choose only one scattered prefetch mode per client")
     if set(args.one_arena) & set(args.two_arenas):
         p.error("Choose one arena count per client")
     if set(args.confirm_slow) - set(args.hybrid_nowait):
         p.error("--confirm-slow requires --hybrid-nowait on the same client")
+    if any(args.scatter.get(label) in (0, 2, 4) for label in args.reuse_prefetch):
+        p.error("--reuse-prefetch needs groups of eight, check --scatter for that client")
     if set(args.feedback_prefetch) - set(args.hybrid_nowait + args.scatter_nowait):
         p.error("--feedback-prefetch requires --scatter-nowait or --hybrid-nowait on the same client")
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
-                  + args.merge_prefetch + args.window_prefetch + args.refill_wait
+                  + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch
                   + args.hybrid_nowait + args.one_arena + args.trim_startup + args.lazy_qbit + args.native_api + args.miss_prefetch
                   + args.share + args.pace + args.wide + args.fair + args.nowait + args.next_turn

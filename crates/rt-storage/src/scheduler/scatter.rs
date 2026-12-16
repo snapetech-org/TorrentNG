@@ -67,10 +67,19 @@ pub(super) enum Prefetch {
     Feedback,
     Merge,
     Window,
+    Reuse,
 }
 
 #[cfg(target_os = "linux")]
 impl Prefetch {
+    fn for_group(self, reused_regions: bool, count: usize) -> Self {
+        match self {
+            Self::Reuse if reused_regions && count == AUTO_SCATTER_BLOCKS => Self::Window,
+            Self::Reuse => Self::OnMiss,
+            other => other,
+        }
+    }
+
     // Only called after a real worker cache miss. Keep unaligned, partial
     // and small requests exact. Never let tiny requests amplify read-ahead.
     fn miss_range(self, offset: u64, len: usize, count: usize, first: bool) -> (u64, usize) {
@@ -110,6 +119,7 @@ impl Prefetch {
             Some("feedback") => Self::Feedback,
             Some("merge") => Self::Merge,
             Some("window") => Self::Window,
+            Some("reuse") => Self::Reuse,
             _ => Self::Off,
         }
     }
@@ -406,6 +416,7 @@ impl Read {
         #[cfg(target_os = "linux")]
         let hint = match self.prefetch {
             Prefetch::Off
+            | Prefetch::Reuse
             | Prefetch::OnMiss
             | Prefetch::Cluster
             | Prefetch::Extent
@@ -613,6 +624,17 @@ impl MountScheduler {
         self.peer_scatter_limit.resolve(preferred)
     }
 
+    /// Only the optional local Linux reuse policy needs per-peer history.
+    pub fn track_scatter_reuse(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.scatter_prefetch == Prefetch::Reuse
+                && self.peer_scatter_limit() >= AUTO_SCATTER_BLOCKS
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
     /// Return consecutive blocks in the supplied order, with exactly one
     /// backing frame. Validate the entire request before consuming credit.
     pub async fn read_peer_scatter(
@@ -622,6 +644,22 @@ impl MountScheduler {
         block_len: usize,
         priority: IoRequestPriority,
     ) -> Result<StorageRead, StorageError> {
+        self.read_peer_scatter_with_reuse(path, offsets, block_len, priority, false)
+            .await
+    }
+
+    /// The hint describes recent completed writes for this peer and file.
+    /// Only the reuse policy may act on it. All reads keep normal limits.
+    pub async fn read_peer_scatter_with_reuse(
+        &self,
+        path: &Path,
+        offsets: &[u64],
+        block_len: usize,
+        priority: IoRequestPriority,
+        reused_regions: bool,
+    ) -> Result<StorageRead, StorageError> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = reused_regions;
         if !(2..=self.peer_scatter_limit()).contains(&offsets.len())
             || !(1..=MAX_BLOCK_BYTES).contains(&block_len)
             || priority.is_urgent()
@@ -654,6 +692,7 @@ impl MountScheduler {
                 Prefetch::Off
             } else {
                 self.scatter_prefetch
+                    .for_group(reused_regions, offsets.len())
             },
             count: offsets.len(),
             block_len,
@@ -862,6 +901,37 @@ impl MountScheduler {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reuse_only_widens_full_eight_block_groups_after_recent_locality() {
+        assert_eq!(Prefetch::new(Some("reuse"), None), Prefetch::Off);
+        for n in 2..=MAX_PEER_SCATTER_BLOCKS {
+            assert_eq!(Prefetch::Reuse.for_group(false, n), Prefetch::OnMiss);
+            let mode = Prefetch::Reuse.for_group(true, n);
+            assert_eq!(
+                mode,
+                if n == 8 {
+                    Prefetch::Window
+                } else {
+                    Prefetch::OnMiss
+                }
+            );
+            assert_eq!(
+                mode.miss_range(1, MAX_BLOCK_BYTES, n, true),
+                (1, MAX_BLOCK_BYTES)
+            );
+            assert_eq!(mode.miss_range(0, 512, n, true), (0, 512));
+            for policy in [
+                Prefetch::Off,
+                Prefetch::Feedback,
+                Prefetch::Merge,
+                Prefetch::Window,
+            ] {
+                assert_eq!(policy.for_group(true, n), policy);
+                assert_eq!(policy.for_group(false, n), policy);
+            }
+        }
+    }
 
     #[test]
     fn probes_keep_wire_order_and_stop_on_short_or_unavailable_ranges() {
