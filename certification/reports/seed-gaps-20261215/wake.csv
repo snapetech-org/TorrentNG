@@ -1,0 +1,9 @@
+client,extra_retries,grant_deadlines,grant_requests,grant_retries,grant_signals,grant_waits,lowat_armed,lowat_expired,lowat_interrupted,lowat_ready,lowat_unsupported,receive_polls,receive_wakes
+turn,0,258,303,516,258,258,0,0,0,0,0,7879,3526
+old,509,503,528,2489,1477,509,0,0,0,0,0,9566,3509
+next,0,505,528,1012,507,505,0,0,0,0,0,8395,3450
+both,0,494,522,995,501,497,496,49,0,447,0,3412,694
+batch,0,484,516,1924,1440,486,500,49,0,451,0,4270,683
+lean,0,414,565,1653,1239,469,0,0,0,0,0,8912,3265
+base,0,492,546,1975,1483,506,0,0,0,0,0,9516,3511
+wide,0,254,286,1011,757,255,0,0,0,0,0,8462,3559

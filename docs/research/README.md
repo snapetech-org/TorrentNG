@@ -4,6 +4,15 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
+## December 15 capped uploads and executable memory
+
+The [matched seeding study](seed-gaps-20261215.md) covers the ordinary
+release, the experimental link and the prior tuned build. The tuned
+daemon beat rTorrent jointly on CPU and speed in all 12 large warm-file
+pairs. It still used more memory and lost all four sustained capped CPU
+pairs. Byte-identical executable copies showed large differences in
+resident memory depending on file preparation.
+
 ## December 15 conditional read-ahead
 
 The [follow-up with matched executable placement](seed-reuse-20261215.md)

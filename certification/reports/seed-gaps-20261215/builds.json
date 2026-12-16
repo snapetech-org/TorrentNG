@@ -1,0 +1,90 @@
+{
+  "binaries_on_same_ext4_volume": true,
+  "binary_sha256": {
+    "candidate": "3179be2ea8ac0bb9abe208190a074f85ea935300f98b36ab02d49309cd4c574d",
+    "old": "3344b647fce72eee6fd5dacc44ba96bfb89bf609b37c104395e0178cebc1c640",
+    "plain": "2c4b1e1512415cd1889ef9b36208651e26eb995da9ec604941079515e1a0ecdf",
+    "rt": "b8aed210184252f4197ccb7ba94bb89277b40a7f9efa1a7920564d69100d06f7"
+  },
+  "build": {
+    "defined_text": 38931,
+    "format": "torrentng-layout-comparison-v1",
+    "loader_abi": "GLIBC_ABI_DT_RELR",
+    "matched": 7778,
+    "ordered-relr_sha256": "3179be2ea8ac0bb9abe208190a074f85ea935300f98b36ab02d49309cd4c574d",
+    "ordered_sha256": "b4b87a19b9a5da35b94db3d3351131944f5cc4015f0bbc91b69c9901c794fa87",
+    "ordinary-relr_sha256": "b1173c7f340f93056983c16461be1b6033fbe859c1e8561675721fdfd57f171c",
+    "ordinary_sha256": "2c4b1e1512415cd1889ef9b36208651e26eb995da9ec604941079515e1a0ecdf",
+    "planner_commit": null,
+    "planner_order_sha256": "91aaa42fc6d148127ed880b4c12cf53c60de8774cf38666655f1b4c1dad5c368",
+    "ranked": 7778,
+    "required_planner_sha256": "f78eb128a4bcea364a2d74c233321dd37c8174339eb98973184ada9b55b8fdba",
+    "scope": "Exploratory same-object comparison only",
+    "selected_sha256": "91aaa42fc6d148127ed880b4c12cf53c60de8774cf38666655f1b4c1dad5c368"
+  },
+  "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "daemon_cpus": "1-4",
+  "driver_cpus": "5-8",
+  "machine": "Linux 6.18.64 x86_64",
+  "prepared_executables": {
+    "CANDIDATE": {
+      "device": 65040,
+      "prep": "4k",
+      "sha256": "3179be2ea8ac0bb9abe208190a074f85ea935300f98b36ab02d49309cd4c574d"
+    },
+    "OLD_BIN": {
+      "device": 65040,
+      "prep": "4k",
+      "sha256": "3344b647fce72eee6fd5dacc44ba96bfb89bf609b37c104395e0178cebc1c640"
+    },
+    "RTORRENT": {
+      "device": 65040,
+      "prep": "4k",
+      "sha256": "b8aed210184252f4197ccb7ba94bb89277b40a7f9efa1a7920564d69100d06f7"
+    }
+  },
+  "profile": "Cargo release, opt-level=s, ThinLTO, codegen-units=1",
+  "rows": {
+    "cap": 16,
+    "cold": 48,
+    "control1082261": 1,
+    "control1082262": 1,
+    "control1082263": 1,
+    "long": 16,
+    "mapping": 16,
+    "paced": 16,
+    "packaged": 16,
+    "placement": 36,
+    "prepared": 18,
+    "recheck": 9,
+    "small": 32,
+    "sparse1": 16,
+    "sparse64": 16,
+    "split1082261": 1,
+    "split1082262": 1,
+    "split1082263": 1,
+    "stall0": 1,
+    "stall16": 1,
+    "turnsplit1082261": 1,
+    "turnsplit1082262": 1,
+    "turnsplit1082263": 1,
+    "turnstall": 1,
+    "wake": 8,
+    "warm": 36
+  },
+  "seed_probe_sha256": "6022299ddfd7e94b0c505867893a747e683ec5c0b93891eb01b812f62ce93e01",
+  "source": {
+    "candidate": "452d91189285df33213c0ac21cc379644ff4fe3b",
+    "old": "00b1316cdd5676481efc762c28bc2dbeefba777d"
+  },
+  "stock_code": {
+    "libtorrent_commit": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+    "rtorrent_commit": "0c23d278a7838402d4cec9689bf71e051332be67"
+  },
+  "stock_rtorrent": {
+    "libtorrent_sha256": "7f7b249a14dee7ef13ecc248c0061d19d76b9ad88daa3e3adc79d10cd1b78c7a",
+    "sha256": "b8aed210184252f4197ccb7ba94bb89277b40a7f9efa1a7920564d69100d06f7"
+  },
+  "test_notes": "Scored runs isolated from compilation and wake diagnostics. Mapping, wake and peer correctness checks were separate diagnostics.",
+  "tooling": "8677b51d43981804621888e833731d7e91d1dc5d"
+}

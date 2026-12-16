@@ -1,0 +1,10 @@
+client,phase,pss_kib,main_code_kib,new_pages
+baseline,startup,11344,7356,1839
+baseline,ready,12435,8004,144
+baseline,served,12527,8060,5
+trim1,startup,10564,6596,1649
+trim1,ready,11927,7584,247
+trim1,served,12235,7840,64
+rt,startup,8766,1372,343
+rt,ready,9226,1372,0
+rt,served,9456,1372,0
