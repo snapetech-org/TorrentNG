@@ -63,7 +63,25 @@ def validate_transfer_window(row, counters):
                 or type(device["seconds"]) not in (int, float) or not math.isfinite(device["seconds"])
                 or device["seconds"] < row["full_s"]):
             raise ValueError("Invalid device counters or interval")
-    return full, device is not None
+    steal = row.get("cpu_steal")
+    coverage = None
+    if steal is not None:
+        if (not full or not isinstance(steal, dict)
+                or set(steal) != {"ticks_by_cpu", "elapsed_ns", "ticks_per_second"}
+                or type(steal["elapsed_ns"]) is not int or steal["elapsed_ns"] < row["full_s"] * 1e9
+                or type(steal["ticks_per_second"]) is not int or steal["ticks_per_second"] <= 0
+                or (counters is not None and steal["ticks_per_second"] != counters["ticks_per_second"])):
+            raise ValueError("Invalid CPU steal interval or tick frequency")
+        by_cpu = steal["ticks_by_cpu"]
+        if (not isinstance(by_cpu, dict) or not by_cpu
+                or any(type(v) is not int or v < 0 for v in by_cpu.values())
+                or any(not str(cpu).isascii() or not str(cpu).isdecimal()
+                       or str(cpu) != str(int(cpu)) for cpu in by_cpu)
+                or len(set(map(int, by_cpu))) != len(by_cpu)):
+            raise ValueError("Invalid per-CPU steal ticks")
+        # CPU indices are integers in memory and strings after JSON round-trip.
+        coverage = steal["ticks_per_second"], tuple(sorted(map(int, by_cpu)))
+    return full, device is not None, coverage
 
 
 def validate_threads(threads, cpu_ns):

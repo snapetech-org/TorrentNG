@@ -555,6 +555,25 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "allocator"):
             sweep.report(rows, "new", ["new", "old"], 10, [1])
 
+    def test_steal_ticks_pin_affinity_and_frequency_without_changing_metrics(self):
+        rows = sample()
+        for row in rows:
+            row.update(full_s=3, full_cpu_ns=row["cpu_ns"])
+        baseline = sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for n, row in enumerate(rows):
+            row["cpu_steal"] = dict(ticks_per_second=100, elapsed_ns=3_200_000_000,
+                                    ticks_by_cpu={1: 0, 2: n})
+        rows[1] = json.loads(json.dumps(rows[1]))
+        self.assertEqual(sweep.report(rows, "new", ["new", "old"], 10, [1]), baseline)
+        valid = rows[0]["cpu_steal"]
+        for bad in (None, {}, dict(valid, ticks_per_second=200), dict(valid, elapsed_ns=2_999_999_999),
+                    dict(valid, ticks_by_cpu={}), dict(valid, ticks_by_cpu={1: 2, 3: 3}),
+                    dict(valid, ticks_by_cpu={1: False, 2: 1}), dict(valid, ticks_by_cpu={1: -1, 2: 0}),
+                    dict(valid, ticks_by_cpu={"01": 0, "2": 0}), dict(valid, ticks_by_cpu={1: 0, "1": 0})):
+            rows[0]["cpu_steal"] = bad
+            with self.assertRaises(ValueError):
+                sweep.report(rows, "new", ["new", "old"], 10, [1])
+
     def test_device_and_connection_windows_must_contain_the_entire_payload(self):
         rows = sample()
         for row in rows:
