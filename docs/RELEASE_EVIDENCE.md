@@ -25,6 +25,22 @@ release-blocking defect or a feature-specific acceptance requirement. Do not
 make stability, hardware, compatibility, or performance claims beyond the
 evidence collected for that release.
 
+## main-20261215-1
+
+The stable release points to `a28d856da1b97a20e928deafdd273eac4ef14063`
+and contains all seven seed-performance handoff commits, the benchmark
+report, and the measurement data. Later commits on `main` are outside
+this tag. [Release and downloads](https://github.com/snapetech-org/TorrentNG/releases/tag/main-20261215-1) ·
+[Benchmark report](research/seed-handoff-20261215.md)
+
+| Gate or channel | Result |
+| --- | --- |
+| Main validation on the tagged commit | [CI](https://github.com/snapetech-org/TorrentNG/actions/runs/49668629268), [CodeQL](https://github.com/snapetech-org/TorrentNG/actions/runs/49668129331), [Semgrep](https://github.com/snapetech-org/TorrentNG/actions/runs/49668629227), and [Trivy](https://github.com/snapetech-org/TorrentNG/actions/runs/49668629305) passed. |
+| Release validation | Exact-tag checks, native quality, MSRV, dependency audit, authenticated smoke and restore, Linux x64 and Arm64, Windows x64, and macOS Arm64 builds passed. The workflow attested the Desktop bundles. [Release workflow](https://github.com/snapetech-org/TorrentNG/actions/runs/49671693474) |
+| GitHub release | Published 31 assets. All 30 entries in the SHA-256 manifest matched GitHub's asset digests. [Published assets](https://github.com/snapetech-org/TorrentNG/releases/tag/main-20261215-1) |
+| Containers, AUR and COPR | Container build, scan, smoke and publication passed. [AUR](https://github.com/snapetech-org/TorrentNG/actions/runs/49681067091) and [COPR](https://github.com/snapetech-org/TorrentNG/actions/runs/49681070538) publication passed. |
+| Chocolatey | The package passed installation and removal testing. Chocolatey rejected both submissions with HTTP 403. Use the [GitHub Windows installer](https://github.com/snapetech-org/TorrentNG/releases/download/main-20261215-1/torrentng-desktop-main-20261215-1-windows-x86_64-install.exe) for this release. [Chocolatey retry](https://github.com/snapetech-org/TorrentNG/actions/runs/49681352714) |
+
 ## Current soak policy
 
 Routine releases do not require short, transfer-churn, or 24-hour soak evidence.

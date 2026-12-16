@@ -108,14 +108,22 @@ docker compose down unless you intend to delete those volumes.
 
 ## Project and performance status
 
-TorrentNG is pre-1.0; settings and APIs can change. The latest comparison
-against qBittorrent, Transmission, Deluge, and rTorrent used three randomized
-rounds of local, hash-verified seeding. All 15 transfers passed. The
-rTorrent row records the measured 0.16.26 build; this release now bundles
-upstream 0.16.28, and those performance measurements have not been
-relabeled or repeated for the newer build. The current
-build is still above rTorrent on CPU and cgroup anonymous memory. It used less
-anonymous memory than Transmission and Deluge, and was near qBittorrent.
+TorrentNG is pre-1.0, and settings and APIs can change. The
+[December 15 release](https://github.com/snapetech-org/TorrentNG/releases/tag/main-20261215-1)
+includes the opt-in Linux seed-read changes and their benchmark evidence.
+A compact experimental build used less CPU than stock rTorrent 0.16.28
+in all ten warm-cache 512 MiB random-seeding pairs, with **41.7% median
+paired CPU savings**. Peak proportional memory was higher in all ten.
+The result applies to that workload and build. See the
+[benchmark summary](docs/research/README.md#december-15-warm-cache-seeding)
+and [release evidence](docs/RELEASE_EVIDENCE.md#main-20261215-1).
+
+### Earlier five-client release-default screen
+
+The October 24 comparison used three randomized rounds of local,
+hash-verified seeding. All 15 transfers passed. On that fixture, TorrentNG
+used more CPU and cgroup anonymous memory than rTorrent 0.16.26. It used
+less anonymous memory than Transmission and Deluge and was near qBittorrent.
 
 | Client / build | CPU seconds/GiB, whole window ↓ | CPU seconds/GiB, active payload ↓ | Peak cgroup anonymous MiB ↓ |
 |---|---|---:|---:|---:|
@@ -136,8 +144,8 @@ See the [full results and per-round evidence](certification/reports/TorrentNG-cu
 [exact run configuration](certification/reports/TorrentNG-current-client-comparison-20261024/run-config.md),
 and [benchmark Compose file](deploy/interop/compose.yml).
 
-The best fully repeated optimized candidate is the 2026-10-23 scoped ordered
-PGO buffered build: 3.409 CPU-s/GiB and 11.525 MiB peak PSS versus rTorrent at
+The October 23 optimized candidate used scoped, ordered PGO and buffered reads.
+It measured 3.409 CPU-s/GiB and 11.525 MiB peak PSS versus rTorrent at
 2.439 and 10.533. Its paired ratios were 1.480 for CPU and 1.092 for PSS; it
 failed the joint parity gate. The [frozen candidate config](certification/reports/TorrentNG-seed-execution-20261023/selected-candidate.json),
 [qualification findings](certification/reports/TorrentNG-seed-execution-20261023/README.md),

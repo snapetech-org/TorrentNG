@@ -4,6 +4,47 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
+## December 15 warm-cache seeding
+
+The compact experimental Linux build was tested against stock rTorrent
+0.16.28 in ten paired randomized seeding runs using one fully resident
+512 MiB ext4 file and one receiver. Values are medians. CPU savings use
+within-pair ratios, which differ from dividing the column medians.
+
+| Metric | TorrentNG | rTorrent | TorrentNG wins |
+| --- | ---: | ---: | ---: |
+| CPU seconds/GiB ↓ | **1.47** | 2.69 | 10/10 |
+| Throughput ↑ | **348.8 MiB/s** | 260.2 MiB/s | 9/10 |
+| Worst-peer p99 latency ↓ | **11.5 ms** | 18.5 ms | 9/10 |
+| Peak RSS ↓ | **11.47 MiB** | 12.35 MiB | 10/10 |
+| Peak PSS ↓ | 10.60 MiB | **9.56 MiB** | 0/10 |
+
+Median paired CPU savings were **41.7%**. Confidence is high for the CPU
+and PSS differences on this fixture. Throughput and p99 confidence
+intervals include parity. All copies were hash-verified.
+
+- Cache-only scattered reads served warm ranges without a disk worker.
+  Slow probes triggered an adaptive cooldown. Read prefetch was evaluated
+  separately and remains opt-in.
+- Executable layout and allocator tuning reduced active PSS by **45.8%**
+  versus ordinary TorrentNG in a separate four-torrent experiment.
+- Cold throughput remains a priority. On the evicted 96 MiB fixture,
+  TorrentNG delivered 87.5 MiB/s against rTorrent's 193.9 MiB/s.
+- The sequential NOWAIT configuration reached 333.0 MiB/s against
+  rTorrent's 330.5 MiB/s, with 26.4% higher median paired CPU cost.
+- The warm random-seeding PSS gap was about 1 MiB. Most was already
+  present after verification and before the first receiver connected.
+  The next research priorities are cold-read parallelism and finding
+  what accounts for startup heap retention.
+
+The handoff recorded 265 transfer sessions and 408 verified copies.
+It also recorded 413 storage tests, 825 engine tests on each of the default and
+experimental configurations, and 118 benchmark-tool tests. The measured
+configuration remains experimental and opt-in. The report pins the build,
+settings, and raw evidence. [Full research report](seed-handoff-20261215.md) ·
+[Measurement data](../../certification/reports/seed-handoff-20261215/) ·
+[Release evidence](../RELEASE_EVIDENCE.md#main-20261215-1)
+
 ## December transfer measurements
 
 The [request grouping and sparse peer comparison](seed-refills-20261215.md)
@@ -24,14 +65,6 @@ CPU and cut worst-peer request p99 by 92.5%. Training the removal
 path reduced post-removal PSS from 11.72 to 9.98 MiB in a separate
 same-object comparison. A promising cold result reversed in a fresh
 15-round comparison. The descriptor feedback policy remains opt-in.
-
-The [worker handoff and cache tests](seed-handoff-20261215.md) found
-a narrower CPU win with a smaller memory gap. On one warm ext4
-512 MiB file, the experimental compact build beat rTorrent in all ten
-CPU pairs and nine throughput pairs. Median paired CPU cost fell 41.7%
-while peak PSS remained 11.1% higher. Cold reads still favor rTorrent.
-Queue batching cut worker switches without a repeatable throughput
-benefit. Linker, allocator, NOWAIT and prefetch options remain experimental.
 
 The [upload backpressure and storage tests](seed-drain-20261215.md)
 reproduced a blocked peer delaying another upload. The fix completed
