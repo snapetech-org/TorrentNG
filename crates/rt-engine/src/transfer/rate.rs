@@ -1137,6 +1137,14 @@ impl RateTree {
             .find_map(|(wake_at, _)| (*wake_at != CHANGE_ONLY_WAKE).then_some(*wake_at))
     }
 
+    /// Removal refunds outstanding admissions, including turns that have
+    /// been scheduled but whose peer task has not resumed yet.
+    pub(crate) fn has_grant(&self, peer: RatePeerId, grant_id: u64) -> bool {
+        self.peers
+            .get(&peer)
+            .is_some_and(|p| p.outstanding_grants.contains_key(&grant_id))
+    }
+
     /// Only one peer can lead an automatic turn. When all remaining
     /// requests are parked on that ordering, the first entry is also the
     /// winner of the (virtual finish, peer ID) comparison in admission.
