@@ -780,6 +780,10 @@ class SweepReport(unittest.TestCase):
         cases = corpus["validation"] + corpus["scatter_validation"] + corpus["drain_validation"]
         sweep.check_burst_pair([cases[15], cases[13]])
         sweep.check_pacing_pair([cases[13], cases[17]])
+        sweep.check_pacing_pair([cases[16], cases[18]])
+        self.assertEqual(cases[18], dict(cases[17], mib=64))
+        with self.assertRaisesRegex(ValueError, "identical workloads"):
+            sweep.check_pacing_pair([cases[13], cases[18]])
         self.assertEqual(cases[17]["mib_per_second"], 4)
         self.assertEqual(cases[15]["cache"], "warm-file-pages")
         self.assertEqual(cases[15]["request_burst"], 8)

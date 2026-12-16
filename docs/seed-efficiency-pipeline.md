@@ -1484,7 +1484,9 @@ server cap and paces each receiver at 4 MiB/s. Run
 `--case 14 --case 18 --interleave-pacing --vary-requests --os-counters`
 with four rounds and two clients. Use `--cases 14 18` in the reporter
 to compare server-limited to receiver-paced transfers within each
-client. The nominal total stays at 16 MiB/s. Compare observed payload
+client. For longer runs use cases 17 and 19 in the same order. Each
+peer receives 64 MiB, which reduces the influence of the initial quota
+and the first throttle tick. The nominal total stays at 16 MiB/s. Compare observed payload
 rates as well. Initial credit, backpressure and request arrival times can
 change. This comparison measures the cost of the two delivery patterns,
 including any changes in batching. It cannot isolate timer CPU.
