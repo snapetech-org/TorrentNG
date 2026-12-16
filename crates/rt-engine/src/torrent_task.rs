@@ -17992,7 +17992,7 @@ mod tests {
         use tokio::io::AsyncReadExt;
         let dir = tempfile::tempdir().unwrap();
         let size = MAX_BLOCK_SIZE as usize;
-        let payload = (0..12u8).flat_map(|n| vec![n; size]).collect::<Vec<_>>();
+        let payload = (0..20u8).flat_map(|n| vec![n; size]).collect::<Vec<_>>();
         let path = dir.path().join("peer.bin");
         std::fs::write(&path, &payload).unwrap();
         let (mut upload, _) = peer_loop_upload_context(
@@ -18016,7 +18016,7 @@ mod tests {
             )
             .unwrap(),
         );
-        upload.have_pieces = PieceBitmap::from_bools(&[true, true, true]);
+        upload.have_pieces = PieceBitmap::from_bools(&[true; 5]);
         upload.storage = MountScheduler::new(
             StorageRootId::new(),
             &SchedulerConfig {
@@ -18051,32 +18051,43 @@ mod tests {
         });
         let mut queue = InboundObligations::new(false, MAX_UPLOAD_WORK);
         queue.on_local_unchoke();
-        let order = [11u32, 1, 8, 4, 3];
-        for index in order {
+        // With the explicit full-turn policy this covers all 16 rate,
+        // read and write slots. The seventeenth request stays queued.
+        let width = if upload.storage.peer_scatter_limit() == 16 {
+            16
+        } else {
+            4
+        };
+        let order = [11u32, 1, 8, 4, 3, 14, 0, 17, 5, 9, 6, 2, 10, 15, 12, 13, 7];
+        for &index in &order[..=width] {
             queue.on_request(
                 BlockExtent::new(index / 4, index % 4 * MAX_BLOCK_SIZE, MAX_BLOCK_SIZE),
                 true,
             );
         }
-        let plan = plan_upload_group(&upload, &ctx, &mut queue, 8, 8, 4)
+        let plan = plan_upload_group(&upload, &ctx, &mut queue, width.max(8), width.max(8), width)
             .unwrap()
             .unwrap();
-        assert_eq!(plan.batch.len(), 4);
-        assert_eq!(plan.batch_bytes, size * 4);
+        assert_eq!(plan.batch.len(), width);
+        assert_eq!(plan.batch_bytes, size * width);
         assert_eq!(
             queue.peek_request(),
-            Some(BlockExtent::new(0, 3 * MAX_BLOCK_SIZE, MAX_BLOCK_SIZE))
+            Some(BlockExtent::new(
+                order[width] / 4,
+                order[width] % 4 * MAX_BLOCK_SIZE,
+                MAX_BLOCK_SIZE
+            ))
         );
         let specs = plan.batch;
         let used = || ctx.resources.snapshot().classes[MemoryClass::PeerBuffer as usize].used_bytes;
         let baseline = used();
         let mut done = upload_read_batch_future(specs.clone(), Arc::clone(&ctx)).await;
         assert!(matches!(done.result, Ok(UploadPayloadBatch::Packed { .. })));
-        assert_eq!(done.admitted, 4);
-        assert_eq!(done.credit.as_ref().unwrap().bytes(), 4 * size as u64);
-        assert_eq!(ctx.read_admission.in_flight_read_jobs(), 4);
-        assert_eq!(used(), baseline + (size * 4) as u64);
-        for (i, &n) in order[..4].iter().enumerate() {
+        assert_eq!(done.admitted, width);
+        assert_eq!(done.credit.as_ref().unwrap().bytes(), (width * size) as u64);
+        assert_eq!(ctx.read_admission.in_flight_read_jobs(), width);
+        assert_eq!(used(), baseline + (size * width) as u64);
+        for (i, &n) in order[..width].iter().enumerate() {
             assert!(done.data(i).iter().all(|&b| b == n as u8));
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -18090,15 +18101,19 @@ mod tests {
             ..Default::default()
         };
         // The ordinary settle pass has omitted the second request.
-        let mut wire = vec![0; 3 * (size + 13)];
+        let ready: Vec<usize> = (0..width).filter(|&slot| slot != 1).collect();
+        let mut wire = vec![0; ready.len() * (size + 13)];
         let (sent, read) = tokio::join!(
-            send_upload_batch(&mut io, &done, None, &[0, 2, 3], &mut cursor),
+            send_upload_batch(&mut io, &done, None, &ready, &mut cursor),
             remote.read_exact(&mut wire)
         );
         read.unwrap();
-        assert_eq!(sent.unwrap(), 3);
-        assert_eq!(cursor.payload_bytes, (3 * size) as u64);
-        for (frame, n) in wire.chunks_exact(size + 13).zip([11u32, 8, 4]) {
+        assert_eq!(sent.unwrap(), ready.len());
+        assert_eq!(cursor.payload_bytes, (ready.len() * size) as u64);
+        for (frame, n) in wire
+            .chunks_exact(size + 13)
+            .zip(ready.into_iter().map(|i| order[i]))
+        {
             assert_eq!(&frame[..4], &(MAX_BLOCK_SIZE + 9).to_be_bytes());
             assert_eq!(frame[4], 7);
             assert_eq!(&frame[5..9], &(n / 4).to_be_bytes());
@@ -18140,7 +18155,7 @@ mod tests {
         assert_eq!(partial.admitted, 2);
         assert_eq!(partial.credit.as_ref().unwrap().bytes(), 2 * size as u64);
         assert_eq!(limited.read_admission.in_flight_read_jobs(), 2);
-        assert_eq!(partial.data(0), &payload[11 * size..]);
+        assert_eq!(partial.data(0), &payload[11 * size..12 * size]);
         assert_eq!(partial.data(1), &payload[size..2 * size]);
         drop(partial);
         assert_eq!(limited.read_admission.in_flight_read_jobs(), 0);

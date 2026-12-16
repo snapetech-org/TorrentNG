@@ -518,10 +518,11 @@ class SweepReport(unittest.TestCase):
     def test_scatter_family_separates_default_from_disabled_and_rejects_mixed_runs(self):
         clients = [("old", "torrentngd", "a"), ("new", "torrentngd", "b"), ("rt", "rtorrent", "c")]
         self.assertEqual(probe.scatter_limits(["old=0", "new=8"], clients), {"old": 0, "new": 8})
-        for args in (["rt=2"], ["missing=4"], ["old=1"], ["new=8", "new=4"], ["new"]):
+        self.assertEqual(probe.scatter_limits(["new=16"], clients), {"new": 16})
+        for args in (["rt=2"], ["missing=4"], ["old=1"], ["new=17"], ["new=8", "new=4"], ["new"]):
             with self.assertRaises(ValueError):
                 probe.scatter_limits(args, clients)
-        for value in (0, 2, 4, 8):
+        for value in (0, 2, 4, 8, 16):
             rows = sample()
             for row in rows:
                 if row["client"] == "new":

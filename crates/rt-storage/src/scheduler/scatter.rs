@@ -3,7 +3,12 @@
 //! Linux read-around advice can populate adjacent kernel cache pages.
 use super::*;
 
-pub const MAX_PEER_SCATTER_BLOCKS: usize = 8;
+// Full-width storage is opt-in. Automatic grouping and read-ahead budgets
+// stay at their original bounds, including for a shortened funded turn.
+pub const MAX_PEER_SCATTER_BLOCKS: usize = 16;
+const AUTO_SCATTER_BLOCKS: usize = 8;
+type ReadyMask = u16;
+const _: () = assert!(MAX_PEER_SCATTER_BLOCKS <= ReadyMask::BITS as usize);
 const MAX_BLOCK_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +20,7 @@ pub(super) enum Limit {
 impl Limit {
     pub(super) fn resolve(self, preferred: usize) -> usize {
         match self {
-            Self::Auto => preferred.min(MAX_PEER_SCATTER_BLOCKS),
+            Self::Auto => preferred.min(AUTO_SCATTER_BLOCKS),
             Self::Fixed(value) => usize::from(value),
         }
     }
@@ -43,7 +48,8 @@ pub(super) fn limit(
     match setting {
         Some("2") => Fixed(2),
         Some("4") => Fixed(4),
-        Some("8") => Fixed(MAX_PEER_SCATTER_BLOCKS as u8),
+        Some("8") => Fixed(8),
+        Some("16") if local => Fixed(MAX_PEER_SCATTER_BLOCKS as u8),
         None | Some("auto") if local => Auto,
         _ => Fixed(0),
     }
@@ -77,12 +83,13 @@ impl Prefetch {
             // Spend the wider hint only on the first miss. A group of
             // 2/4/8 gets at most 256/512/1024 KiB plus exact later hints.
             // An explicitly wider budget for sustained, local seeding.
-            // Only full groups earn a window for each distinct missed region.
-            Self::Window if count == MAX_PEER_SCATTER_BLOCKS => 64 * MAX_BLOCK_BYTES,
+            // Only eight-block groups earn a window per missed region.
+            // A larger turn may still widen the first hint to at most 1 MiB.
+            Self::Window if count == AUTO_SCATTER_BLOCKS => 64 * MAX_BLOCK_BYTES,
             Self::Extent | Self::Feedback | Self::Merge | Self::Window
                 if first && (2..=MAX_PEER_SCATTER_BLOCKS).contains(&count) =>
             {
-                (8 * MAX_BLOCK_BYTES) << count.ilog2()
+                (8 * MAX_BLOCK_BYTES) << count.min(AUTO_SCATTER_BLOCKS).ilog2()
             }
             _ => return (offset, len),
         };
@@ -149,7 +156,7 @@ fn probe_ranges(
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 struct WorkerProbe {
-    ready: u8,
+    ready: ReadyMask,
     missing: u8,
     issued: u8,
 }
@@ -163,7 +170,7 @@ fn probe_worker(
     mut hint: impl FnMut(u64) -> bool,
 ) -> WorkerProbe {
     debug_assert_eq!(bytes.len(), offsets.len() * block_len);
-    debug_assert!(offsets.len() <= u8::BITS as usize);
+    debug_assert!(offsets.len() <= ReadyMask::BITS as usize);
     let mut probe = WorkerProbe::default();
     for (i, (block, &offset)) in bytes.chunks_exact_mut(block_len).zip(offsets).enumerate() {
         match read(block, offset) {
@@ -230,8 +237,8 @@ fn combine_pending(
     bytes: &mut [u8],
     offsets: &[u64],
     block_len: usize,
-    mut ready: u8,
-) -> u8 {
+    mut ready: ReadyMask,
+) -> ReadyMask {
     debug_assert_eq!(bytes.len(), offsets.len() * block_len);
     let mut order = [(0u64, 0usize); MAX_PEER_SCATTER_BLOCKS];
     let mut n = 0;
@@ -263,7 +270,7 @@ fn combine_pending(
         let Ok(position) = libc::off_t::try_from(start) else {
             continue;
         };
-        let mut mask = 0u8;
+        let mut mask: ReadyMask = 0;
         for (vector, &mut (_, slot)) in vectors.iter_mut().zip(run) {
             let offset = slot * block_len;
             vector.iov_base = bytes[offset..offset + block_len].as_mut_ptr().cast();
@@ -411,7 +418,7 @@ impl Read {
         #[cfg(target_os = "linux")]
         let worker_start = (self.prefetch == Prefetch::Feedback).then(Instant::now);
         #[cfg(target_os = "linux")]
-        let ready = if matches!(
+        let ready: ReadyMask = if matches!(
             self.prefetch,
             Prefetch::OnMiss
                 | Prefetch::Cluster
@@ -504,10 +511,10 @@ impl Read {
                         .fetch_add(self.count as u64 - issued, Ordering::Relaxed);
                 }
             }
-            0u8
+            0
         };
         #[cfg(not(target_os = "linux"))]
-        let ready = 0u8;
+        let ready: ReadyMask = 0;
         let mut completed = ready.count_ones() as usize;
         // Sample only the worker's unhinted range loop. Queueing, opening,
         // frame acquisition and path revalidation are outside the interval.
@@ -927,7 +934,7 @@ mod worker_tests {
 
     #[test]
     fn only_a_full_aligned_group_can_widen_more_than_one_miss() {
-        for count in 2..=8 {
+        for count in 2..=MAX_PEER_SCATTER_BLOCKS {
             for first in [true, false] {
                 for (offset, len) in [(0, MAX_BLOCK_BYTES), (123, MAX_BLOCK_BYTES), (0, 4096)] {
                     let normal = Prefetch::Extent.miss_range(offset, len, count, first);
@@ -970,6 +977,46 @@ mod worker_tests {
         assert_eq!(mask, 0b0101_1111);
         assert_eq!(&bytes, b"ffff____eeeeaaaabbbb____dddd____");
         assert_eq!(combine_pending(&file, &mut bytes, &offsets, 4, 255), 255);
+    }
+
+    #[test]
+    fn full_turn_keeps_the_high_slots_and_fills_only_missing_ranges() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        let original: [u8; 64] = std::array::from_fn(|i| i as u8);
+        file.write_all(&original).unwrap();
+        // Reverse wire order. Leave only slots 8..14 for preadv, with hits
+        // on both sides of the old mask boundary and at the highest bit.
+        let offsets: [u64; 16] = std::array::from_fn(|i| 4 * (15 - i) as u64);
+        let mut frame = [0; 64];
+        let result = probe_worker(
+            &mut frame,
+            &offsets,
+            4,
+            |block, offset| {
+                if (4..=28).contains(&offset) {
+                    block.fill(0xff);
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                block.fill(0xaa);
+                Ok(4)
+            },
+            |_| true,
+        );
+        assert_eq!(result.ready, 0x80ff);
+        assert_eq!((result.missing, result.issued), (7, 7));
+        assert_eq!(
+            combine_pending(&file, &mut frame, &offsets, 4, result.ready),
+            0xffff
+        );
+        for (i, block) in frame.as_chunks::<4>().0.iter().enumerate() {
+            let offset = offsets[i] as usize;
+            if (8..=14).contains(&i) {
+                assert_eq!(block, &original[offset..offset + 4]);
+            } else {
+                assert_eq!(block, &[0xaa; 4]);
+            }
+        }
     }
 
     #[test]

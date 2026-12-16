@@ -188,7 +188,7 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Invalid TCP receive threshold")
         identity += (drain, retained, *modes, handoff, next_turn, refill_wait, threshold)
         scatter = row.get("scatter")
-        if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
+        if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8, 16)
                                     or identity[1] != "torrentngd"):
             raise ValueError("Invalid scattered read setting")
         allocator = (row.get("two_arenas", False), row.get("one_arena", False), row.get("vector", False),

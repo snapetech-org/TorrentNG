@@ -138,7 +138,7 @@ if __name__ == "__main__":
     parser.add_argument("--drain", action="store_true")
     reads = parser.add_mutually_exclusive_group()
     reads.add_argument("--retained", action="store_true")
-    parser.add_argument("--scatter", type=int, choices=(0, 2, 4, 8))
+    parser.add_argument("--scatter", type=int, choices=(0, 2, 4, 8, 16))
     receive = parser.add_mutually_exclusive_group()
     receive.add_argument("--rcvlowat", type=int, choices=(4, 8))
     receive.add_argument("--refill-wait", action="store_true")

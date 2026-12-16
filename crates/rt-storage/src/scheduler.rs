@@ -11361,11 +11361,28 @@ mod tests {
         assert_eq!(limit(&StorageProfile::Ssd, None, true, Some("4")), Fixed(4));
         assert_eq!(limit(&StorageProfile::Ssd, None, true, Some("9")), Fixed(0));
         assert_eq!(
+            limit(&StorageProfile::Unknown, Some(&local), true, Some("16")),
+            Fixed(16)
+        );
+        assert_eq!(
+            limit(&StorageProfile::Unknown, None, true, Some("16")),
+            Fixed(0)
+        );
+        assert_eq!(
+            limit(&StorageProfile::Nvme, None, true, Some("8")),
+            Fixed(8)
+        );
+        assert_eq!(
+            limit(&StorageProfile::Nvme, None, false, Some("16")),
+            Fixed(0)
+        );
+        assert_eq!(
             limit(&StorageProfile::Nvme, None, false, Some("8")),
             Fixed(0)
         );
         for profile in [StorageProfile::Hdd, StorageProfile::Network] {
             assert_eq!(limit(&profile, Some(&local), true, Some("8")), Fixed(0));
+            assert_eq!(limit(&profile, Some(&local), true, Some("16")), Fixed(0));
             let topology = StorageTopology {
                 profile,
                 ..local.clone()
@@ -11375,6 +11392,49 @@ mod tests {
                 Fixed(0)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn full_turn_validates_bounds_and_never_publishes_a_failed_last_block() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("wide");
+        let data: Vec<u8> = (0..16)
+            .flat_map(|n| std::iter::repeat_n(n, 16 * 1024))
+            .collect();
+        std::fs::write(&path, &data).unwrap();
+        let mut scheduler = scatter_scheduler();
+        let offsets: [u64; 16] = std::array::from_fn(|i| (i * 7 % 16) as u64 * 16384);
+        let priority = IoRequestPriority::normal();
+        assert!(scheduler
+            .read_peer_scatter(&path, &offsets, 16384, priority)
+            .await
+            .is_err());
+        scheduler.peer_scatter_limit = scatter::Limit::Fixed(16);
+        assert!(scheduler
+            .read_peer_scatter(&path, &[0; 17], 16384, priority)
+            .await
+            .is_err());
+        let frame = scheduler
+            .read_peer_scatter(&path, &offsets, 16384, priority)
+            .await
+            .unwrap();
+        for (block, &offset) in frame.as_slice().as_chunks::<16384>().0.iter().zip(&offsets) {
+            let i = offset as usize;
+            assert_eq!(block, &data[i..i + 16384]);
+        }
+        assert_eq!(frame.len(), data.len());
+        drop(frame);
+        let mut invalid = offsets;
+        invalid[15] = data.len() as u64;
+        assert!(scheduler
+            .read_peer_scatter(&path, &invalid, 16384, priority)
+            .await
+            .is_err());
+        assert_storage_admission_released(&scheduler);
+        assert!(scheduler
+            .read_peer_scatter(&path, &offsets, 16384, priority)
+            .await
+            .is_ok());
     }
 
     #[tokio::test]

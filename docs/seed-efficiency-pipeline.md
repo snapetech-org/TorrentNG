@@ -541,6 +541,7 @@ Prepared job counters count the single dispatch.
 | --- | --- |
 | Unset or `auto` | Four when the connection can overlap two reads. Eight for a single paced turn. |
 | `2`, `4`, `8` | Fixed upper bound for controlled comparisons on an eligible backend. |
+| `16` | Experimental 256 KiB ceiling on a backend eligible for automatic grouping. Requires existing read and rate credit for every block. |
 | `0` or an invalid value | Independent reads for nonadjacent blocks. |
 
 Automatic grouping applies to SSD and NVMe profiles and to unidentified
@@ -548,8 +549,15 @@ devices on ext4, XFS, Btrfs or tmpfs. A known HDD or network profile on
 either the mount or its detected device always disables it, including
 with a fixed override. A filesystem type alone cannot tell whether a
 hidden backing device rotates. Use `0` to opt out when that matters.
-A fixed size can also test an otherwise unidentified device. Rate limits,
+A fixed size through eight can test an otherwise unidentified device. Rate limits,
 available work and the existing admission bounds can shorten any group.
+
+The 16-block option lets a single eligible turn cover the full 256 KiB
+already allowed for contiguous requests. It leaves connection limits,
+fairness, rate accounting and queue depth unchanged. A reduced grant can
+still split the group. With `window` advice, groups larger than eight can
+widen only the first miss, up to 1 MiB. Compare on a local test mount
+with `--scatter LABEL=16` and watch the slowest peer's p99.
 
 ### Blocked senders and ready groups
 
@@ -695,7 +703,7 @@ to the worker frame.
 | --- | --- | --- |
 | `miss` | `--miss-prefetch LABEL` | Only the requested block. |
 | `cluster` | `--cluster-prefetch LABEL` | The aligned 128 KiB region containing each full, aligned 16 KiB miss. |
-| `extent` | `--extent-prefetch LABEL` | The first miss can cover 256 KiB for 2–3 blocks, 512 KiB for 4–7 or 1 MiB for 8. Later misses get exact hints. |
+| `extent` | `--extent-prefetch LABEL` | The first miss can cover 256 KiB for 2–3 blocks, 512 KiB for 4–7 or 1 MiB for 8–16. Later misses get exact hints. |
 
 For a separate retry trial set `TNG_STORAGE_SCATTER_PREFETCH=feedback`
 with `TNG_STORAGE_PEER_READ_NOWAIT=hybrid` or `scatter`. In the sweep
@@ -833,7 +841,7 @@ python3 scripts/seed_sweep_report.py "$scratch/random.jsonl" \
   --clients prev off auto rt --candidate auto --cases 3 6 --repeats 8
 ```
 
-Use `--scatter LABEL=N` to test a group limit of 2, 4 or 8 on a TorrentNG
+Use `--scatter LABEL=N` to test a group limit of 2, 4, 8 or 16 on a TorrentNG
 label, or 0 to disable grouping. Omit it for the build default. Compare
 labels using the same executable to separate the runtime switch from changes
 in code generation. `--request-timings` measures each request from send to

@@ -91,7 +91,7 @@ def report(rows, labels, repeats, candidate=None):
                 raise ValueError("Invalid peer handoff mode")
             scatter = row.get("scatter")
             if scatter is not None and (identity[0] != "torrentngd" or type(scatter) is not int
-                                        or scatter not in (0, 2, 4, 8)):
+                                        or scatter not in (0, 2, 4, 8, 16)):
                 raise ValueError("Invalid trace scatter limit")
             threshold = row.get("rcvlowat")
             if threshold is not None and (type(threshold) is not int or threshold not in (4, 8)

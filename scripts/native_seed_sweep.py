@@ -188,8 +188,8 @@ def scatter_limits(options, clients):
     result = {}
     for option in options:
         name, sep, value = option.partition("=")
-        if not sep or name not in allowed or name in result or value not in ("0", "2", "4", "8"):
-            raise ValueError("Use --scatter LABEL=0|2|4|8 once per named TorrentNG client")
+        if not sep or name not in allowed or name in result or value not in ("0", "2", "4", "8", "16"):
+            raise ValueError("Use --scatter LABEL=0|2|4|8|16 once per named TorrentNG client")
         result[name] = int(value)
     return result
 
@@ -626,7 +626,7 @@ def main():
     p.add_argument("--thread-costs", action="store_true",
                    help="Attribute Linux task CPU and context switches between payload boundaries")
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
-                   help="Set a named TorrentNG client's scattered read group size to 0, 2, 4 or 8")
+                   help="Set a named TorrentNG client's scattered read group size to 0, 2, 4, 8 or 16")
     p.add_argument("--wide", action="append", default=[], help="Allow 16-block groups for a named TorrentNG client")
     p.add_argument("--next-turn", action="append", default=[],
                    help="Wake one eligible automatic upload waiter for a named TorrentNG client")

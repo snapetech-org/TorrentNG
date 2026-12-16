@@ -431,7 +431,7 @@ def main():
     reuse = p.add_mutually_exclusive_group()
     p.add_argument("--handoff", choices=("queue", "wake", "both"))
     p.add_argument("--drain", action="store_true", help="Join ready TCP upload groups")
-    p.add_argument("--scatter", type=int, choices=(0, 2, 4, 8))
+    p.add_argument("--scatter", type=int, choices=(0, 2, 4, 8, 16))
     receive = p.add_mutually_exclusive_group()
     receive.add_argument("--rcvlowat", type=int, choices=(4, 8))
     receive.add_argument("--refill-wait", action="store_true")
