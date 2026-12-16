@@ -40,10 +40,14 @@ def check_build(folder):
     return paths, manifest
 
 
-def client_options(label, exe, case, tuned, turn_deadline=False):
+def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progress=False):
     kind = "rtorrent" if label == "rt" else "torrentngd"
     options = ["--client", f"{label}={kind}:{exe}"]
-    if turn_deadline and kind == "torrentngd":
+    if round_progress:
+        if kind != "torrentngd" or turn_deadline or not tuned:
+            raise ValueError("Round and progress trials require tuned TorrentNG without a single-turn deadline")
+        options.extend(["--turn-round", label, "--window-progress", label])
+    elif turn_deadline and kind == "torrentngd":
         options.extend(["--turn-deadline", label])
     elif kind == "torrentngd" and (tuned or label == "selective"):
         options.extend(["--next-turn", label])

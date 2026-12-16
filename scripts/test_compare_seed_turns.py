@@ -41,8 +41,24 @@ class SchedulingComparison(unittest.TestCase):
         self.assertEqual([t["a_ratio"] for t in result["trials"]], [.75] * 4)
         self.assertEqual([t["b_ratio"] for t in result["trials"]], [1] * 4)
 
+    def test_combined_policy_requires_both_flags_on_each_candidate_and_neither_on_controls(self):
+        rows = trial_rows("same")
+        labels = dict(zip(turns.LABELS, turns.ROUND_LABELS))
+        for row in rows:
+            enabled = row["turn_deadline"]
+            row.update(client=labels[row["client"]], turn_deadline=False, turn_round=enabled,
+                       window_progress=enabled)
+        result = turns.summarize(rows, "same", round_progress=True)
+        self.assertAlmostEqual(result["median_cpu_ratio"], 5 / 6)
+        for field in ("turn_round", "window_progress"):
+            for label in ("a_pack", "b_base"):
+                bad = [dict(row, **{field: not row[field]}) if row["client"] == label else row for row in rows]
+                with self.assertRaises(ValueError):
+                    turns.summarize(bad, "same", round_progress=True)
+
     def test_rejects_systematic_treatment_changes_and_order_bias(self):
-        for mutation in (dict(turn_deadline=True), dict(text_reclaim=True), dict(binary_sha256="wrong"),
+        for mutation in (dict(window_progress=True), dict(turn_round=True),
+                         dict(turn_deadline=True), dict(text_reclaim=True), dict(binary_sha256="wrong"),
                          dict(overlap_refill=False), dict(next_turn=False)):
             rows = trial_rows("same")
             for row in rows:

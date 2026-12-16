@@ -638,6 +638,16 @@ class LocalComparisonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "defusedxml"):
                 compare.compare(args)
 
+    def test_shared_round_keeps_the_same_tuning_and_excludes_other_wake_modes(self):
+        base = compare.client_options("a", "exe", 17, True)
+        combined = compare.client_options("a", "exe", 17, True, round_progress=True)
+        self.assertEqual(base[2:4], ["--next-turn", "a"])
+        self.assertEqual(combined[2:6], ["--turn-round", "a", "--window-progress", "a"])
+        self.assertEqual(base[4:], combined[6:])
+        for label, tuned, single in [("rt", True, False), ("a", False, False), ("a", True, True)]:
+            with self.assertRaises(ValueError):
+                compare.client_options(label, "exe", 17, tuned, single, round_progress=True)
+
     def test_deadline_trial_does_not_enable_other_tuning_or_change_the_reference(self):
         for label in ("compact", "ordinary"):
             stock = compare.client_options(label, "exe", 17, False, True)
