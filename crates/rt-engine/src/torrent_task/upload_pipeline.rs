@@ -22,23 +22,75 @@ pub(super) async fn send_upload_batch(
         }
         return write_mapped_upload(framed.get_mut(), data, &batch.requests, ready, cursor).await;
     }
-    let mut frames = ready
-        .iter()
-        .map(|&index| {
-            let request = batch.requests[index];
-            (request.wire_piece, request.wire_begin, batch.data(index))
-        })
-        .collect::<UploadBatch<_>>();
-    if let Some(next) = following {
-        debug_assert!(ready.len() + next.admitted <= UPLOAD_GROUP_BLOCKS);
-        frames.extend(
-            next.requests
-                .iter()
-                .enumerate()
-                .map(|(i, r)| (r.wire_piece, r.wire_begin, next.data(i))),
-        );
+    let count = ready.len() + following.map_or(0, |next| next.admitted);
+    if count == 0 {
+        return Ok(0);
     }
-    io.send_pieces(&frames, cursor).await
+    debug_assert!(following.is_none() || count <= UPLOAD_GROUP_BLOCKS);
+    // Project the selected slots directly into the writer. Retain the
+    // original backing until both the socket and credit cursor settle.
+    let frame = |slot: usize| {
+        let (group, index) = if let Some(&index) = ready.get(slot) {
+            (batch, index)
+        } else {
+            (
+                following.expect("slot belongs to paired upload"),
+                slot - ready.len(),
+            )
+        };
+        let request = group.requests[index];
+        (request.wire_piece, request.wire_begin, group.data(index))
+    };
+    debug!(
+        target: "torrentng::upload_batches",
+        operation = "ready_frame_group",
+        frames = count,
+        payload_bytes = (0..count).map(|i| frame(i).2.len() as u64).sum::<u64>(),
+        "writing ready peer Piece frames"
+    );
+
+    match io {
+        PeerIo::Tcp(framed) => {
+            // A raw TCP stream has no userspace buffer beneath Framed.
+            // Preserve any pending control frames before writing payload.
+            if !framed.write_buffer().is_empty() {
+                match timeout(PEER_SOCKET_WRITE_TIMEOUT, framed.flush()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => return Err((0, error.into())),
+                    Err(_) => {
+                        return Err((0, anyhow::anyhow!("peer socket write timed out")));
+                    }
+                }
+            }
+            let frames = WireFrames::prepare((0..count).map(frame))
+                .map_err(|error| (0, anyhow::Error::from(error)))?;
+            write_prepared_frames(framed.get_mut(), &frames, cursor)
+                .await
+                .map_err(|(completed, error)| (completed, error.into()))
+        }
+        PeerIo::Utp(io) => {
+            for index in 0..count {
+                let (piece, begin, data) = frame(index);
+                match timeout(
+                    PEER_SOCKET_WRITE_TIMEOUT,
+                    io.send(Message::Piece {
+                        piece,
+                        begin,
+                        data: bytes::Bytes::copy_from_slice(data),
+                    }),
+                )
+                .await
+                {
+                    Ok(Ok(())) => cursor.record(data.len()),
+                    Ok(Err(error)) => return Err((index, error)),
+                    Err(_) => {
+                        return Err((index, anyhow::anyhow!("peer socket write timed out")));
+                    }
+                }
+            }
+            Ok(count)
+        }
+    }
 }
 
 #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
@@ -162,6 +214,7 @@ where
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) async fn write_piece_frames_vectored<W>(
     stream: &mut W,
     pieces: &[(u32, u32, &[u8])],
@@ -170,38 +223,65 @@ pub(super) async fn write_piece_frames_vectored<W>(
 where
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use std::{future::poll_fn, pin::Pin};
+    let frames = WireFrames::prepare(pieces.iter().copied()).map_err(|error| (0, error))?;
+    write_prepared_frames(stream, &frames, cursor).await
+}
 
-    if pieces.len() > MAX_UPLOAD_WRITE_FRAMES {
-        return Err((
-            0,
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "too many Piece frames in one upload batch",
-            ),
-        ));
-    }
-    let mut headers = [[0u8; 13]; MAX_UPLOAD_WRITE_FRAMES];
-    for (index, (piece, begin, data)) in pieces.iter().enumerate() {
-        let message_len = 9usize
-            .checked_add(data.len())
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or_else(|| {
-                (
-                    0,
+// Store only wire headers and borrowed payload slices across a blocked
+// write. A full 16-frame group no longer spills a second vector of
+// (piece, offset, bytes) tuples. Validate all frames before writing.
+struct WireFrames<'a> {
+    headers: [[u8; 13]; MAX_UPLOAD_WRITE_FRAMES],
+    bodies: [&'a [u8]; MAX_UPLOAD_WRITE_FRAMES],
+    len: usize,
+}
+
+impl<'a> WireFrames<'a> {
+    fn prepare(pieces: impl Iterator<Item = (u32, u32, &'a [u8])>) -> std::io::Result<Self> {
+        let mut frames = Self {
+            headers: [[0; 13]; MAX_UPLOAD_WRITE_FRAMES],
+            bodies: [&[]; MAX_UPLOAD_WRITE_FRAMES],
+            len: 0,
+        };
+        for (index, (piece, begin, data)) in pieces.enumerate() {
+            let header = frames.headers.get_mut(index).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "too many Piece frames in one upload batch",
+                )
+            })?;
+            let message_len = 9usize
+                .checked_add(data.len())
+                .and_then(|len| u32::try_from(len).ok())
+                .ok_or_else(|| {
                     std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
                         "piece frame length exceeds u32",
-                    ),
-                )
-            })?;
-        let header = &mut headers[index];
-        header[..4].copy_from_slice(&message_len.to_be_bytes());
-        header[4] = 7;
-        header[5..9].copy_from_slice(&piece.to_be_bytes());
-        header[9..13].copy_from_slice(&begin.to_be_bytes());
+                    )
+                })?;
+            header[..4].copy_from_slice(&message_len.to_be_bytes());
+            header[4] = 7;
+            header[5..9].copy_from_slice(&piece.to_be_bytes());
+            header[9..13].copy_from_slice(&begin.to_be_bytes());
+            frames.bodies[index] = data;
+            frames.len = index + 1;
+        }
+        Ok(frames)
     }
+}
 
+async fn write_prepared_frames<W>(
+    stream: &mut W,
+    frames: &WireFrames<'_>,
+    cursor: &mut UploadWriteCursor,
+) -> Result<usize, (usize, std::io::Error)>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use std::{future::poll_fn, pin::Pin};
+
+    let headers = &frames.headers;
+    let bodies = &frames.bodies[..frames.len];
     let deadline = TokioInstant::now() + PEER_SOCKET_WRITE_TIMEOUT;
     // Only the first incomplete frame can have a partial header or body.
     // Build the iovecs on the stack when the socket is polled, so neither
@@ -210,11 +290,11 @@ where
     let mut header_offset = 0;
     let mut payload_offset = 0;
     let write = async {
-        while completed < pieces.len() {
+        while completed < bodies.len() {
             let mut written = poll_fn(|cx| {
                 let mut buffers = [IoSlice::new(&[]); MAX_UPLOAD_WRITE_FRAMES * 2];
                 let mut count = 0;
-                for (index, (_, _, data)) in pieces.iter().enumerate().skip(completed) {
+                for (index, data) in bodies.iter().enumerate().skip(completed) {
                     let (head, body) = if index == completed {
                         (header_offset, payload_offset)
                     } else {
@@ -234,8 +314,8 @@ where
                     debug!(
                         target: "torrentng::upload_batches",
                         operation = "socket_write",
-                        frames = pieces.len() - completed,
-                        payload_remaining = pieces[completed..].iter().map(|(_, _, data)| data.len()).sum::<usize>() - payload_offset,
+                        frames = bodies.len() - completed,
+                        payload_remaining = bodies[completed..].iter().map(|data| data.len()).sum::<usize>() - payload_offset,
                         vectored_slices = count,
                         "writing ready peer Piece frames"
                     );
@@ -249,11 +329,11 @@ where
                 ));
             }
             let mut payload = 0;
-            while written != 0 && completed < pieces.len() {
+            while written != 0 && completed < bodies.len() {
                 let head = written.min(13 - header_offset);
                 header_offset += head;
                 written -= head;
-                let len = pieces[completed].2.len();
+                let len = bodies[completed].len();
                 let body = written.min(len - payload_offset);
                 payload += body;
                 written -= body;
@@ -461,14 +541,18 @@ pub(super) fn upload_read_batch_future(
     async move {
         let read = async {
             let generation = read_context.upload_control.generation();
-            let lengths: UploadBatch<u32> =
-                specs.iter().map(|spec| spec.request.wire_length).collect();
+            let mut lengths = [0u32; MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS];
+            anyhow::ensure!(specs.len() <= lengths.len(), "too many upload requests");
+            for (slot, spec) in lengths.iter_mut().zip(&specs) {
+                *slot = spec.request.wire_length;
+            }
+            let lengths = &lengths[..specs.len()];
             let credit = read_context
                 .upload_rate
                 .network_budget
                 .acquire_upload_batch_observed(
                     read_context.upload_rate.peer,
-                    &lengths,
+                    lengths,
                     &read_context.upload_control,
                     generation,
                     read_context.probe.as_deref(),
@@ -484,7 +568,7 @@ pub(super) fn upload_read_batch_future(
             };
             let mut admitted = 0;
             let mut remaining = credit.bytes();
-            for &length in &lengths {
+            for &length in lengths {
                 if remaining == 0 {
                     break;
                 }

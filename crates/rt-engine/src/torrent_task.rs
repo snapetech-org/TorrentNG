@@ -82,11 +82,9 @@ mod threshold;
 mod upload_pipeline;
 #[cfg(test)]
 use upload_pipeline::read_upload_batch_blocks;
+use upload_pipeline::{send_upload_batch, upload_read_batch_future, UploadDrain};
 #[cfg(test)]
-use upload_pipeline::write_piece_vectored;
-use upload_pipeline::{
-    send_upload_batch, upload_read_batch_future, write_piece_frames_vectored, UploadDrain,
-};
+use upload_pipeline::{write_piece_frames_vectored, write_piece_vectored};
 
 use crate::command::TorrentPeerStats;
 use crate::crash_safety::{self, CrashSafetyRuntime};
@@ -2214,6 +2212,17 @@ impl UploadContext {
 // Representation size is independent of storage grouping and wire limits.
 const UPLOAD_INLINE_SLOTS: usize = 8;
 const MAX_UPLOAD_WRITE_FRAMES: usize = MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS;
+// The common completion is an unfiltered, ordered prefix. Share its indices
+// across all peers. Only a filtered group needs a private list of slots.
+const ORDERED_UPLOAD_SLOTS: [usize; MAX_UPLOAD_WRITE_FRAMES] = {
+    let mut indices = [0; MAX_UPLOAD_WRITE_FRAMES];
+    let mut i = 0;
+    while i < indices.len() {
+        indices[i] = i;
+        i += 1;
+    }
+    indices
+};
 type UploadBatch<T> = smallvec::SmallVec<[T; UPLOAD_INLINE_SLOTS]>;
 
 struct UploadReadContext {
@@ -8801,67 +8810,6 @@ impl PeerIo {
         .map_err(|_| anyhow::anyhow!("peer socket write timed out"))?
     }
 
-    /// Write a bounded set of already-ready Piece messages. TCP writes their
-    /// legal per-request frames in one vectored sequence; uTP keeps its
-    /// existing framed-send path. The returned count includes only frames
-    /// that were completely written if an error occurs.
-    async fn send_pieces(
-        &mut self,
-        pieces: &[(u32, u32, &[u8])],
-        cursor: &mut UploadWriteCursor,
-    ) -> Result<usize, (usize, anyhow::Error)> {
-        if pieces.is_empty() {
-            return Ok(0);
-        }
-        debug!(
-            target: "torrentng::upload_batches",
-            operation = "ready_frame_group",
-            frames = pieces.len(),
-            payload_bytes = pieces.iter().map(|(_, _, data)| data.len() as u64).sum::<u64>(),
-            "writing ready peer Piece frames"
-        );
-
-        match self {
-            PeerIo::Tcp(framed) => {
-                // A raw TCP stream has no userspace buffer beneath Framed.
-                // Preserve any pending control frames before writing payload.
-                if !framed.write_buffer().is_empty() {
-                    match timeout(PEER_SOCKET_WRITE_TIMEOUT, framed.flush()).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => return Err((0, error.into())),
-                        Err(_) => {
-                            return Err((0, anyhow::anyhow!("peer socket write timed out")));
-                        }
-                    }
-                }
-                write_piece_frames_vectored(framed.get_mut(), pieces, cursor)
-                    .await
-                    .map_err(|(completed, error)| (completed, error.into()))
-            }
-            PeerIo::Utp(io) => {
-                for (index, (piece, begin, data)) in pieces.iter().enumerate() {
-                    match timeout(
-                        PEER_SOCKET_WRITE_TIMEOUT,
-                        io.send(Message::Piece {
-                            piece: *piece,
-                            begin: *begin,
-                            data: bytes::Bytes::copy_from_slice(data),
-                        }),
-                    )
-                    .await
-                    {
-                        Ok(Ok(())) => cursor.record(data.len()),
-                        Ok(Err(error)) => return Err((index, error)),
-                        Err(_) => {
-                            return Err((index, anyhow::anyhow!("peer socket write timed out")));
-                        }
-                    }
-                }
-                Ok(pieces.len())
-            }
-        }
-    }
-
     pub(crate) async fn next(&mut self) -> anyhow::Result<Option<Message>> {
         match self {
             PeerIo::Tcp(framed) => match framed.next().await {
@@ -10190,10 +10138,11 @@ where
                     &mut upload_reads, &upload_completions, &upload_obligations,
                     &upload.upload_control, control_pending,
                 ).await;
-                let mut ready_uploads = UploadBatch::new();
-                if all_ready {
-                    ready_uploads.extend(0..upload_completions.admitted);
+                let mut filtered;
+                let ready_uploads = if all_ready {
+                    &ORDERED_UPLOAD_SLOTS[..upload_completions.admitted]
                 } else {
+                    filtered = UploadBatch::new();
                     // Requeue an unmaterialized suffix in reverse order so front
                     // insertion preserves the peer's contiguous request sequence.
                     for index in (0..upload_completions.requests.len()).rev() {
@@ -10229,7 +10178,7 @@ where
                                 }
                             }
                             Ok(_) if upload_obligations.may_send(&block_extent) => {
-                                ready_uploads.push(index);
+                                filtered.push(index);
                             }
                             Ok(_) => {
                                 // A local choke or shutdown may have arrived while
@@ -10268,8 +10217,9 @@ where
                         }
                     }
 
-                    ready_uploads.reverse();
-                }
+                    filtered.reverse();
+                    filtered.as_slice()
+                };
                 if upload_completions.result.is_ok() {
                     debug!(target: "torrentng::upload_batches", operation = "prepared",
                         blocks = upload_completions.admitted,
@@ -10302,7 +10252,7 @@ where
                         threshold.arm(&peer_io, probe);
                     }
                     let write = send_upload_batch(
-                        &mut peer_io, &upload_completions, following.as_ref(), &ready_uploads, &mut send_cursor,
+                        &mut peer_io, &upload_completions, following.as_ref(), ready_uploads, &mut send_cursor,
                     );
                     let write = upload.upload_rate.network_budget.drive_upload_write(
                         upload.upload_rate.peer, !upload_reads.is_empty(), write,
@@ -11473,6 +11423,21 @@ mod tests {
             assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
             assert_eq!((complete, cursor.payload_bytes), (finished, payload));
         }
+    }
+
+    #[tokio::test]
+    async fn oversized_piece_group_fails_before_writing_or_charging_any_frame() {
+        use tokio::io::AsyncReadExt;
+        let frames = [(3, 0, b"data".as_slice()); MAX_UPLOAD_WRITE_FRAMES + 1];
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        let mut cursor = UploadWriteCursor::default();
+        let (complete, error) = write_piece_frames_vectored(&mut writer, &frames, &mut cursor)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!((complete, cursor.writes, cursor.payload_bytes), (0, 0, 0));
+        drop(writer);
+        assert_eq!(reader.read(&mut [0u8; 1]).await.unwrap(), 0);
     }
 
     #[tokio::test]
