@@ -19,6 +19,27 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_paired_dominance_respects_ties_and_latency(self):
+        rows = sample()
+        for row in rows:
+            current = row["client"] == "new"
+            row["request_timings"] = [dict(blocks=65536, p99_ms=3 if current and row["round"] <= 4 else 2)]
+        result = sweep.report(rows, "new", ["new", "old"], 10, [1])
+        self.assertEqual(result["paired_outcomes"][1]["old"], dict(
+            candidate_dominates=6, reference_dominates=0, tradeoffs=4, ties=0, lower_cpu_and_faster=0))
+        reversed_result = sweep.report(rows, "old", ["new", "old"], 10, [1])
+        self.assertEqual(reversed_result["paired_outcomes"][1]["new"]["reference_dominates"], 6)
+
+    def test_paired_outcomes_require_lower_cpu_and_higher_speed_in_same_round(self):
+        base = dict(cpu_s_gib=2, mib_s=10, peak_pss_mib=8)
+        rows = [base, dict(base, cpu_s_gib=1, mib_s=9), dict(base, cpu_s_gib=3, mib_s=12),
+                dict(base, cpu_s_gib=1, mib_s=12, peak_pss_mib=9)]
+        result = sweep.paired_outcomes((row, base) for row in rows)
+        self.assertEqual(result, dict(candidate_dominates=0, reference_dominates=0,
+                                      tradeoffs=3, ties=1, lower_cpu_and_faster=1))
+        with self.assertRaises(ValueError):
+            sweep.paired_outcomes([(base, dict(base, worst_peer_p99_ms=1))])
+
     def test_tcache_count_is_numeric_native_and_stable_including_zero(self):
         clients = [("new", "torrentngd", "x"), ("rt", "rtorrent", "y")]
         self.assertEqual(probe.tcache_counts([], clients), {})

@@ -116,6 +116,42 @@ def compare_workloads(config, groups, labels, cases, repeats):
     return dict(numerator_case=a, denominator_case=b, clients=ratios)
 
 
+def paired_outcomes(pairs):
+    """Count same-round results. Never combine wins from different runs.
+
+    A side dominates when it is at least as good on every measured
+    dimension and strictly better on one. An exact tie is a separate
+    outcome. The CPU and throughput count requires two strict wins.
+    """
+    result = dict(candidate_dominates=0, reference_dominates=0, tradeoffs=0, ties=0,
+                  lower_cpu_and_faster=0)
+    for current, reference in pairs:
+        if current.keys() != reference.keys():
+            raise ValueError("Paired measurements have different dimensions")
+        faster = current["mib_s"] > reference["mib_s"]
+        if faster and current["cpu_s_gib"] < reference["cpu_s_gib"]:
+            result["lower_cpu_and_faster"] += 1
+        better = worse = False
+        for key, actual in current.items():
+            other = reference[key]
+            if actual == other:
+                continue
+            improved = actual > other if key == "mib_s" else actual < other
+            if improved:
+                better = True
+            else:
+                worse = True
+        if better and worse:
+            result["tradeoffs"] += 1
+        elif better:
+            result["candidate_dominates"] += 1
+        elif worse:
+            result["reference_dominates"] += 1
+        else:
+            result["ties"] += 1
+    return result
+
+
 def report(rows, candidate, labels, repeats, cases):
     if len(labels) != len(set(labels)) or len(labels) < 2 or candidate not in labels:
         raise ValueError("Declare all distinct clients including the candidate")
@@ -307,7 +343,13 @@ def report(rows, candidate, labels, repeats, cases):
             by_metric[metric] = dict(medians={k: median(v) for k, v in series.items()},
                                      candidate_over=contrasts)
         result[case] = by_metric
-    output = dict(candidate=candidate, rounds=repeats, family=family, cases=result)
+    outcomes = {
+        case: {
+            label: paired_outcomes((groups[case, i][candidate][1], groups[case, i][label][1]) for i in order)
+            for label in labels if label != candidate
+        } for case in cases
+    }
+    output = dict(candidate=candidate, rounds=repeats, family=family, cases=result, paired_outcomes=outcomes)
     if interleaved:
         specs = [config[k][1] for k in cases]
         grouped = len({spec.get("request_burst", 1) for spec in specs}) > 1
