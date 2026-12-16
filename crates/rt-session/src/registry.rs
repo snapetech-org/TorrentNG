@@ -62,7 +62,7 @@ impl RegistryRecord {
 
 pub struct SessionRegistry {
     /// Keyed by hex infohash for O(1) lookup by hash.
-    by_hash: HashMap<String, TorrentHandle>,
+    by_hash: HashMap<Arc<str>, TorrentHandle>,
     /// Pure-v2 torrents are keyed durably by 32-byte hashes but present only
     /// their 20-byte prefix in peer handshakes. Keep that reverse lookup
     /// incremental so an unrecognized inbound handshake cannot scan the
@@ -90,7 +90,7 @@ pub struct SessionRegistry {
     /// on insert/remove so a shard rebuild can iterate exactly its own
     /// members instead of filtering the whole `entries` map.
     shard_members: Vec<HashSet<TorrentHandle>>,
-    changes: VecDeque<RegistryChange>,
+    changes: VecDeque<JournalEntry>,
     stats: SessionRegistryStats,
     active_count: usize,
     dormant_count: usize,
@@ -165,6 +165,23 @@ fn snapshot_shard(info_hash: &str) -> usize {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     (hash as usize) & (SNAPSHOT_SHARDS - 1)
+}
+
+// A busy torrent can fill the entire journal. Share its immutable index
+// key across revisions, and materialize String only at public API boundaries.
+struct JournalEntry {
+    revision: u64,
+    info_hash: Arc<str>,
+    removed: bool,
+}
+
+fn push_change(changes: &mut VecDeque<JournalEntry>, change: JournalEntry) {
+    // Evict first. A push past a full power-of-two ring doubles its backing
+    // allocation for the lifetime of the daemon, just to discard one entry.
+    if changes.len() == CHANGE_LOG_CAPACITY {
+        changes.pop_front();
+    }
+    changes.push_back(change);
 }
 
 /// A compact mutation record for incremental API/SSE consumers.
@@ -361,10 +378,10 @@ pub struct SessionRegistryEntryMut<'a> {
     aggregate: &'a mut SessionRegistryStats,
     revision: &'a mut u64,
     shard_revision: &'a mut u64,
-    changes: &'a mut VecDeque<RegistryChange>,
+    changes: &'a mut VecDeque<JournalEntry>,
     change_notify: &'a Notify,
     snapshot_cache: &'a SnapshotCache,
-    info_hash: String,
+    index_key: &'a Arc<str>,
     before: EntryContribution,
     touched: bool,
 }
@@ -397,21 +414,23 @@ impl Drop for SessionRegistryEntryMut<'_> {
         // The info hash is the registry's identity key and also indexes v2
         // wire-prefix lookup. Keep it immutable even though the compatibility
         // guard exposes the rest of TorrentEntry through DerefMut.
-        if self.entry.info_hash != self.info_hash {
-            self.entry.info_hash.clone_from(&self.info_hash);
+        if self.entry.info_hash != self.index_key.as_ref() {
+            self.index_key
+                .as_ref()
+                .clone_into(&mut self.entry.info_hash);
         }
         let after = EntryContribution::from_entry(self.entry);
         self.aggregate.apply_delta(self.before, after);
         *self.revision = self.revision.wrapping_add(1);
         *self.shard_revision = self.shard_revision.wrapping_add(1);
-        self.changes.push_back(RegistryChange {
-            revision: *self.revision,
-            info_hash: self.info_hash.clone(),
-            removed: false,
-        });
-        while self.changes.len() > CHANGE_LOG_CAPACITY {
-            self.changes.pop_front();
-        }
+        push_change(
+            self.changes,
+            JournalEntry {
+                revision: *self.revision,
+                info_hash: Arc::clone(self.index_key),
+                removed: false,
+            },
+        );
         // Mutable entry access advances the registry revision just like
         // add/remove/category mutations. Invalidate the projection cache at
         // the same boundary; otherwise snapshot consumers can keep seeing
@@ -464,16 +483,19 @@ impl SessionRegistry {
                 }
             }
         }
-        let info_hash = record.info_hash().to_owned();
-        if self.by_hash.contains_key(&info_hash) {
-            return Err(SessionError::AlreadyExists(info_hash));
+        if self.by_hash.contains_key(record.info_hash()) {
+            return Err(SessionError::AlreadyExists(record.info_hash().to_owned()));
         }
+        let info_hash = match &record {
+            RegistryRecord::Active(entry) => Arc::<str>::from(entry.info_hash.as_str()),
+            RegistryRecord::Dormant(entry) => Arc::clone(&entry.info_hash),
+        };
         let v2_wire_prefix = v2_wire_hash_prefix(&info_hash);
         let handle = match &record {
             RegistryRecord::Active(entry) => entry.handle,
             RegistryRecord::Dormant(entry) => entry.handle,
         };
-        self.by_hash.insert(info_hash.clone(), handle);
+        self.by_hash.insert(Arc::clone(&info_hash), handle);
         if let Some(prefix) = v2_wire_prefix {
             self.v2_by_wire_hash.entry(prefix).or_default().push(handle);
         }
@@ -490,12 +512,11 @@ impl SessionRegistry {
 
     pub fn remove(&mut self, info_hash: &str) -> Result<TorrentEntry, SessionError> {
         let info_hash = canonical_info_hash(info_hash);
-        let handle = self
+        let (info_hash, handle) = self
             .by_hash
-            .remove(&info_hash)
-            .ok_or_else(|| SessionError::NotFound(info_hash.clone()))?;
+            .remove_entry(info_hash.as_str())
+            .ok_or(SessionError::NotFound(info_hash))?;
         let record = self.entries.remove(&handle).unwrap();
-        let info_hash = record.info_hash().to_owned();
         if let Some(prefix) = v2_wire_hash_prefix(&info_hash) {
             let remove_prefix = if let Some(handles) = self.v2_by_wire_hash.get_mut(&prefix) {
                 let previous_len = handles.len();
@@ -532,7 +553,7 @@ impl SessionRegistry {
         let info_hash = canonical_info_hash(info_hash);
         let handle = *self
             .by_hash
-            .get(&info_hash)
+            .get(info_hash.as_str())
             .ok_or_else(|| SessionError::NotFound(info_hash.clone()))?;
         let record = self.entries.remove(&handle).unwrap();
         match record {
@@ -556,7 +577,7 @@ impl SessionRegistry {
     /// the record explicitly.
     pub fn get(&self, info_hash: &str) -> Option<TorrentEntry> {
         let info_hash = canonical_info_hash(info_hash);
-        let handle = self.by_hash.get(&info_hash)?;
+        let handle = self.by_hash.get(info_hash.as_str())?;
         self.entries.get(handle).map(RegistryRecord::to_entry)
     }
 
@@ -572,13 +593,16 @@ impl SessionRegistry {
     /// Resolve a wire-format infohash to the canonical registry key.
     pub fn resolve_info_hash(&self, info_hash: &str) -> Option<String> {
         let info_hash = canonical_info_hash(info_hash);
-        self.by_hash.contains_key(&info_hash).then_some(info_hash)
+        self.by_hash
+            .contains_key(info_hash.as_str())
+            .then_some(info_hash)
     }
 
     /// Check whether a canonical or case-insensitive hex infohash is present
     /// without cloning its active or dormant projection.
     pub fn contains_hash(&self, info_hash: &str) -> bool {
-        self.by_hash.contains_key(&canonical_info_hash(info_hash))
+        self.by_hash
+            .contains_key(canonical_info_hash(info_hash).as_str())
     }
 
     /// Return at most two pure-v2 identities matching a 20-byte wire hash.
@@ -606,7 +630,7 @@ impl SessionRegistry {
     pub fn is_dormant(&self, info_hash: &str) -> bool {
         let info_hash = canonical_info_hash(info_hash);
         self.by_hash
-            .get(&info_hash)
+            .get(info_hash.as_str())
             .and_then(|handle| self.entries.get(handle))
             .is_some_and(|record| matches!(record, RegistryRecord::Dormant(_)))
     }
@@ -696,8 +720,12 @@ impl SessionRegistry {
     }
 
     pub fn get_mut(&mut self, info_hash: &str) -> Option<SessionRegistryEntryMut<'_>> {
-        let info_hash = canonical_info_hash(info_hash);
-        let handle = *self.by_hash.get(&info_hash)?;
+        // Transfer accounting already supplies a canonical key. Borrow it
+        // from the index, including when the caller used a mixed-case hash.
+        let (info_hash, &handle) = self.by_hash.get_key_value(info_hash).or_else(|| {
+            self.by_hash
+                .get_key_value(canonical_info_hash(info_hash).as_str())
+        })?;
         if matches!(self.entries.get(&handle), Some(RegistryRecord::Dormant(_))) {
             let record = self.entries.remove(&handle)?;
             let RegistryRecord::Dormant(dormant) = record else {
@@ -717,7 +745,7 @@ impl SessionRegistry {
             self.change_notify.as_ref(),
         );
         let snapshot_cache = &self.snapshot_cache;
-        let shard_revision = &mut shard_revisions[snapshot_shard(&info_hash)];
+        let shard_revision = &mut shard_revisions[snapshot_shard(info_hash)];
         let entry = match entries.get_mut(&handle)? {
             RegistryRecord::Active(entry) => entry,
             RegistryRecord::Dormant(_) => unreachable!("dormant entry was not promoted"),
@@ -731,7 +759,7 @@ impl SessionRegistry {
             changes,
             change_notify,
             snapshot_cache,
-            info_hash,
+            index_key: info_hash,
             before,
             touched: false,
         })
@@ -768,16 +796,17 @@ impl SessionRegistry {
                     }
                 };
                 if changed {
-                    Some(record.info_hash().to_owned())
+                    let (key, _) = self
+                        .by_hash
+                        .get_key_value(record.info_hash())
+                        .expect("changed record is indexed");
+                    Some(Arc::clone(key))
                 } else {
                     None
                 }
             })
             .collect::<Vec<_>>();
-        for info_hash in &changed {
-            self.bump_revision(info_hash.clone(), false);
-        }
-        changed.len()
+        self.record_metadata_changes(changed)
     }
 
     /// Clear selected labels while retaining dormant records in their compact
@@ -818,16 +847,17 @@ impl SessionRegistry {
                     }
                 };
                 if changed {
-                    Some(record.info_hash().to_owned())
+                    let (key, _) = self
+                        .by_hash
+                        .get_key_value(record.info_hash())
+                        .expect("changed record is indexed");
+                    Some(Arc::clone(key))
                 } else {
                     None
                 }
             })
             .collect::<Vec<_>>();
-        for info_hash in &changed {
-            self.bump_revision(info_hash.clone(), false);
-        }
-        changed.len()
+        self.record_metadata_changes(changed)
     }
 
     /// Clear selected tags on active and dormant records without promoting
@@ -864,16 +894,17 @@ impl SessionRegistry {
                     }
                 };
                 if changed {
-                    Some(record.info_hash().to_owned())
+                    let (key, _) = self
+                        .by_hash
+                        .get_key_value(record.info_hash())
+                        .expect("changed record is indexed");
+                    Some(Arc::clone(key))
                 } else {
                     None
                 }
             })
             .collect::<Vec<_>>();
-        for info_hash in &changed {
-            self.bump_revision(info_hash.clone(), false);
-        }
-        changed.len()
+        self.record_metadata_changes(changed)
     }
 
     /// Add peer endpoints to the engine-wide ban set. Peer bans are policy,
@@ -947,7 +978,11 @@ impl SessionRegistry {
             self.changes
                 .iter()
                 .filter(|change| change.revision > revision)
-                .cloned()
+                .map(|change| RegistryChange {
+                    revision: change.revision,
+                    info_hash: change.info_hash.to_string(),
+                    removed: change.removed,
+                })
                 .collect(),
         )
     }
@@ -1002,7 +1037,7 @@ impl SessionRegistry {
         let mut through_revision = revision;
         for index in start..end {
             let change = self.changes.get(index)?;
-            let info_hash = change.info_hash.as_str();
+            let info_hash = change.info_hash.as_ref();
             if change.removed {
                 changed.remove(info_hash);
                 removed.insert(info_hash);
@@ -1064,19 +1099,27 @@ impl SessionRegistry {
             .collect()
     }
 
-    fn bump_revision(&mut self, info_hash: String, removed: bool) {
+    fn record_metadata_changes(&mut self, changed: Vec<Arc<str>>) -> usize {
+        let count = changed.len();
+        for key in changed {
+            self.bump_revision(key, false);
+        }
+        count
+    }
+
+    fn bump_revision(&mut self, info_hash: Arc<str>, removed: bool) {
         lock_projection_cache(&self.snapshot_cache).take();
         self.revision = self.revision.wrapping_add(1);
         let shard = &mut self.shard_revisions[snapshot_shard(&info_hash)];
         *shard = shard.wrapping_add(1);
-        self.changes.push_back(RegistryChange {
-            revision: self.revision,
-            info_hash,
-            removed,
-        });
-        while self.changes.len() > CHANGE_LOG_CAPACITY {
-            self.changes.pop_front();
-        }
+        push_change(
+            &mut self.changes,
+            JournalEntry {
+                revision: self.revision,
+                info_hash,
+                removed,
+            },
+        );
         self.change_notify.notify_waiters();
     }
 }
@@ -1264,6 +1307,33 @@ mod tests {
 
         reg.remove("a").unwrap();
         assert_ne!(reg.revision(), after_mutate);
+    }
+
+    #[test]
+    fn hot_journal_reuses_canonical_keys_through_rollover_and_removal() {
+        let mut reg = SessionRegistry::new();
+        let hash = "af".repeat(32);
+        reg.add(entry(&hash)).unwrap();
+        let key = Arc::clone(reg.by_hash.get_key_value(hash.as_str()).unwrap().0);
+        reg.get_mut(&hash.to_uppercase()).unwrap().info_hash = "changed".into();
+        assert_eq!(reg.get(&hash).unwrap().info_hash, hash);
+        for _ in reg.changes.len()..CHANGE_LOG_CAPACITY {
+            reg.get_mut(&hash).unwrap().stats.add_upload(1);
+        }
+        let full_capacity = reg.changes.capacity();
+        reg.get_mut(&hash).unwrap().stats.add_upload(1);
+        let before_remove = reg.revision();
+        reg.remove(&hash).unwrap();
+        assert_eq!(reg.changes.len(), CHANGE_LOG_CAPACITY);
+        assert_eq!(reg.changes.capacity(), full_capacity);
+        assert!(reg.changes.iter().all(|c| Arc::ptr_eq(&key, &c.info_hash)));
+        assert!(reg.changes_since(0).is_none());
+        let page = reg.delta_since_page(before_remove - 1, 2).unwrap();
+        assert_eq!(page.removed, vec![hash.clone()]);
+        assert!(page.changed.is_empty());
+        let records = reg.changes_since(before_remove).unwrap();
+        assert_eq!(records[0].info_hash, hash);
+        assert!(records[0].removed);
     }
 
     #[test]
