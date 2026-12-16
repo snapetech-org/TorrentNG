@@ -6,6 +6,16 @@ No tested configuration has established CPU and RAM parity with rTorrent.
 
 ## December transfer measurements
 
+The [request grouping and sparse peer comparison](seed-refills-20261215.md)
+isolated a 28.9% CPU saving from hybrid reads on a warm 512 MiB file.
+This experimental build used 42.1% less CPU than rTorrent in six
+matched pairs by the median ratio. Peak PSS remained 8.8% higher.
+Wider read-ahead saved CPU against the narrow policy on a fresh cold
+file, but read over seven times as much for sparse peers. A timer
+changed request grouping without closing the capped CPU gap.
+Grouping at the receiver produced a much larger reduction for both
+clients. All timing changes in this comparison remain optional.
+
 The [file-cache and memory comparison](seed-bridge-20261215.md) varies
 request order in each round. The experimental Linux configuration
 saved 29.1% CPU in the median warm 512 MiB pair, with throughput

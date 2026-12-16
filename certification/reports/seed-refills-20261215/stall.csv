@@ -1,0 +1,5 @@
+series,hybrid,refill_wait,miss,scatter,handoff,scatter_nowait,drain,limit,seed,queue_before,queue_after,healthy_payload_s,paused_s,first_ms,healthy_total_s,pairs,refill_waits
+stall,True,True,False,,,False,False,16,921214,3866624,3866624,0.907401,1.609245,1.598963,0.951624,0,69
+stall,True,True,False,,,False,False,0,921214,3801088,3801088,0.275055,0.963347,1.548398,0.307007,0,0
+stall,True,True,False,,,False,True,16,921214,3866624,3866624,0.908636,1.612264,5.54768,0.951695,215,5
+stall,True,True,False,,,False,True,0,921214,3801088,3801088,0.250085,0.933411,1.516994,0.278617,4,0

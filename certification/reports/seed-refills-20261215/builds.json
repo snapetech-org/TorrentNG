@@ -1,0 +1,136 @@
+{
+  "binary_roles": {
+    "ordinary": "Same objects before ordering, unused in timed trials",
+    "rt": "Stock rTorrent",
+    "torrentngd": "Every non-rt client, including diagnostics"
+  },
+  "binary_sha256": {
+    "ordinary": "61ef2aae80d8b774035a8e3efe2e74cb8aed1890a276a46a9d8c21899f87caf1",
+    "rt": "b8aed210184252f4197ccb7ba94bb89277b40a7f9efa1a7920564d69100d06f7",
+    "torrentngd": "a504e3888f5059339e36e7e6db9abf9bd523b20c4b2e51a8b1c56626368c0edb"
+  },
+  "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "daemon_cpus": "1-4",
+  "driver_cpus": "5-8",
+  "layout": {
+    "defined_text": 38881,
+    "format": "torrentng-layout-comparison-v1",
+    "loader_abi": "GLIBC_ABI_DT_RELR",
+    "matched": 7755,
+    "ordered-relr_sha256": "a504e3888f5059339e36e7e6db9abf9bd523b20c4b2e51a8b1c56626368c0edb",
+    "ordered_sha256": "cdd50b87993fea69dca7798ae22990127dc662af309f2bf4f9224f74c9cf5a03",
+    "ordinary-relr_sha256": "9b1a5bf7e4a384ea004ecbd9d14a1a66255c47f643bf05673d9b4d95b364e669",
+    "ordinary_sha256": "61ef2aae80d8b774035a8e3efe2e74cb8aed1890a276a46a9d8c21899f87caf1",
+    "planner_commit": null,
+    "planner_order_sha256": "041af27930898637a42e9d94c7738c45667bee68aec03e870c44d05560358901",
+    "ranked": 7755,
+    "required_planner_sha256": "93dd72234bbed54d6c6bf6474bbbf1c77cfa95d4509f17b1cb2830514f5308f5",
+    "scope": "Exploratory same-object comparison only",
+    "selected_sha256": "041af27930898637a42e9d94c7738c45667bee68aec03e870c44d05560358901"
+  },
+  "machine": "Linux 6.18.64 x86_64",
+  "profile": "Cargo release, opt-level=s, ThinLTO, codegen-units=1",
+  "receiver_hash": "SHA-256",
+  "source": {
+    "cadence_memory": "3355bf59c1787a1954caab52f691bf48b9843df4",
+    "daemon": "7ffe2a38dabd399e56a1c463ab3ad58b31350375",
+    "intake_cold_cap": "c76daf4fb9228a4657eb0475b0ba0963ee990af2",
+    "scatter": "2b33667d106349a26e2d11faa514ef139863a35e",
+    "sparse": "1e8504a70e9cc6196f6d87405782d0ab44f9ac1a",
+    "storage_tests": "525e090728b65f5727115a345763763949cb952a",
+    "warm_repeat_controls_large": "87b87abccf10bf988f74edd5a375ca232e017009"
+  },
+  "stock_code": {
+    "libtorrent_commit": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+    "rtorrent_commit": "0c23d278a7838402d4cec9689bf71e051332be67"
+  },
+  "stock_rtorrent": {
+    "libtorrent_sha256": "7f7b249a14dee7ef13ecc248c0061d19d76b9ad88daa3e3adc79d10cd1b78c7a",
+    "sha256": "b8aed210184252f4197ccb7ba94bb89277b40a7f9efa1a7920564d69100d06f7"
+  },
+  "training": {
+    "bolt_version": "Debian LLVM version 19.1.7\n  Optimized build.\nBOLT revision <unknown>\n\n  Registered Targets:\n    aarch64     - AArch64 (little endian)\n    aarch64_32  - AArch64 (little endian ILP32)\n    aarch64_be  - AArch64 (big endian)\n    amdgcn      - AMD GCN GPUs\n    arm         - ARM\n    arm64       - ARM64 (little endian)\n    arm64_32    - ARM64 (little endian ILP32)\n    armeb       - ARM (big endian)\n    avr         - Atmel AVR Microcontroller\n    bpf         - BPF (host endian)\n    bpfeb       - BPF (big endian)\n    bpfel       - BPF (little endian)\n    hexagon     - Hexagon\n    lanai       - Lanai\n    loongarch32 - 32-bit LoongArch\n    loongarch64 - 64-bit LoongArch\n    m68k        - Motorola 68000 family\n    mips        - MIPS (32-bit big endian)\n    mips64      - MIPS (64-bit big endian)\n    mips64el    - MIPS (64-bit little endian)\n    mipsel      - MIPS (32-bit little endian)\n    msp430      - MSP430 [experimental]\n    nvptx       - NVIDIA PTX 32-bit\n    nvptx64     - NVIDIA PTX 64-bit\n    ppc32       - PowerPC 32\n    ppc32le     - PowerPC 32 LE\n    ppc64       - PowerPC 64\n    ppc64le     - PowerPC 64 LE\n    r600        - AMD GPUs HD2XXX-HD6XXX\n    riscv32     - 32-bit RISC-V\n    riscv64     - 64-bit RISC-V\n    sparc       - Sparc\n    sparcel     - Sparc LE\n    sparcv9     - Sparc V9\n    systemz     - SystemZ\n    thumb       - Thumb\n    thumbeb     - Thumb (big endian)\n    ve          - VE\n    wasm32      - WebAssembly 32-bit\n    wasm64      - WebAssembly 64-bit\n    x86         - 32-bit X86: Pentium-Pro and above\n    x86-64      - 64-bit X86: EM64T and AMD64\n    xcore       - XCore\n    xtensa      - Xtensa 32",
+    "format": "torrentng-exact-layout-v1",
+    "function_count": 7755,
+    "input_binary_sha256": "93dd72234bbed54d6c6bf6474bbbf1c77cfa95d4509f17b1cb2830514f5308f5",
+    "merge_tool_sha256": "f212429ea89e428e18b4356627cb2476a56452867e69cb0af3863b5e9e689e3a",
+    "order_sha256": "041af27930898637a42e9d94c7738c45667bee68aec03e870c44d05560358901",
+    "partitions": [
+      {
+        "binary_sha256": "0e1084877207815f2f8ef2b05c9b6519cbcfca3065166401be650f9c58559680",
+        "detach": {
+          "fixture_sha256": "8afb6ba6b00b99da1659997b2b1fdcaf05e97b68caca912c89480085fbf9d00c",
+          "mib": 32,
+          "parent_sha256": "fd952a0dae5a840c17bfc3c7b2de18f516671f11a1a3f67761b72145d042697f",
+          "removal_sha256": "e0e248e0a31d543220fec9ec4004c677e4b8889b17ea328b6e372f101018960f",
+          "seed": 917278
+        },
+        "profile_sha256": "be1d2e37e9b6fcd48029f7c51c5e11e2758202a9c069f41934d26400da4ab5e8",
+        "symbols": 19581,
+        "symbols_sha256": "cd1fe418925a4a5199aefdec3be35ad0e3b3e1c9b888d1adb5026fe8c0a1cdfe"
+      },
+      {
+        "binary_sha256": "010b719f0b4f6f37fb436bf0ab5cb836673ce200d2417f506eed6309723fec4d",
+        "detach": {
+          "fixture_sha256": "8afb6ba6b00b99da1659997b2b1fdcaf05e97b68caca912c89480085fbf9d00c",
+          "mib": 32,
+          "parent_sha256": "1c75e78462294605d1fe5b6d83b694971808c8da41617a18010b6f08cc9be353",
+          "removal_sha256": "46bfb25e91940c8da84490a3ed05f8c98f45a909a1c605160877853fbb57e9c0",
+          "seed": 917278
+        },
+        "profile_sha256": "227cff0f3f65b3de7e2c376733514f5f71c9525fd51f340b855a3788f7ed7eda",
+        "symbols": 19653,
+        "symbols_sha256": "a93ebc6ed9a7abfdf07585402e3f299dfc42d62548b7d958c03b3953fad56c93"
+      }
+    ],
+    "profile_sha256": "083b48a3943bf77cb391b7a3cd4e0c6d77f614213bf5d8cb8d1039611d3a4afe",
+    "tool_sha256": "712f65a9cc1b8d6000c6ac2b3272fa0e3fadacdbe9524b3437dd31653868528b",
+    "training": [
+      {
+        "environment": {
+          "TNG_STORAGE_PEER_READ_NOWAIT": "auto"
+        },
+        "mib": 48,
+        "mib_per_second": 12,
+        "pattern": "sequential",
+        "peers": 1,
+        "upload_limit": 67108864,
+        "window": 24
+      },
+      {
+        "environment": {
+          "TNG_STORAGE_PEER_READ_NOWAIT": "0"
+        },
+        "mib": 48,
+        "mib_per_second": 128,
+        "pattern": "sequential",
+        "peers": 1,
+        "window": 48
+      },
+      {
+        "mib": 24,
+        "mib_per_second": 12,
+        "pattern": "sequential",
+        "peers": 2,
+        "upload_limit": 67108864,
+        "window": 24
+      },
+      {
+        "mib": 20,
+        "mib_per_second": 8,
+        "pattern": "sequential",
+        "peers": 1,
+        "upload_limit": 3145728,
+        "window": 16
+      },
+      {
+        "cache": "drop-file-pages",
+        "mib": 16,
+        "mib_per_second": 32,
+        "pattern": "random",
+        "peers": 1,
+        "window": 16
+      }
+    ]
+  }
+}

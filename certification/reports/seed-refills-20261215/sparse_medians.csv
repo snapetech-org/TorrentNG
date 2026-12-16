@@ -1,0 +1,9 @@
+series,client,n,delivered_mib,sender_read_mib,sender_per_delivered,device_read_mib,device_reads,hints,misses
+sparse64,extent,4,1.0,8.875,8.875,8.875,88.0,64.0,64.0
+sparse64,merge,4,1.0,8.875,8.875,8.875,88.0,64.0,64.0
+sparse64,window,4,1.0,64.0,64.0,64.0,250.5,64.0,64.0
+sparse64,rt,4,1.0,95.335938,95.335938,95.335938,273.0,,
+sparse8,extent,4,0.125,2.21875,17.75,2.21875,22.0,16.0,16.0
+sparse8,merge,4,0.125,2.21875,17.75,2.21875,22.0,16.0,16.0
+sparse8,window,4,0.125,16.0,128.0,16.0,62.5,16.0,16.0
+sparse8,rt,4,0.125,54.992188,439.9375,54.992188,159.0,,
