@@ -737,7 +737,7 @@ class LocalComparisonTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
     def test_storage_crossover_isolates_profiles_and_rejects_policy_drift(self):
         from argparse import Namespace
-        args = Namespace(build=self.root, baseline=True, repeats=4, tuned=False, isolate_storage=True,
+        args = Namespace(build=self.root, baseline=True, repeats=4, tuned=False, isolate_storage=True, seed=0,
                          workload="capped", turn_deadline=False, round_progress=False, group_blocks=8,
                          compare_wakes=None, cpu_steal=False, device_counters=False,
                          rtorrent=self.root / "rtorrent", output=self.root / "trial")
@@ -749,7 +749,12 @@ class LocalComparisonTests(unittest.TestCase):
         self.manifest["link"] = "ordered-relr"
         (self.root / "manifest.json").write_text(json.dumps(self.manifest))
 
+        for bad in (-1, 2**64 - 3):
+            with self.assertRaisesRegex(ValueError, "64-bit seed"):
+                compare.compare(Namespace(**{**vars(args), "seed": bad}))
+
         def drift(cmd, check):
+            self.assertEqual(cmd[cmd.index("--seed")+1], "0")
             copies = {arg.split("=")[0]: Path(arg.split(":", 1)[1]) for arg in cmd if "=torrentngd:" in arg}
             self.assertEqual(set(copies), {"selective", "compact", "batch"})
             self.assertEqual(len(set(copies.values())), 1)

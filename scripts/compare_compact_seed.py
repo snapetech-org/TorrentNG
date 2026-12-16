@@ -193,9 +193,13 @@ def compare(args):
             raise ValueError("Install defusedxml==0.7.1 to run the optional rTorrent client")
         paths["rt"] = args.rtorrent.resolve(strict=True)
         hashes["rt"] = sha256(paths["rt"])
-    client, receiver = cpu_sets(os.sched_getaffinity(0))
     case = CASES[args.workload]
-    seed = (1618600 if storage else 1610600) + case
+    seed = getattr(args, "seed", None)
+    if seed is None:
+        seed = (1618600 if storage else 1610600) + case
+    if type(seed) is not int or not 0 <= seed <= 2**64 - args.repeats:
+        raise ValueError("Use an unsigned 64-bit seed with room for the requested rounds")
+    client, receiver = cpu_sets(os.sched_getaffinity(0))
     out = args.output.absolute()
     # The probe interpolates these paths into TOML and rTorrent commands.
     for path in (out, out.resolve()):
@@ -275,10 +279,13 @@ def compare(args):
                 or row.get("window_progress", False) is not (combined or row["client"] in ("window", "pack"))
                 or row.get("turn_deadline", False) is not deadline or row.get("next_turn", False) is not selective):
             raise ValueError("Unexpected wake mode or progress policy in compact comparison")
+    if any(row.get("seed") != seed or not row.get("vary_requests")
+           or row.get("request_seed") != seed + row["round"] - 1 for row in rows):
+        raise ValueError("Sweep changed the fixture or request seed")
     if isolate or baseline:
         check_refill_order(rows, list(paths), args.repeats, seed + case)
     result = report(rows, candidate, list(paths), args.repeats, [case])
-    result.update(build=manifest, hashes=hashes, client_cpus=client, receiver_cpus=receiver,
+    result.update(build=manifest, hashes=hashes, seed=seed, client_cpus=client, receiver_cpus=receiver,
                   workload=args.workload, tuned=args.tuned or baseline, turn_deadline=args.turn_deadline,
                   compare_wakes=args.compare_wakes, round_progress=args.round_progress, isolate_refills=isolate,
                   device_counters=args.device_counters,
@@ -323,6 +330,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new directory on executable storage")
     parser.add_argument("--rtorrent", type=Path, help="path to a local rTorrent executable")
     parser.add_argument("--workload", choices=CASES, default="short")
+    parser.add_argument("--seed", type=int, help="choose a new fixture, request order and balanced launch order")
     parser.add_argument("--repeats", type=int, help="default 4 for --baseline, 6 otherwise")
     wake = parser.add_mutually_exclusive_group()
     wake.add_argument("--baseline", action="store_true",

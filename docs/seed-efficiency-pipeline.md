@@ -420,6 +420,10 @@ The control is `selective`. The `compact` candidate selects gradual
 storage pauses with the same selective wakeups. The `batch` arm
 uses confirmation with batch wakeups. All arms use fresh processes
 and balance both position and pair order over four rounds.
+For a repeat with different data and request seeds, supply
+`--seed 1620617` and a fresh output path. The default seed for this
+capped comparison is 1618617. The driver checks the fixture seed and
+per-round request seeds in the receipts.
 The memory gates apply to `compact`. The JSON includes
 `runtime_by_client` and `aggregate_cpu_s_gib`. Repeat with
 `--workload warm` and `--workload evicted` and new output directories.
