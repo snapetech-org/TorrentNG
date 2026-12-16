@@ -1,0 +1,27 @@
+{
+  "allocator": "system",
+  "build": "cargo build --locked --offline --release -p torrentngd --bin torrentngd",
+  "client_cpus": "1-4",
+  "compiler": "1.100.0 (0ef1bc386 2026-11-09)",
+  "filesystem": "ext4",
+  "os": "6.18.64 x86_64",
+  "receiver_cpus": "5-8",
+  "revision": {
+    "eager": "682b31adcf87c883e95359384b8e7edd17ca49ad",
+    "lazy": "0fc8f9c58d95949ee5c0fcb8e1447042ff5b024a",
+    "libtorrent": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+    "prior": "e30c3bab313947880f96da269b7c1f08d3e80644",
+    "rt": "0c23d278a7838402d4cec9689bf71e051332be67"
+  },
+  "sha256": {
+    "eager": "d4aec78a2735b1c9cd9d2b4e7e109b037f0c189bec2562fef1f91c9bf7ab763b",
+    "lazy": "56a1352160ee437f6e273fe4121d6945e6797c4d1e0714dedd034ce09aeb8eb3",
+    "libtorrent": "992c95456600105213e5b19ffec079311fcb1b2de4faed943a4e98db4507a9d7",
+    "prior": "628d024a02397f818b47e896aeca69147bd1aea36638bc873e7f5bc3d88256bf",
+    "rt": "edfcb0d1956dbfeed9f98711e5e70543a5b7a03d0db4ef6acc7419f9ca0ad875"
+  },
+  "suite_base": "61658e06705cb0e8c39e9c31dcef0387b14be67f",
+  "sweep": "c880b5caa0a12757059d213709943664bbd6f53e",
+  "timer_cpu": 3,
+  "tokio": "1.53.3"
+}

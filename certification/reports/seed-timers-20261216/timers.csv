@@ -1,0 +1,10 @@
+scenario,arm,rounds,median_ns,min_ns,max_ns,difference_ns,change_pct,wins_against_eager
+dispatch_first,reset,12,37.002,33.256,41.758,-13.6795,-28.353485,12
+dispatch_first,eager,12,51.7305,45.147,137.834,0.0,0.0,0
+dispatch_first,lazy,12,33.139,24.541,45.933,-20.801,-45.312059,12
+timer_first,reset,12,45.9325,42.362,88.389,-175.7205,-79.952057,12
+timer_first,eager,12,225.0235,212.001,380.687,0.0,0.0,0
+timer_first,lazy,12,28.1015,24.69,36.004,-196.58,-88.383489,12
+waiting,reset,12,47.7375,42.797,120.621,-190.242,-80.46424,12
+waiting,eager,12,238.848,217.688,360.778,0.0,0.0,0
+waiting,lazy,12,252.903,218.572,459.337,-0.6755,-0.297371,6

@@ -5,6 +5,15 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 16 deferred timer retest
+
+The [timer follow-up](seed-timers-20261216.md) compared three ordinary
+TorrentNG builds and rTorrent, followed by duplicate runs on two fresh
+copies per policy. Skipping timer creation helped an isolated ready
+dispatch but lost all four uncapped CPU pairs to the earlier build
+in the first comparison. We reverted that candidate. The earlier
+cancellation fix remains in place.
+
 ## December 16 shared refills and progress reporting
 
 The [247-session study](seed-refills-20261216.md) found a 35.6% CPU

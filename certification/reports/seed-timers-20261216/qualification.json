@@ -1,0 +1,53 @@
+{
+  "accounting": 8,
+  "diagnostics_mmap": {
+    "clippy_deny_warnings": true,
+    "failed": 0,
+    "ignored": 2,
+    "passed": 1648
+  },
+  "duplicate_check": 16,
+  "external_clients": [
+    {
+      "binding": "2.0.11.0",
+      "deprecation_warning": false,
+      "passed": 11
+    },
+    {
+      "binding": "2.1.3.0",
+      "deprecation_warning": true,
+      "passed": 11
+    }
+  ],
+  "format": true,
+  "integrated_revision": "fd78133cce8ba9a1744ac839822e850133b8a991",
+  "integrated_rt_engine": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 852
+  },
+  "kit_sha256": "1679898feacd94f42da75908307b6e532325a430e11e97d66175615f43d3f8f9",
+  "kit_smoke": 4,
+  "ordinary": {
+    "clippy_deny_warnings": true,
+    "failed": 0,
+    "ignored": 2,
+    "passed": 1640
+  },
+  "protocol": 18,
+  "restored_commit": "9771c164ebc2413748a3b7385199922d73391df1",
+  "restored_rt_engine": {
+    "failed": 0,
+    "ignored": 0,
+    "passed": 851
+  },
+  "scored": 32,
+  "timings": {
+    "cycles_per_cell": 500000,
+    "policies": 3,
+    "rounds": 12,
+    "scenarios": 3,
+    "unexpected_expirations": 0,
+    "warmup_rounds": 1
+  }
+}
