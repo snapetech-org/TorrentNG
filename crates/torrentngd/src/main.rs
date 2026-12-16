@@ -701,12 +701,9 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         unsafe { libc::malloc_trim(0) };
     }
 
-    // Only before the API starts serving. No timer or per-transfer reclaim.
+    // The optional seed profile also covers the first import and verification.
     #[cfg(target_os = "linux")]
-    if std::env::var("TNG_DAEMON_TEXT_RECLAIM").as_deref() == Ok("1") {
-        let released = startup_pages::release().unwrap_or(false);
-        info!(component = "startup", released, "executable text reclaim");
-    }
+    startup_pages::configure(&registry).await;
 
     let listener = match tokio::net::TcpListener::bind(api_addr)
         .await

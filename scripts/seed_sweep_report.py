@@ -271,6 +271,9 @@ def report(rows, candidate, labels, repeats, cases):
         text_reclaim = row.get("text_reclaim", False)
         if type(text_reclaim) is not bool or (text_reclaim and identity[1] != "torrentngd"):
             raise ValueError("Invalid executable page reclaim treatment")
+        seed_reclaim = row.get("seed_reclaim", False)
+        if type(seed_reclaim) is not bool or (seed_reclaim and not text_reclaim):
+            raise ValueError("Seed reclaim requires startup text reclaim")
         lazy_qbit = row.get("lazy_qbit", False)
         if type(lazy_qbit) is not bool or (lazy_qbit and identity[1] != "torrentngd"):
             raise ValueError("Invalid deferred qBittorrent route setting")
@@ -280,7 +283,7 @@ def report(rows, candidate, labels, repeats, cases):
         confirm_slow = row.get("confirm_slow", False)
         if type(confirm_slow) is not bool or (confirm_slow and not row.get("hybrid_nowait")):
             raise ValueError("Slow hit confirmation requires hybrid scatter reads")
-        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api, confirm_slow, text_reclaim)
+        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api, confirm_slow, text_reclaim, seed_reclaim)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]

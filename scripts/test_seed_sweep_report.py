@@ -258,6 +258,21 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_seed_reclaim_requires_startup_reclaim_throughout(self):
+        rows = sample()
+        clients = [r for r in rows if r["client"] == "new"]
+        for r in clients:
+            r.update(text_reclaim=True, seed_reclaim=True)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(text_reclaim=False), dict(seed_reclaim=1)):
+            clients[0].update(text_reclaim=True, seed_reclaim=True)
+            clients[0].update(change)
+            with self.assertRaisesRegex(ValueError, "Seed reclaim"):
+                sweep.report(rows, "new", ["old", "new"], 10, [1])
+        del clients[0]["seed_reclaim"]
+        with self.assertRaisesRegex(ValueError, "Client changed"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_turn_round_is_distinct_from_single_turn_deadlines(self):
         rows = sample()
         for r in rows:

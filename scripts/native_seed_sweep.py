@@ -602,7 +602,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
     if label in args.lazy_qbit:
         env["TNG_DAEMON_LAZY_QBIT"] = "1"
     if label in args.text_reclaim:
-        env["TNG_DAEMON_TEXT_RECLAIM"] = "1"
+        env["TNG_DAEMON_TEXT_RECLAIM"] = "seed" if label in args.seed_reclaim else "1"
     if label in args.trim_startup:
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
     if label in args.scatter:
@@ -721,6 +721,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
                     merge_prefetch=label in args.merge_prefetch, window_prefetch=label in args.window_prefetch,
                     demand_prefetch=label in args.demand_prefetch, text_reclaim=label in args.text_reclaim,
+                    seed_reclaim=label in args.seed_reclaim,
                     reuse_prefetch=label in args.reuse_prefetch,
                     refill_wait=label in args.refill_wait, overlap_refill=label in args.overlap_refill,
                     rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
@@ -839,6 +840,8 @@ def main():
                    help="Merge overlapping hints and read adjacent misses directly into their wire slots")
     p.add_argument("--text-reclaim", action="append", default=[],
                    help="Release clean executable pages once after daemon setup on Linux")
+    p.add_argument("--seed-reclaim", action="append", default=[],
+                   help="Allow one more text release after initial seed verification on Linux")
     p.add_argument("--demand-prefetch", action="append", default=[],
                    help="Track local region reuse only after a worker cache miss")
     p.add_argument("--reuse-prefetch", action="append", default=[],
@@ -977,6 +980,8 @@ def main():
         p.error("Reuse and demand prefetch need groups of eight, check --scatter for that client")
     if set(args.feedback_prefetch) - set(args.hybrid_nowait + args.scatter_nowait):
         p.error("--feedback-prefetch requires --scatter-nowait or --hybrid-nowait on the same client")
+    if set(args.seed_reclaim) - set(args.text_reclaim):
+        p.error("--seed-reclaim requires --text-reclaim on the same client")
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
                   + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait + args.overlap_refill + args.window_progress
                   + args.demand_prefetch + args.text_reclaim

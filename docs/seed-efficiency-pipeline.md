@@ -282,6 +282,23 @@ settings, including one startup request to discard clean executable pages
 for both workloads. The older `--tuned` switch only requests that on
 `warm`. Use `--baseline` alone for this comparison. It requires rTorrent.
 
+### Isolate code used for the initial import
+
+On Linux, `TNG_DAEMON_TEXT_RECLAIM=seed` includes the initial release
+from `=1` and allows one further release after the first seed becomes
+ready. For a controlled comparison pass `--text-reclaim old --text-reclaim new
+--seed-reclaim new` to `native_seed_sweep.py` with both labels pointing
+at the same build. Include a separate measurement during verification.
+The peak during transfer excludes earlier setup.
+
+Sessions already seeding at startup skip the additional work. A new
+session watches aggregate counters for at most 30 seconds and 64
+observations. When a seed is ready and checking has finished, any active
+download or pending metadata cancels the attempt. A blocking worker
+rechecks the existing Linux safeguards before asking the kernel to drop
+clean private executable pages. Rechecks and later torrents cannot
+rearm it. Future use of that code may incur page faults.
+
 ### Test upload turn deadlines
 
 Add `--turn-deadline` to the local comparison command to try
