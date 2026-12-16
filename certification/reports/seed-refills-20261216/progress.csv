@@ -1,0 +1,17 @@
+arm,view,paused,window_progress,initial_report_ms,limited_report_ms,uploaded
+packed,compat,False,False,40.889,750.896,65536
+packed,compat,False,True,204.176,751.024,65536
+packed,compat,True,False,617.027,755.852,65536
+packed,compat,True,True,204.552,754.305,65536
+round,compat,False,False,406.009,751.598,65536
+round,compat,False,True,202.983,753.023,65536
+round,compat,True,False,137.587,752.926,65536
+round,compat,True,True,204.235,751.943,65536
+packed,native,False,False,31.51,0.902,65536
+packed,native,False,True,204.108,0.66,65536
+packed,native,True,False,31.111,0.669,65536
+packed,native,True,True,202.905,0.713,65536
+round,native,False,False,37.125,0.964,65536
+round,native,False,True,204.337,0.677,65536
+round,native,True,False,30.214,0.737,65536
+round,native,True,True,201.683,0.575,65536

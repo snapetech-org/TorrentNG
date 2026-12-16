@@ -1,0 +1,7 @@
+arm,trial,grant_deadlines,grant_requests,grant_retries,grant_signals,grant_waits,lowat_armed,lowat_expired,lowat_interrupted,lowat_ready,lowat_unsupported,receive_polls,receive_wakes,turns,frames,writes,refill_waits
+base,1,253,279,512,259,255,241,32,0,209,0,1926,443,279,4096,279,248
+clock,1,284,320,297,13,277,240,28,0,212,0,2452,649,320,4096,320,246
+round,1,121,322,299,178,273,228,39,0,189,0,2337,666,322,4096,322,245
+round,2,100,273,278,178,258,231,65,2,164,0,2612,853,273,4096,273,245
+base,2,259,284,522,263,264,239,48,0,191,0,2209,556,284,4096,284,248
+clock,2,251,297,279,28,260,234,34,1,199,0,2328,604,297,4096,297,246

@@ -5,6 +5,17 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 16 shared refills and progress reporting
+
+The [247-session study](seed-refills-20261216.md) found a 35.6% CPU
+saving from combining shared refills and wider progress reports on
+two executable copies. The same-file retest reversed that result.
+Shared refills alone won three of four CPU pairs against selective
+wakeups but used 13.6% more total CPU. Keep both switches experimental.
+rTorrent won CPU and peak PSS in every final capped round. TorrentNG
+had lower worst-peer p99 in every round, with medians of 170–201 ms
+versus 983 ms. Worker handoffs after slow cache hits merit further tests.
+
 ## December 16 queue admission and upload deadlines
 
 The [107-session comparison](seed-turns-20261216.md) found 42.1%
