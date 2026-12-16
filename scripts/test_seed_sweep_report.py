@@ -258,6 +258,24 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_turn_round_is_distinct_from_single_turn_deadlines(self):
+        rows = sample()
+        for r in rows:
+            if r["client"] == "new":
+                r.update(next_turn=True, turn_round=True)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(next_turn=False), dict(turn_round=1), dict(turn_deadline=True),
+                       dict(kind="rtorrent"), dict(paced=True)):
+            broken = copy.deepcopy(rows)
+            for r in broken:
+                if r["client"] == "new":
+                    r.update(change)
+            with self.assertRaisesRegex(ValueError, "Selective turn"):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+        del next(r for r in rows if r["client"] == "new")["turn_round"]
+        with self.assertRaisesRegex(ValueError, "Client changed"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_turn_deadline_requires_a_stable_selective_native_waiter(self):
         rows = sample()
         for r in rows:

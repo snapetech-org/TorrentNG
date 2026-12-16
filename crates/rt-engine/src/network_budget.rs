@@ -104,7 +104,7 @@ impl GlobalNetworkBudget {
             changed: RateLimitCancellation::default(),
             demand_changes: Mutex::new(HashMap::new()),
             turn_signals: None,
-            turn_deadline: false,
+            turn_deadline: None,
             next_torrent: AtomicU64::new(1),
             next_demand: AtomicU64::new(1),
         });
@@ -115,9 +115,13 @@ impl GlobalNetworkBudget {
             changed: RateLimitCancellation::default(),
             demand_changes: Mutex::new(HashMap::new()),
             turn_signals: (pace_upload_batches == UploadPacing::Auto
-                && matches!(turn_wake.as_deref(), Ok("next" | "deadline")))
+                && matches!(turn_wake.as_deref(), Ok("next" | "deadline" | "round")))
             .then(Mutex::default),
-            turn_deadline: turn_wake.as_deref() == Ok("deadline"),
+            turn_deadline: match turn_wake.as_deref() {
+                Ok("deadline") => Some(TurnTiming::Single),
+                Ok("round") => Some(TurnTiming::Round),
+                _ => None,
+            },
             next_torrent: AtomicU64::new(1),
             next_demand: AtomicU64::new(1),
         });
@@ -1027,6 +1031,12 @@ enum GrantWake {
     Next(u64, Option<TurnDeadline>),
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TurnTiming {
+    Single,
+    Round,
+}
+
 struct TurnDeadline {
     policy: u64,
     blocks: usize,
@@ -1075,7 +1085,7 @@ struct HierarchicalRateService {
     changed: RateLimitCancellation,
     demand_changes: Mutex<HashMap<TorrentKey, RateLimitCancellation>>,
     turn_signals: Option<Mutex<HashMap<u64, Arc<TurnSignal>>>>,
-    turn_deadline: bool,
+    turn_deadline: Option<TurnTiming>,
     next_torrent: AtomicU64,
     next_demand: AtomicU64,
 }
@@ -1164,10 +1174,13 @@ impl HierarchicalRateService {
         }
         if self.turn_signals.is_some() && pacing == UploadPacing::Auto {
             if let Some((demand, blocks)) = tree.next_parked_turn(peer) {
-                let hint = self.turn_deadline.then(|| TurnDeadline {
+                let hint = self.turn_deadline.map(|timing| TurnDeadline {
                     policy: self.changed.generation(),
                     blocks,
-                    until: tree.next_turn_funded_at(peer.torrent, blocks),
+                    until: match timing {
+                        TurnTiming::Single => tree.next_turn_funded_at(peer.torrent, blocks),
+                        TurnTiming::Round => tree.next_round_funded_at(peer.torrent, blocks),
+                    },
                 });
                 return GrantWake::Next(demand, hint);
             }
@@ -1524,7 +1537,7 @@ impl RateDemandGuard<'_> {
         // Keep the original cancellation, policy and demand listeners
         // armed in the enclosing select. A signal never grants access.
         // After the timer or any interruption the owner retries the tree.
-        if self.scheduler.turn_deadline {
+        if self.scheduler.turn_deadline.is_some() {
             if let Some(until) = signal.take_deadline(policy, lengths) {
                 let delay = until.saturating_sub(self.scheduler.now());
                 if delay != 0 {
@@ -1731,81 +1744,100 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn funding_handoff_skips_one_retry_but_never_grants_or_delays_interrupts() {
         use crate::upload_probe::UploadProbe;
-        for event in ["deadline", "cancel", "unlimit", "refund", "remove"] {
-            let mut budget = GlobalNetworkBudget::new(4, None, None);
-            budget.pace_upload_batches = UploadPacing::Auto;
-            budget.upload_tree = Arc::new(HierarchicalRateService {
-                tree: Mutex::new(RateTree::new(None, 0)),
-                auto_turns: AtomicBool::new(false),
-                origin: Instant::now(),
-                changed: RateLimitCancellation::default(),
-                demand_changes: Mutex::default(),
-                turn_signals: Some(Mutex::default()),
-                turn_deadline: true,
-                next_torrent: AtomicU64::new(1),
-                next_demand: AtomicU64::new(1),
-            });
-            let torrent = budget.new_transfer_torrent_key();
-            budget.register_upload_torrent(torrent, None);
-            let a = rate_peer(torrent, 0);
-            let b = rate_peer(torrent, 1);
-            budget.register_transfer_peer(a);
-            budget.register_transfer_peer(b);
-            budget.set_upload_limit(Some(16 << 20));
-            let cancel = RateLimitCancellation::default();
-            let probe = UploadProbe::default();
-            let mut first = Box::pin(budget.acquire_upload_batch(a, &[16384; 16], &cancel, 0));
-            let mut next = Box::pin(budget.acquire_upload_batch_observed(
-                b,
-                &[16384; 16],
-                &cancel,
-                0,
-                Some(&probe),
-            ));
-            assert!(futures::poll!(&mut first).is_pending());
-            assert!(futures::poll!(&mut next).is_pending());
-            let mut grant = first.await.unwrap().unwrap();
-            let now = Instant::now();
-            assert!(futures::poll!(&mut next).is_pending());
-            assert_eq!(probe.retries.load(Ordering::Relaxed), 0);
-            if event != "refund" {
-                grant.record_transferred(grant.bytes());
-            }
-            drop(grant);
-            match event {
-                "cancel" => cancel.cancel(),
-                "unlimit" => budget.set_upload_limit(None),
-                "remove" => budget.upload_tree.remove_peer(b),
-                "deadline" => {
-                    tokio::time::advance(Duration::from_millis(12)).await;
-                    assert!(futures::poll!(&mut next).is_pending());
+        for timing in [TurnTiming::Single, TurnTiming::Round] {
+            for event in ["deadline", "cancel", "unlimit", "refund", "remove"] {
+                let mut budget = GlobalNetworkBudget::new(4, None, None);
+                budget.pace_upload_batches = UploadPacing::Auto;
+                budget.upload_tree = Arc::new(HierarchicalRateService {
+                    tree: Mutex::new(RateTree::new(None, 0)),
+                    auto_turns: AtomicBool::new(false),
+                    origin: Instant::now(),
+                    changed: RateLimitCancellation::default(),
+                    demand_changes: Mutex::default(),
+                    turn_signals: Some(Mutex::default()),
+                    turn_deadline: Some(timing),
+                    next_torrent: AtomicU64::new(1),
+                    next_demand: AtomicU64::new(1),
+                });
+                let torrent = budget.new_transfer_torrent_key();
+                budget.register_upload_torrent(torrent, None);
+                let a = rate_peer(torrent, 0);
+                let b = rate_peer(torrent, 1);
+                budget.register_transfer_peer(a);
+                budget.register_transfer_peer(b);
+                let c = rate_peer(torrent, 2);
+                if timing == TurnTiming::Round {
+                    budget.register_transfer_peer(c);
                 }
-                _ => {}
+                budget.set_upload_limit(Some(16 << 20));
+                let cancel = RateLimitCancellation::default();
+                let probe = UploadProbe::default();
+                let mut first = Box::pin(budget.acquire_upload_batch(a, &[16384; 16], &cancel, 0));
+                let mut next = Box::pin(budget.acquire_upload_batch_observed(
+                    b,
+                    &[16384; 16],
+                    &cancel,
+                    0,
+                    Some(&probe),
+                ));
+                assert!(futures::poll!(&mut first).is_pending());
+                assert!(futures::poll!(&mut next).is_pending());
+                let mut last = Box::pin(budget.acquire_upload_batch(c, &[16384; 16], &cancel, 0));
+                if timing == TurnTiming::Round {
+                    assert!(futures::poll!(&mut last).is_pending());
+                }
+                let mut grant = first.await.unwrap().unwrap();
+                let now = Instant::now();
+                assert!(futures::poll!(&mut next).is_pending());
+                assert_eq!(probe.retries.load(Ordering::Relaxed), 0);
+                if event != "refund" {
+                    grant.record_transferred(grant.bytes());
+                }
+                drop(grant);
+                match event {
+                    "cancel" => cancel.cancel(),
+                    "unlimit" => budget.set_upload_limit(None),
+                    "remove" => budget.upload_tree.remove_peer(b),
+                    "deadline" => {
+                        tokio::time::advance(Duration::from_millis(12)).await;
+                        assert!(futures::poll!(&mut next).is_pending());
+                    }
+                    _ => {}
+                }
+                let result = next.await;
+                if event == "remove" {
+                    assert!(result.is_err());
+                } else if event == "cancel" {
+                    assert!(result.unwrap().is_none());
+                } else {
+                    // Removing the cap restores ordinary batching. With a
+                    // third waiter, fairness admits exactly one block.
+                    let expected = if event == "unlimit" && timing == TurnTiming::Round {
+                        16384
+                    } else {
+                        1 << 18
+                    };
+                    assert_eq!(result.unwrap().unwrap().bytes(), expected, "{event}");
+                    assert_eq!(probe.retries.load(Ordering::Relaxed), 1);
+                }
+                if event == "deadline" {
+                    let lower = if timing == TurnTiming::Round { 29 } else { 14 };
+                    assert!(now.elapsed() >= Duration::from_millis(lower));
+                    assert_eq!(probe.deadlines.load(Ordering::Relaxed), 1);
+                } else {
+                    assert_eq!(now.elapsed(), Duration::ZERO, "{event}");
+                }
+                drop(last);
+                assert!(budget.upload_tree.lock_tree().waiting_peers(8).is_empty());
+                assert!(budget
+                    .upload_tree
+                    .turn_signals
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .is_empty());
             }
-            let result = next.await;
-            if event == "remove" {
-                assert!(result.is_err());
-            } else if event == "cancel" {
-                assert!(result.unwrap().is_none());
-            } else {
-                assert_eq!(result.unwrap().unwrap().bytes(), 1 << 18);
-                assert_eq!(probe.retries.load(Ordering::Relaxed), 1);
-            }
-            if event == "deadline" {
-                assert!(now.elapsed() >= Duration::from_millis(14));
-                assert_eq!(probe.deadlines.load(Ordering::Relaxed), 1);
-            } else {
-                assert_eq!(now.elapsed(), Duration::ZERO, "{event}");
-            }
-            assert!(budget.upload_tree.lock_tree().waiting_peers(8).is_empty());
-            assert!(budget
-                .upload_tree
-                .turn_signals
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .is_empty());
         }
     }
 
@@ -1820,7 +1852,7 @@ mod tests {
             changed: RateLimitCancellation::default(),
             demand_changes: Mutex::default(),
             turn_signals: Some(Mutex::default()),
-            turn_deadline: false,
+            turn_deadline: None,
             next_torrent: AtomicU64::new(1),
             next_demand: AtomicU64::new(1),
         });

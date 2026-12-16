@@ -1178,6 +1178,23 @@ impl RateTree {
             .max(local.funded_at(bytes, local.last))
     }
 
+    /// Called only for an unambiguous automatic handoff. If the next
+    /// group needs a timer anyway, up to three parked peers can share the
+    /// refill. Keep immediately funded work immediate. No credit, ordering
+    /// or per-peer group size changes, even when a peer leaves early.
+    pub(crate) fn next_round_funded_at(&self, torrent: TorrentKey, group: usize) -> Nanos {
+        let node = &self.torrents[&torrent];
+        let single = self.next_turn_funded_at(torrent, group);
+        let turns = node.change_waiters.min(3);
+        if turns < 2 || single <= self.global.last.max(node.bucket.last) {
+            return single;
+        }
+        // Each automatic turn fits in 1/64 second of both rates, within
+        // the buckets' 100 ms capacity. Bound added delay independently.
+        self.next_turn_funded_at(torrent, group * turns)
+            .min(single.saturating_add(31_250_000))
+    }
+
     /// Whether progress in `torrent` should notify parked fairness waiters.
     pub fn has_change_waiters(&self, torrent: TorrentKey) -> bool {
         self.torrents
@@ -1353,6 +1370,33 @@ mod tests {
                 (tree.global.credit, tree.torrents[&p.torrent].bucket.credit)
             );
             assert!(tree.next_wake().is_none());
+        }
+    }
+
+    #[test]
+    fn round_hint_only_delays_unfunded_work_and_stays_inside_both_buckets() {
+        for (global, local) in [(16, 32), (32, 16)] {
+            let mut tree = RateTree::new(None, 0);
+            let p = peer(1, 0);
+            tree.add_torrent(p.torrent, None, 0);
+            tree.set_global_limit(Some(global << 20), 0);
+            tree.set_torrent_limit(p.torrent, Some(local << 20), 0);
+            tree.add_peer(p, 1);
+            for n in 1..=3 {
+                let q = peer(1, n as u32);
+                tree.add_peer(q, 1);
+                tree.set_waiting_for(q, WaitOwner::Demand(n), CHANGE_ONLY_WAKE);
+                assert_eq!(tree.next_round_funded_at(p.torrent, 16), n * 15_625_000);
+            }
+            assert_eq!(tree.global.credit, 0);
+            assert_eq!(tree.torrents[&p.torrent].bucket.credit, 0);
+            tree.global.refill(15_625_000);
+            tree.torrents
+                .get_mut(&p.torrent)
+                .unwrap()
+                .bucket
+                .refill(15_625_000);
+            assert_eq!(tree.next_round_funded_at(p.torrent, 16), 15_625_000);
         }
     }
 

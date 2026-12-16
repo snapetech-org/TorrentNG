@@ -122,7 +122,7 @@ def trial(args, root):
     if args.scatter is not None:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter)
     if args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = "deadline" if args.turn_deadline else "next"
+        env["TNG_UPLOAD_TURN_WAKE"] = "round" if args.turn_round else ("deadline" if args.turn_deadline else "next")
     if args.rcvlowat is not None:
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
     # At 8 MiB/s two peers earn eight blocks per paced group. Each
@@ -156,7 +156,7 @@ def trial(args, root):
             raise RuntimeError("Bad hash or unexpected daemon exit")
         return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
                     scatter=args.scatter, overlap_refill=args.overlap_refill, window_progress=args.window_progress, refill_waits=waits,
-                    next_turn=args.next_turn, turn_deadline=args.turn_deadline, rcvlowat=args.rcvlowat, wake_stats=counters,
+                    next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, rcvlowat=args.rcvlowat, wake_stats=counters,
                     binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
     finally:
         child.terminate()
@@ -180,6 +180,8 @@ if __name__ == "__main__":
     parser.add_argument("--window", type=int, choices=(WINDOW, 96), default=WINDOW,
                         help="Use 96 requests to exercise refills above the shallow queue limit")
     turns = parser.add_mutually_exclusive_group()
+    turns.add_argument("--turn-round", action="store_true",
+                       help="Allow up to three parked upload turns to share one refill")
     turns.add_argument("--turn-deadline", action="store_true",
                        help="Pass a refill deadline to the eligible automatic upload waiter")
     turns.add_argument("--next-turn", action="store_true",
@@ -191,7 +193,7 @@ if __name__ == "__main__":
     parser.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
     options = parser.parse_args()
-    options.next_turn |= options.turn_deadline
+    options.next_turn |= options.turn_deadline or options.turn_round
     options.daemon = options.daemon.resolve(strict=True)
     if not 0 <= options.seed < 2**64:
         parser.error("Seed must be an unsigned 64-bit integer")

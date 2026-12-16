@@ -233,8 +233,9 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Invalid peer handoff mode")
         next_turn = row.get("next_turn", False)
         turn_deadline = row.get("turn_deadline", False)
-        if (type(next_turn) is not bool or type(turn_deadline) is not bool
-                or (turn_deadline and not next_turn)
+        turn_round = row.get("turn_round", False)
+        if (type(next_turn) is not bool or type(turn_deadline) is not bool or type(turn_round) is not bool
+                or (turn_round and turn_deadline) or ((turn_deadline or turn_round) and not next_turn)
                 or (next_turn and (identity[1] != "torrentngd" or any(identity[3:6])))):
             raise ValueError("Selective turn wake requires automatic TorrentNG pacing")
         refill_wait = row.get("refill_wait", False)
@@ -249,7 +250,7 @@ def report(rows, candidate, labels, repeats, cases):
         window_progress = row.get("window_progress", False)
         if type(window_progress) is not bool or (window_progress and identity[1] != "torrentngd"):
             raise ValueError("Invalid TorrentNG upload progress policy")
-        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress)
+        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8, 16)
                                     or identity[1] != "torrentngd"):
