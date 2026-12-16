@@ -343,6 +343,26 @@ identical tuning. The live refill, stall and trace scripts take
 request seed and compare worst-peer p99 as well as rate, CPU per GiB
 and sampled peak proportional memory.
 
+### Check live seed accounting
+
+Run the following twice, adding `--qbit-snapshot` on the second run
+to check the compatibility API. Use an empty scratch location on
+executable storage. Every case uses a new private daemon and fixture.
+
+```sh
+mkdir -p target/accounting
+python3 scripts/native_seed_progress_control.py target/my-packed-build/torrentngd target/accounting
+```
+
+The peer requests one verified block at a time. The probe waits for
+an initial notification, adds an idle limit, removes it and checks
+the exact total after a disconnect or a zero-minute seed limit.
+Timers and request scheduling can add latency to either observation.
+Only native torrent detail reads the live registry. The compatibility
+list can reuse its snapshot for 750 ms, so it can report a later time
+even if the actor has already processed the bytes. The probe does
+not infer ratio enforcement for an imported seed with zero downloads.
+
 ### PGO and code placement
 
 The code-placement experiment uses LLVM BOLT to learn a function order and LLD
