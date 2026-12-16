@@ -324,6 +324,33 @@ the median of the current/previous peak PSS ratios paired by round.
 The optional `--max-build-ratio` checks only that ratio. It can fail
 even when the limit against rTorrent passes, or vice versa.
 
+### Compare upload wake timing at a fixed memory profile
+
+To test a change in wake timing, keep the saved executable and run
+the current packed file twice per round. The two processes run in
+separate slots in the balanced launch order. Only the wake mode changes.
+The saved build and rTorrent each run once per round.
+
+```sh
+python3 scripts/compare_compact_seed.py target/my-packed-build --baseline \
+  --reference-build target/saved-packed-build --workload capped --group-blocks 8 \
+  --candidate-wake round --rtorrent /usr/bin/rtorrent --output /var/tmp/seed-wake \
+  --cpu-steal --device-counters --max-pss-mib 10.64 --max-pss-ratio 1.02 --max-build-ratio 1.02
+```
+
+Here `selective` and `reference` use `next`. The memory checks apply
+to `compact`, which uses `round` or, with `--candidate-wake deadline`,
+a single refill deadline. Use a current build that implements the
+selected timing at the requested width. The runner checks the binary
+hash and process settings. It cannot detect a daemon ignoring a flag.
+The `runtime_by_client` field records each launch profile. Compare both
+paired CPU ratios and `aggregate_cpu_s_gib`, which divides total payload
+CPU by total delivered GiB and includes costly outliers. Repeat with
+`--workload warm` and `--workload evicted` in fresh output directories
+to check the uncapped path. Adjust or omit the absolute limit for
+those workloads. The evicted test drops payload file pages before
+each transfer and records residency at the 4 MiB checkpoint.
+
 ### Try a single probe during a slow read pause
 
 For an experimental Linux arm, combine `--retry-slow LABEL` with

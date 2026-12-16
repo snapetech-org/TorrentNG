@@ -743,6 +743,56 @@ class LocalComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "compact executable"):
             compare.compare(args)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
+    def test_candidate_wake_shares_compact_file_and_checks_both_policies(self):
+        from argparse import Namespace
+        args = Namespace(build=self.root, baseline=True, repeats=4, tuned=False, candidate_wake="round",
+                         workload="evicted", turn_deadline=False, round_progress=False, group_blocks=8,
+                         compare_wakes=None, cpu_steal=False, device_counters=False,
+                         rtorrent=self.root / "rtorrent")
+        with self.assertRaisesRegex(ValueError, "needs --reference-build"):
+            compare.compare(args)
+        self.manifest["link"] = "ordered-relr"
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+        args.reference_build = self.root
+        args.rtorrent.write_bytes(b"rt")
+        args.rtorrent.chmod(0o700)
+
+        def drift(cmd, check):
+            copies = {arg.split("=")[0]: Path(arg.split(":", 1)[1]) for arg in cmd if "=torrentngd:" in arg}
+            self.assertEqual(set(copies), {"selective", "compact", "reference"})
+            self.assertTrue(copies["compact"].samefile(copies["selective"]))
+            self.assertFalse(copies["compact"].samefile(copies["reference"]))
+            self.assertEqual(cmd[cmd.index("--case") + 1], "11")
+            self.assertEqual(cmd[cmd.index("--read-checkpoint-mib") + 1], "4")
+            self.assertEqual([cmd[i+1] for i, arg in enumerate(cmd) if arg == "--next-turn"],
+                             ["selective", "reference"])
+            self.assertEqual([cmd[i+1] for i, arg in enumerate(cmd) if arg == "--turn-" + args.candidate_wake],
+                             ["compact"])
+            self.assertEqual(cmd.count("--text-reclaim"), 3)
+            env = compare.seed_profile(8)[1]
+            if wrong != "compact":
+                env["TNG_UPLOAD_TURN_WAKE"] = args.candidate_wake
+            row = dict(client=wrong, binary_sha256=self.manifest["sha256"], runtime_overrides=env)
+            (args.output / "raw.jsonl").write_text(json.dumps(row))
+
+        with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
+                patch.object(compare, "find_spec", return_value=True), \
+                patch.object(compare.subprocess, "run", side_effect=drift):
+            for wake in ("round", "deadline"):
+                args.candidate_wake = wake
+                for wrong in ("selective", "compact", "reference"):
+                    args.output = self.root / (wake + wrong)
+                    with self.subTest(wake=wake, wrong=wrong), self.assertRaisesRegex(ValueError, "runtime profile"):
+                        compare.compare(args)
+
+    def test_aggregate_cpu_counts_expensive_runs(self):
+        rows = [dict(client="compact", cpu_ns=n*10**9, bytes=1 << 30) for n in (1, 1, 10)]
+        rows.append(dict(client="rt", cpu_ns=6*10**9, bytes=2 << 30))
+        self.assertEqual(compare.aggregate_cpu(rows, ("compact", "rt")), {"compact": 4.0, "rt": 3.0})
+        with self.assertRaisesRegex(ValueError, "Missing payload CPU"):
+            compare.aggregate_cpu(rows, ("reference",))
+
     def test_saved_build_limit_is_independent_of_rtorrent(self):
         from argparse import Namespace
         args = Namespace(repeats=4, round_progress=False, baseline=True, max_build_ratio=1.02)

@@ -19,7 +19,7 @@ from seed_efficiency_tools import sha256
 from seed_sweep_report import report
 
 
-CASES = {"short": 14, "capped": 17, "warm": 12}
+CASES = {"short": 14, "capped": 17, "warm": 12, "evicted": 11}
 SWEEP = Path(__file__).resolve().with_name("native_seed_sweep.py")
 
 
@@ -93,6 +93,19 @@ def baseline_memory(rows, metrics, labels, max_mib, max_ratio, max_build_ratio=N
     return memory
 
 
+def aggregate_cpu(rows, labels):
+    """Include costly rounds even if most of the paired ratios improved."""
+    totals = {}
+    for label in labels:
+        runs = [r for r in rows if r["client"] == label]
+        cpu = sum(r["cpu_ns"] for r in runs)
+        size = sum(r["bytes"] for r in runs)
+        if cpu <= 0 or size <= 0:
+            raise ValueError(f"Missing payload CPU or bytes for {label}")
+        totals[label] = cpu / 1e9 * (1 << 30) / size
+    return totals
+
+
 def compare(args):
     if not 1 <= args.repeats <= 100:
         raise ValueError("Use 1 to 100 rounds")
@@ -109,6 +122,9 @@ def compare(args):
     max_mib = getattr(args, "max_pss_mib", None)
     max_ratio = getattr(args, "max_pss_ratio", None)
     reference = getattr(args, "reference_build", None)
+    wake = getattr(args, "candidate_wake", None)
+    if wake is not None and (reference is None or wake not in ("round", "deadline")):
+        raise ValueError("--candidate-wake needs --reference-build and either round or deadline")
     max_build_ratio = getattr(args, "max_build_ratio", None)
     if reference is not None and not baseline:
         raise ValueError("--reference-build requires --baseline")
@@ -120,7 +136,7 @@ def compare(args):
     if baseline and (not args.rtorrent or args.repeats % 4 or args.tuned or isolate
                      or args.round_progress or args.compare_wakes or args.turn_deadline):
         raise ValueError("--baseline needs --rtorrent, a multiple of four rounds and no other tuning")
-    if isolate and (not args.tuned or args.workload == "warm" or args.repeats % 4):
+    if isolate and (not args.tuned or args.workload in ("warm", "evicted") or args.repeats % 4):
         raise ValueError("--isolate-refills needs --tuned, a capped workload and a multiple of four rounds")
     paths, manifest = check_build(args.build)
     hashes = {"ordinary": manifest["ordinary_sha256"], "compact": manifest["sha256"]}
@@ -137,6 +153,13 @@ def compare(args):
             paths["reference"] = old["compact"]
             hashes["reference"] = old_manifest["sha256"]
             profiled_labels.add("reference")
+            if wake:
+                # One file, two wake modes. The reference always retains
+                # its original selective policy, even on older builds.
+                paths = {"selective": paths["compact"], "compact": paths["compact"],
+                         "reference": paths["reference"]}
+                hashes = {k: hashes["compact" if k == "selective" else k] for k in paths}
+                profiled_labels = set(paths)
     if isolate:
         candidate = "round"
         labels = ["base", "round", "pack"] if args.rtorrent else ["base", "round", "pack", "window"]
@@ -171,12 +194,17 @@ def compare(args):
         cmd.append("--balanced-pairs")
     if args.device_counters:
         cmd.append("--device-counters")
-    if case == CASES["warm"]:
+    if case in (CASES["warm"], CASES["evicted"]):
         cmd.extend(["--read-checkpoint-mib", "4"])
+    expected_env = {k: overrides.copy() if k in profiled_labels else {} for k in paths}
+    if wake:
+        expected_env["compact"]["TNG_UPLOAD_TURN_WAKE"] = wake
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         prepared = {}
         for label, source in paths.items():
             slot = "shared" if isolate and label != "rt" else label
+            if wake and label == "selective":
+                slot = "compact"
             if baseline and label == "stock":
                 # Both ordinary treatments should see the same executable
                 # page cache. Only one process runs at a time.
@@ -188,11 +216,11 @@ def compare(args):
             exe, digest = prepared[slot]
             if digest != hashes[label]:
                 raise ValueError(f"{label} changed while preparing the run")
-            deadline = args.turn_deadline or label == "deadline"
+            deadline = args.turn_deadline or label == "deadline" or (label == "compact" and wake == "deadline")
             tuned = args.tuned or (baseline and label in profiled_labels)
             cmd.extend(client_options(label, exe, case, tuned, deadline,
                                       round_progress=args.round_progress and label != "rt",
-                                      turn_round=label in ("round", "pack"),
+                                      turn_round=label in ("round", "pack") or (label == "compact" and wake == "round"),
                                       window_progress=label in ("window", "pack"), group_blocks=group_blocks))
             if baseline and tuned and case != CASES["warm"]:
                 cmd.extend(["--text-reclaim", label])
@@ -206,13 +234,15 @@ def compare(args):
             raise ValueError("Sweep used an unexpected executable")
         native = row["client"] != "rt"
         combined = native and args.round_progress
-        deadline = native and (args.turn_deadline or row["client"] == "deadline")
+        candidate_wake = wake if row["client"] == "compact" else None
+        deadline = native and (args.turn_deadline or row["client"] == "deadline" or candidate_wake == "deadline")
         profiled = baseline and row["client"] in profiled_labels
-        if baseline and (row.get("runtime_overrides") != (overrides if profiled else {})
+        if baseline and (row.get("runtime_overrides") != expected_env[row["client"]]
                          or row.get("native_api") or row.get("peer_cache_mib") is not None):
             raise ValueError("Sweep departed from the requested runtime profile")
         selective = native and (profiled or args.tuned or deadline or row["client"] == "selective")
-        if (row.get("turn_round", False) is not (combined or row["client"] in ("round", "pack"))
+        shared = combined or row["client"] in ("round", "pack") or candidate_wake == "round"
+        if (row.get("turn_round", False) is not shared
                 or row.get("window_progress", False) is not (combined or row["client"] in ("window", "pack"))
                 or row.get("turn_deadline", False) is not deadline or row.get("next_turn", False) is not selective):
             raise ValueError("Unexpected wake mode or progress policy in compact comparison")
@@ -225,12 +255,20 @@ def compare(args):
                   device_counters=args.device_counters,
                   cpu_steal=args.cpu_steal)
     if baseline:
-        result.update(profile=profile, runtime_overrides=overrides,
+        result.update(profile=profile, runtime_overrides=expected_env["compact"],
                       profiles={label: profile if label in profiled_labels else "stock" for label in paths})
         result["memory"] = baseline_memory(rows, result["cases"][case], paths, max_mib, max_ratio, max_build_ratio)
+        result["aggregate_cpu_s_gib"] = aggregate_cpu(rows, paths)
+        print("Aggregate CPU-s/GiB  " + "  ".join(f"{k} {v:.3f}" for k, v in result["aggregate_cpu_s_gib"].items()))
         if reference is not None:
             result["reference_build"] = old_manifest
-            print(f"{profile} is active on both packed builds and the ordinary executable.")
+            if wake:
+                result.update(candidate_wake=wake, runtime_by_client=expected_env)
+                result["profiles"]["compact"] = f"{profile}+{wake}"
+                result["profile"] = result["profiles"]["compact"]
+                print(f"{profile} on both packed builds. Only compact uses {wake}.")
+            else:
+                print(f"{profile} is active on both packed builds and the ordinary executable.")
         else:
             print(f"{profile} uses the packed executable. Ordinary uses the same options. Stock is untuned.")
     summary = out / "results.json"
@@ -268,6 +306,9 @@ def main():
     parser.add_argument("--group-blocks", type=int, choices=(8, 16), help="storage and receive group size for --baseline")
     parser.add_argument("--reference-build", type=Path,
                         help="replace the stock arm with a saved packed build on the same --baseline profile")
+    parser.add_argument("--candidate-wake", choices=("round", "deadline"),
+                        help="with --baseline and --reference-build, replace ordinary with a selective "
+                             "control on the same packed file and change only compact's wake mode")
     parser.add_argument("--max-build-ratio", type=float,
                         help="upper limit for median paired compact/reference PSS with --reference-build")
     parser.add_argument("--max-pss-mib", type=float, help="upper limit for median compact peak PSS with --baseline")
