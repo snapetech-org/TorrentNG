@@ -1684,6 +1684,19 @@ impl RateDemandGuard<'_> {
                 if delay != 0 {
                     let timer = tokio::time::sleep(Duration::from_nanos(delay));
                     if self.scheduler.turn_deadline == Some(TurnTiming::Batch) {
+                        // Notify coalesces permits. The actual reservation
+                        // may already be present alongside an older hint.
+                        // A grant deposited after this check leaves a new
+                        // permit for the select below. Only the tree can
+                        // validate the grant when the owner resumes.
+                        if signals
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&self.demand_id)
+                            .is_some_and(|turn| turn.funded.is_some())
+                        {
+                            return false;
+                        }
                         tokio::select! {
                             _ = timer => return true,
                             _ = signal.ready.notified() => return false,
@@ -1896,6 +1909,78 @@ mod tests {
         }
         budget.set_upload_limit(Some(16 << 20));
         (budget, peers)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn funded_turn_ignores_a_coalesced_or_late_deadline() {
+        for hint_first in [true, false] {
+            let (budget, [a, _, _, _]) = batch_swarm();
+            let scheduler = &budget.upload_tree;
+            tokio::time::advance(Duration::from_millis(10)).await;
+            let initial = scheduler.available_credit_bytes(a);
+            let (Grant::Granted, Some(grant), REGULAR_BYTES) =
+                scheduler.lock_tree().try_payload_grant(
+                    a,
+                    None,
+                    REGULAR_BYTES,
+                    &REGULAR_GROUP,
+                    scheduler.now(),
+                    UploadPacing::Auto,
+                )
+            else {
+                panic!("expected a funded group")
+            };
+            let policy = scheduler.changed.generation();
+            let id = scheduler.new_demand_id();
+            let signal = Arc::new(TurnSignal::default());
+            scheduler
+                .turn_signals
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .insert(
+                    id,
+                    ParkedTurn {
+                        signal: signal.clone(),
+                        batch_peer: Some(a),
+                        funded: Some(grant),
+                    },
+                );
+            let mut owner = RateDemandGuard {
+                signal: Some(signal.clone()),
+                scheduler,
+                registered: true,
+                peer_id: a,
+                demand_id: id,
+            };
+            // Tree unlock precedes notification. An earlier grant's hint
+            // and the real reservation can arrive in either order before
+            // the owner polls Notify, which retains just one permit.
+            let until = scheduler.now() + 20_000_000;
+            let hint = Some(TurnDeadline {
+                policy,
+                blocks: UPLOAD_GROUP_BLOCKS,
+                until,
+                regular_until: until,
+            });
+            if hint_first {
+                signal.send(hint);
+                signal.send(None);
+            } else {
+                signal.send(None);
+                signal.send(hint);
+            }
+            let now = Instant::now();
+            assert!(
+                !owner
+                    .wait_for_turn(policy, &REGULAR_GROUP, UploadPacing::Auto)
+                    .await
+            );
+            assert_eq!(now.elapsed(), Duration::ZERO);
+            drop(owner);
+            assert_eq!(scheduler.available_credit_bytes(a), initial);
+        }
     }
 
     #[tokio::test(start_paused = true)]
