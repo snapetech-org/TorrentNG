@@ -1017,3 +1017,30 @@ the separate backend operation count, prepared slots allocated plus reused,
 and cache hits. The live probe requests fresh storage metrics after the
 clock and memory snapshots. Keep instrumentation identical across each
 comparison. Live and payload times have different boundaries.
+
+### Cold partial reads and disconnects
+
+Run the sparse probe on Linux with paths to two direct executables and a
+private scratch directory on a block device with diskstats. Pick the
+same CPUs for each client. Save each command's output separately.
+
+```sh
+python3 scripts/native_seed_sparse.py "$CANDIDATE" "$RTORRENT" "$DISK_ROOT" --client-cpus 1-4 --take 64
+python3 scripts/native_seed_sparse.py "$CANDIDATE" "$RTORRENT" "$DISK_ROOT" --client-cpus 1-4 --take 8
+```
+
+Each four-round rotation tries `extent`, `merge`, `window` and stock
+rTorrent in every position. The TorrentNG settings include eight-block
+groups, hybrid reads, one glibc arena and anonymous verification chunks.
+A peer sends 64 requests together, each for one 16 KiB block from a
+different 1 MiB piece of a cold 96 MiB payload. It closes after validating
+the selected number of responses byte for byte against the fixture.
+With `--take 8`, the sender may already have transmitted more data.
+The response order and verified bytes are recorded. The check does
+not require the same eight replies in the same order.
+
+Sender read bytes and device counters bracket the handshake through
+500 ms after disconnect. Divide by verified bytes to assess work per
+byte consumed. Device counts include other processes. The observation
+window can miss later activity. Keep these partial samples separate
+from completed full-file transfers and throughput comparisons.
