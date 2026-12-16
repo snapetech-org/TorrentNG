@@ -715,7 +715,9 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                 if args.handoff_stats:
                     log.seek(0)
                     handoff_stats = handoff_totals(log, peers, handoff)
-        return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
+        # Only overrides constructed from the sweep's options. Never record
+        # the inherited environment or the daemon's generated credentials.
+        return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"], runtime_overrides=env,
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
                     merge_prefetch=label in args.merge_prefetch, window_prefetch=label in args.window_prefetch,
                     demand_prefetch=label in args.demand_prefetch, text_reclaim=label in args.text_reclaim,

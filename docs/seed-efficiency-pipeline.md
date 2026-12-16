@@ -197,7 +197,9 @@ python3 scripts/build_compact_seed.py target/my-seed-build
 The output directory must be new. The command reuses Cargo dependencies
 under `target/seed-compact` and forces a fresh final link on every run.
 The training uses only the local training fixtures in the seed corpus.
-It needs temporary disk space for the two instrumented partitions.
+It instruments two partitions by default. If BOLT exhausts memory,
+try `--parts 4`. The smaller passes trade extra time and temporary disk
+space for lower peak build memory. The count must be between 1 and 16.
 The command removes the temporary planners and instrumented executables
 afterwards. It does not install, start or replace a service.
 
@@ -249,6 +251,36 @@ completed records in `raw.jsonl`. Only a complete, verified set produces
 `results.json`. Inspect the paired ratios and win counts as well as the
 individual medians. A ratio below one favors the compact build for CPU,
 peak PSS and request latency. Higher throughput is better.
+
+### Keep the low-memory seeding baseline comparable
+
+Use the same packed profile for the warm and capped headline comparisons.
+An experiment on a stock binary answers a separate question. Keep its
+memory numbers alongside the baseline. Include the build hashes, payload
+size, receiver count, cap and paired rTorrent result in each comparison.
+
+```sh
+python3 scripts/run_compact_seed.py target/my-packed-build --version
+python3 scripts/compare_compact_seed.py target/my-packed-build --baseline \
+  --workload warm --rtorrent /usr/bin/rtorrent --output /var/tmp/seed-baseline-warm
+python3 scripts/compare_compact_seed.py target/my-packed-build --baseline \
+  --workload capped --rtorrent /usr/bin/rtorrent --output /var/tmp/seed-baseline-cap
+```
+
+The launcher checks both hashes, requires the packed link and replaces
+itself with the daemon. Replace `--version` with the usual daemon arguments.
+It sets the nine options in
+[the profile](../scripts/run_compact_seed.py) before glibc starts.
+Other caller settings remain in effect. Use a clean environment for
+comparisons. The launcher leaves the installed service unchanged.
+
+The benchmark runs four private copies, one at a time, in balanced blocks
+of four rounds. `compact` and `ordinary` get the same profile. `stock` is
+another copy of the ordinary binary with no tuning. `rt` uses the supplied
+rTorrent. The runner checks the actual overrides against the launcher's
+settings, including one startup request to discard clean executable pages
+for both workloads. The older `--tuned` switch only requests that on
+`warm`. Use `--baseline` alone for this comparison. It requires rTorrent.
 
 ### Test upload turn deadlines
 

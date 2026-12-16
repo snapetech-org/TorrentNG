@@ -570,6 +570,17 @@ class CompactSeedTests(unittest.TestCase):
                                    TNG_LAYOUT_RELR="0"))
         self.assertEqual(source["TNG_LAYOUT_ORDER"], "old")
 
+    def test_compact_training_requires_exact_partition_count(self):
+        env = compact.training_env({"TNG_LAYOUT_TRAIN_PARTS": "2"}, self.pair,
+                                   "bolt", "merge", None, False, 4)
+        self.assertEqual(env["TNG_LAYOUT_TRAIN_PARTS"], "4")
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            compact.check_links(self.pair, False, 4)
+        for parts in (0, 17):
+            with self.assertRaisesRegex(ValueError, "training partitions"):
+                compact.build(self.root / "invalid", "bolt", "merge", parts=parts)
+        self.assertFalse((self.root / "invalid").exists())
+
     def test_publish_only_matching_daemons_and_remove_training_files(self):
         versions = ["torrentngd 1", "torrentngd 2"]
         drivers = []
@@ -630,6 +641,66 @@ class LocalComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare.check_build(self.root)
             exe.write_bytes(name.encode())
+
+    def test_profile_execs_only_a_matching_packed_binary(self):
+        import run_compact_seed as launcher
+        with patch.dict(os.environ, {"TNG_CONFIG": "user settings", "MALLOC_ARENA_MAX": "8"}), \
+                patch.object(os, "execve") as execute:
+            with self.assertRaisesRegex(ValueError, "pack-relocations"):
+                launcher.launch(self.root, [])
+            self.manifest["link"] = "ordered-relr"
+            (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+            launcher.launch(self.root, ["--config", "path with spaces"])
+            execute.assert_called_once()
+            exe, argv, env = execute.call_args.args
+            self.assertEqual(exe, str(self.root.resolve() / "torrentngd"))
+            self.assertEqual(argv, [exe, "--config", "path with spaces"])
+            self.assertEqual(env["TNG_CONFIG"], "user settings")
+            self.assertEqual(env["MALLOC_ARENA_MAX"], "1")
+            self.assertEqual(env["TNG_DAEMON_TEXT_RECLAIM"], "1")
+            self.assertEqual(os.environ["MALLOC_ARENA_MAX"], "8")
+            (self.root / "torrentngd").write_bytes(b"wrong")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                launcher.launch(self.root, [])
+            execute.assert_called_once()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
+    def test_profile_baseline_requires_balanced_packed_trial_and_runtime_evidence(self):
+        from argparse import Namespace
+        args = Namespace(build=self.root, baseline=True, repeats=4, tuned=False,
+                         workload="capped", turn_deadline=False, round_progress=False,
+                         compare_wakes=None, cpu_steal=False, device_counters=False,
+                         rtorrent=None, output=self.root / "trial")
+        with self.assertRaisesRegex(ValueError, "--rtorrent"):
+            compare.compare(args)
+        args.rtorrent = self.root / "rtorrent"
+        args.rtorrent.write_bytes(b"rt")
+        args.rtorrent.chmod(0o700)
+        args.repeats = 6
+        with self.assertRaisesRegex(ValueError, "multiple of four"):
+            compare.compare(args)
+        args.repeats = 4
+        with self.assertRaisesRegex(ValueError, "pack-relocations"):
+            compare.compare(args)
+        self.manifest["link"] = "ordered-relr"
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+
+        def drift(cmd, check):
+            self.assertIn("--balanced-pairs", cmd)
+            for opt in ("--one-arena", "--text-reclaim", "--next-turn", "--verify-chunks"):
+                self.assertEqual({cmd[i+1] for i, arg in enumerate(cmd) if arg == opt},
+                                 {"ordinary", "compact"})
+            copies = [Path(arg.split(":", 1)[1]) for arg in cmd if "=torrentngd:" in arg]
+            self.assertEqual(len({path.stat().st_ino for path in copies}), 3)
+            row = dict(client="compact", binary_sha256=self.manifest["sha256"],
+                       runtime_overrides={**compare.OVERRIDES, "MALLOC_ARENA_MAX": "2"})
+            (args.output / "raw.jsonl").write_text(json.dumps(row))
+
+        with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
+                patch.object(compare, "find_spec", return_value=True), \
+                patch.object(compare.subprocess, "run", side_effect=drift):
+            with self.assertRaisesRegex(ValueError, "runtime profile"):
+                compare.compare(args)
 
     def test_check_rtorrent_dependency_before_launch(self):
         from argparse import Namespace

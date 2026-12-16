@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from native_seed_recheck import private_executable
+from run_compact_seed import OVERRIDES, PROFILE, check_build, require_packed
 from seed_efficiency_tools import sha256
 from seed_sweep_report import report
 
@@ -26,18 +27,6 @@ def cpu_sets(allowed):
         raise ValueError("Allow at least two CPUs for separate daemon and receiver groups")
     width = min(4, len(cpus) // 2)
     return tuple(",".join(map(str, group)) for group in (cpus[-2 * width:-width], cpus[-width:]))
-
-
-def check_build(folder):
-    manifest = json.loads((folder / "manifest.json").read_text())
-    if manifest.get("format") != "torrentng-compact-seed-v1":
-        raise ValueError("Expected a compact seed build manifest")
-    paths = {"ordinary": folder / "ordinary", "compact": folder / "torrentngd"}
-    for label, binary in paths.items():
-        key = "sha256" if label == "compact" else "ordinary_sha256"
-        if binary.is_symlink() or sha256(binary) != manifest.get(key):
-            raise ValueError(f"{label} executable does not match the build")
-    return paths, manifest
 
 
 def check_refill_order(rows, labels, repeats, seed):
@@ -81,11 +70,19 @@ def compare(args):
     if args.round_progress and (not args.tuned or args.turn_deadline or args.compare_wakes):
         raise ValueError("--round-progress needs --tuned and its own wake mode")
     isolate = getattr(args, "isolate_refills", None)
+    baseline = getattr(args, "baseline", False)
+    if baseline and (not args.rtorrent or args.repeats % 4 or args.tuned or isolate
+                     or args.round_progress or args.compare_wakes or args.turn_deadline):
+        raise ValueError("--baseline needs --rtorrent, a multiple of four rounds and no other tuning")
     if isolate and (not args.tuned or args.workload == "warm" or args.repeats % 4):
         raise ValueError("--isolate-refills needs --tuned, a capped workload and a multiple of four rounds")
     paths, manifest = check_build(args.build)
     hashes = {"ordinary": manifest["ordinary_sha256"], "compact": manifest["sha256"]}
     candidate = "compact"
+    if baseline:
+        require_packed(manifest)
+        paths["stock"] = paths["ordinary"]
+        hashes["stock"] = hashes["ordinary"]
     if isolate:
         candidate = "round"
         labels = ["base", "round", "pack"] if args.rtorrent else ["base", "round", "pack", "window"]
@@ -116,7 +113,7 @@ def compare(args):
            "--request-timings", "--vary-requests"]
     if args.cpu_steal:
         cmd.append("--cpu-steal")
-    if isolate:
+    if isolate or baseline:
         cmd.append("--balanced-pairs")
     if args.device_counters:
         cmd.append("--device-counters")
@@ -134,13 +131,16 @@ def compare(args):
             if digest != hashes[label]:
                 raise ValueError(f"{label} changed while preparing the run")
             deadline = args.turn_deadline or label == "deadline"
-            cmd.extend(client_options(label, exe, case, args.tuned, deadline,
+            tuned = args.tuned or (baseline and label in ("compact", "ordinary"))
+            cmd.extend(client_options(label, exe, case, tuned, deadline,
                                       round_progress=args.round_progress and label != "rt",
                                       turn_round=label in ("round", "pack"),
                                       window_progress=label in ("window", "pack")))
+            if baseline and tuned and case != CASES["warm"]:
+                cmd.extend(["--text-reclaim", label])
         subprocess.run(cmd, check=True)
-        if isolate and any(sha256(exe) != digest for exe, digest in prepared.values()):
-            raise ValueError("Executable changed during the refill trial")
+        if (isolate or baseline) and any(sha256(exe) != digest for exe, digest in prepared.values()):
+            raise ValueError("Executable changed during the comparison")
 
     rows = [json.loads(line) for line in raw.read_text().splitlines()]
     for row in rows:
@@ -149,12 +149,16 @@ def compare(args):
         native = row["client"] != "rt"
         combined = native and args.round_progress
         deadline = native and (args.turn_deadline or row["client"] == "deadline")
-        selective = native and (args.tuned or deadline or row["client"] == "selective")
+        profiled = baseline and row["client"] in ("compact", "ordinary")
+        if baseline and (row.get("runtime_overrides") != (OVERRIDES if profiled else {})
+                         or row.get("native_api") or row.get("peer_cache_mib") is not None):
+            raise ValueError("Sweep departed from the requested runtime profile")
+        selective = native and (profiled or args.tuned or deadline or row["client"] == "selective")
         if (row.get("turn_round", False) is not (combined or row["client"] in ("round", "pack"))
                 or row.get("window_progress", False) is not (combined or row["client"] in ("window", "pack"))
                 or row.get("turn_deadline", False) is not deadline or row.get("next_turn", False) is not selective):
             raise ValueError("Unexpected wake mode or progress policy in compact comparison")
-    if isolate:
+    if isolate or baseline:
         check_refill_order(rows, list(paths), args.repeats, seed + case)
     result = report(rows, candidate, list(paths), args.repeats, [case])
     result.update(build=manifest, hashes=hashes, client_cpus=client, receiver_cpus=receiver,
@@ -162,6 +166,10 @@ def compare(args):
                   compare_wakes=args.compare_wakes, round_progress=args.round_progress, isolate_refills=isolate,
                   device_counters=args.device_counters,
                   cpu_steal=args.cpu_steal)
+    if baseline:
+        result.update(profile=PROFILE, runtime_overrides=OVERRIDES,
+                      profiles={"compact": PROFILE, "ordinary": PROFILE, "stock": "stock", "rt": "stock"})
+        print(f"{PROFILE} uses the packed executable. Ordinary uses the same options. Stock is untuned.")
     summary = out / "results.json"
     summary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     for metric, values in result["cases"][case].items():
@@ -178,8 +186,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new directory on executable storage")
     parser.add_argument("--rtorrent", type=Path, help="path to a local rTorrent executable")
     parser.add_argument("--workload", choices=CASES, default="short")
-    parser.add_argument("--repeats", type=int, default=6)
+    parser.add_argument("--repeats", type=int, help="default 4 for --baseline, 6 otherwise")
     wake = parser.add_mutually_exclusive_group()
+    wake.add_argument("--baseline", action="store_true",
+                      help="compare the packed seed profile, tuned ordinary, stock ordinary and rTorrent")
     wake.add_argument("--isolate-refills", choices=("compact", "ordinary"),
                       help="run selective, shared and combined policies on one tuned executable plus "
                            "either rTorrent or progress alone, in blocks of four rounds")
@@ -194,6 +204,8 @@ def main():
                         help="record VM steal ticks on the daemon CPUs in each raw record")
     parser.add_argument("--device-counters", action="store_true", help="require a matching /proc/diskstats entry")
     args = parser.parse_args()
+    if args.repeats is None:
+        args.repeats = 4 if args.baseline else 6
     if sys.platform != "linux" or not shutil.which("taskset"):
         parser.error("Linux and taskset are required")
     try:

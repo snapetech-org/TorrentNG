@@ -16,19 +16,19 @@ from seed_layout_pair import verify_packed
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def training_env(env, folder, bolt, merge, cpus, packed):
+def training_env(env, folder, bolt, merge, cpus, packed, parts=2):
     # The linker accepts existing orders for other experiments. This command
     # always trains its own planner and never inherits a previous order.
     child = {k: v for k, v in env.items() if not k.startswith("TNG_LAYOUT_")}
     child.update(TNG_LAYOUT_PAIR=str(folder), TNG_LAYOUT_BOLT=bolt,
-                 TNG_LAYOUT_MERGE=merge, TNG_LAYOUT_TRAIN_PARTS="2",
+                 TNG_LAYOUT_MERGE=merge, TNG_LAYOUT_TRAIN_PARTS=str(parts),
                  TNG_LAYOUT_RELR="1" if packed else "0")
     if cpus:
         child["TNG_LAYOUT_CPUS"] = cpus
     return child
 
 
-def check_links(pair, packed):
+def check_links(pair, packed, parts=2):
     record = json.loads((pair / "comparison.json").read_text())
     order = pair / "training/function-order.txt"
     profile = json.loads(order.with_suffix(".txt.manifest.json").read_text())
@@ -37,7 +37,7 @@ def check_links(pair, packed):
     # the instrumented training binary or the emit-relocs planner.
     if (record.get("format") != "torrentng-layout-comparison-v1"
             or profile.get("format") != "torrentng-exact-layout-v1"
-            or len(profile["partitions"]) != 2
+            or len(profile["partitions"]) != parts
             or not 0 < profile["function_count"] == record["matched"] == record["ranked"]
             or profile["function_count"] != len(order.read_bytes().splitlines())
             or not (sha256(order) == profile["order_sha256"] == record["planner_order_sha256"]
@@ -59,7 +59,9 @@ def daemon_version(path):
     return version
 
 
-def build(output, bolt, merge, cpus=None, packed=False, target=None):
+def build(output, bolt, merge, cpus=None, packed=False, target=None, parts=2):
+    if not 1 <= parts <= 16:
+        raise ValueError("Use 1 to 16 training partitions")
     if not sys.platform.startswith("linux") or platform.machine() != "x86_64":
         raise ValueError("The seed layout trainer currently targets native Linux x86-64")
     output = output.absolute()
@@ -78,12 +80,12 @@ def build(output, bolt, merge, cpus=None, packed=False, target=None):
         # executable path forces this final link even on a warm target.
         driver = stage / "cc"
         driver.symlink_to(ROOT / "scripts/seed_layout_pair.py")
-        env = training_env(os.environ, pair, bolt, merge, cpus, packed)
+        env = training_env(os.environ, pair, bolt, merge, cpus, packed, parts)
         subprocess.run(["cargo", "rustc", "--locked", "--release", "--target-dir",
                         str(target.absolute() if target else ROOT / "target/seed-compact"),
                         "-p", "torrentngd", "--bin", "torrentngd", "--", "-C", f"linker={driver}"],
                        cwd=ROOT, env=env, check=True)
-        chosen, record = check_links(pair, packed)
+        chosen, record = check_links(pair, packed, parts)
         version = daemon_version(pair / chosen)
         if version != daemon_version(pair / "ordinary"):
             raise ValueError("Ordinary and compact versions differ")
@@ -111,12 +113,14 @@ def main():
     parser.add_argument("--merge-fdata", default="merge-fdata-20")
     parser.add_argument("--client-cpus", help="Optional CPU list for the training daemon")
     parser.add_argument("--target-dir", type=Path, help="Reuse a local Cargo build directory")
+    parser.add_argument("--parts", type=int, default=2,
+                        help="Split BOLT instrumentation into 1–16 passes to reduce peak build memory")
     parser.add_argument("--pack-relocations", action="store_true",
                         help="Also use ELF RELR, requiring a compatible GNU loader on the destination")
     args = parser.parse_args()
     try:
         binary = build(args.output, args.bolt, args.merge_fdata, args.client_cpus,
-                       args.pack_relocations, args.target_dir)
+                       args.pack_relocations, args.target_dir, args.parts)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Compact build failed: {error}\n")
     print(binary)
