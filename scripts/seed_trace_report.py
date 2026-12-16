@@ -81,12 +81,13 @@ def report(rows, labels, repeats, candidate=None):
         for row in group:
             label = row["client"]
             identity = tuple(row[k] for k in ("kind", "binary_sha256", "anon", "share", "paced", "fair"))
+            turns = tuple(row.get(k, False) for k in ("turn_deadline", "turn_round", "turn_batch"))
             identity += (row.get("unpaced", False), row.get("wide", False),
                          row.get("resident", False), row.get("recent", False), row.get("seed_slots", False),
                          row.get("next_turn", False), row.get("drain", False), row.get("retained", False),
                          row.get("scatter_nowait", False), row.get("hybrid_nowait", False),
                          row.get("miss_prefetch", False), row.get("refill_wait", False),
-                         row.get("overlap_refill", False), row.get("turn_deadline", False))
+                         row.get("overlap_refill", False), *turns, row.get("window_progress", False))
             handoff = row.get("handoff")
             if handoff is not None and (handoff not in ("queue", "wake", "both") or identity[0] != "torrentngd"):
                 raise ValueError("Invalid peer handoff mode")
@@ -106,7 +107,7 @@ def report(rows, labels, repeats, candidate=None):
                             row.get("scatter_nowait", False), row.get("hybrid_nowait", False))) > 1
                     or (row.get("refill_wait", False) and any(identity[4:8]))
                     or (row.get("overlap_refill", False) and (row.get("refill_wait", False) or any(identity[4:8])))
-                    or (row.get("turn_deadline", False) and not row.get("next_turn", False))
+                    or sum(turns) > 1 or (any(turns) and not row.get("next_turn", False))
                     or (row.get("next_turn", False) and any(identity[4:8]))
                     or (row.get("seed_slots", False) and any(identity[4:7]))
                     or row["kind"] not in ("rtorrent", "torrentngd")

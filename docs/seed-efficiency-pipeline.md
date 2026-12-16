@@ -306,6 +306,13 @@ python3 scripts/compare_compact_seed.py target/my-packed-build --baseline --grou
   --workload capped --rtorrent /usr/bin/rtorrent --output /var/tmp/seed-baseline-eight
 ```
 
+To try the experimental scheduler on a build that supports it, use
+`python3 scripts/run_compact_seed.py --group-blocks 8 --turn-batch target/my-packed-build`.
+Both switches go before the directory. Omit `--turn-batch` to return to
+single-peer notifications on the same executable. An older executable
+may silently ignore the new setting. The [comparison below](#compare-upload-wake-timing-at-a-fixed-memory-profile)
+explains how to check for funded followers.
+
 The benchmark runs four clients, one at a time, in balanced blocks
 of four rounds. `compact` and `ordinary` get the same profile. `stock` is
 the same private executable file as `ordinary`, with no tuning.

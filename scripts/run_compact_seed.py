@@ -49,13 +49,17 @@ def require_packed(manifest):
         raise ValueError("The low-memory profile needs a build made with --pack-relocations")
 
 
-def launch(build, argv, group_blocks=16):
+def launch(build, argv, group_blocks=16, *, turn_batch=False):
+    if turn_batch and group_blocks != 8:
+        raise ValueError("--turn-batch requires --group-blocks 8")
     paths, manifest = check_build(build.resolve(strict=True))
     require_packed(manifest)
     # Set the allocator limit before glibc initializes. Preserve the caller's
     # environment, including configuration and network policy. No shell.
     exe = str(paths["compact"])
     _, overrides = seed_profile(group_blocks)
+    if turn_batch:
+        overrides["TNG_UPLOAD_TURN_WAKE"] = "batch"
     os.execve(exe, [exe, *argv], {**os.environ, **overrides})
 
 
@@ -63,12 +67,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--group-blocks", type=int, choices=(8, 16), default=16,
                         help="set the scatter group limit and receive threshold together")
+    parser.add_argument("--turn-batch", action="store_true",
+                        help="try bounded upload admission with an eight-block build profile")
     parser.add_argument("build", type=Path, help="output of build_compact_seed.py --pack-relocations")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments passed directly to torrentngd")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("This profile needs Linux and a GNU loader with RELR support")
     try:
-        launch(args.build, args.args, args.group_blocks)
+        launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

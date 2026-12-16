@@ -141,6 +141,20 @@ class TransferProbes(unittest.TestCase):
                      session_cpu_ns=125000000, session_cpu_s_gib=64)
                 for label in ("old", "new", "new", "old")]
         labels = ["old", "new"]
+        # A stable new mode is valid, a mislabeled switch in any round is not.
+        for mode in ("turn_round", "turn_batch"):
+            trial = copy.deepcopy(rows)
+            for row in trial:
+                if row["client"] == "new":
+                    row.update(next_turn=True, **{mode: True})
+            live.report(trial, labels, 2)
+            for change in ({mode: False}, {mode: 1}, {"turn_deadline": True},
+                           {"next_turn": False}, {"window_progress": True},
+                           {"turn_batch": True, "turn_round": True}):
+                broken = copy.deepcopy(trial)
+                broken[1].update(change)
+                with self.assertRaises(ValueError):
+                    live.report(broken, labels, 2)
         found = live.report(rows, labels, 2)["clients"]["new"]
         self.assertEqual((found["gaps"], found["intervals"], found["worst_peer_p99_ms"]), (2, 4, 15))
         for patch in (dict(rcvlowat=4), dict(rcvlowat=True), dict(rcvlowat=5),

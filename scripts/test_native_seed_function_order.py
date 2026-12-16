@@ -722,6 +722,22 @@ class LocalComparisonTests(unittest.TestCase):
                 launcher.launch(self.root, [])
             execute.assert_called_once()
 
+    def test_launch_batch_is_explicit_and_does_not_change_the_shared_profile(self):
+        import run_compact_seed as launcher
+        self.manifest["link"] = "ordered-relr"
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+        with patch.object(os, "execve") as execute:
+            with self.assertRaisesRegex(ValueError, "group-blocks 8"):
+                launcher.launch(self.root, [], 16, turn_batch=True)
+            execute.assert_not_called()
+            launcher.launch(self.root, ["--version"], 8, turn_batch=True)
+            batch = execute.call_args.args[2]
+            launcher.launch(self.root, ["--version"], 8)
+            normal = execute.call_args.args[2]
+            self.assertEqual(normal["TNG_UPLOAD_TURN_WAKE"], "next")
+            self.assertEqual(batch, {**normal, "TNG_UPLOAD_TURN_WAKE": "batch"})
+            self.assertEqual((batch["TNG_STORAGE_SCATTER_READS"], batch["TNG_UPLOAD_RCVLOWAT"]), ("8", "8"))
+
     @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
     def test_profile_baseline_requires_balanced_packed_trial_and_runtime_evidence(self):
         from argparse import Namespace
