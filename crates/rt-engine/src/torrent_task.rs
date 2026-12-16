@@ -8875,6 +8875,19 @@ impl PeerIo {
         let mut requests = UploadBatch::new();
         requests.push(first);
         while requests.len() < limit {
+            if let PeerIo::Tcp(framed) = self {
+                let used = framed.codec().buffered_requests(
+                    framed.read_buffer(),
+                    limit - requests.len(),
+                    |piece, begin, length| requests.push(BlockExtent::new(piece, begin, length)),
+                );
+                if used != 0 {
+                    bytes::Buf::advance(framed.read_buffer_mut(), used);
+                    if requests.len() == limit {
+                        break;
+                    }
+                }
+            }
             match self.try_next_ready() {
                 Some(Ok(Some(Message::Request {
                     piece,

@@ -123,6 +123,44 @@ impl PeerCodec {
         }
     }
 
+    /// Visit the contiguous, complete Request prefix after a successful
+    /// decode. Returns the number of bytes the caller may advance. Never
+    /// read ahead, grow the buffer or step past a control or malformed frame.
+    #[must_use]
+    pub fn buffered_requests(
+        &self,
+        src: &BytesMut,
+        limit: usize,
+        mut visit: impl FnMut(u32, u32, u32),
+    ) -> usize {
+        const REQUEST_BYTES: usize = 17;
+        if self.resources.is_some()
+            && self
+                .memory
+                .as_ref()
+                .is_none_or(|memory| memory.read_reserved_bytes < src.capacity() as u64)
+        {
+            return 0;
+        }
+        let mut used = 0;
+        for frame in src.chunks_exact(REQUEST_BYTES).take(limit) {
+            if !frame.starts_with(&[0, 0, 0, 13, 6]) {
+                break;
+            }
+            let Ok(Message::Request {
+                piece,
+                begin,
+                length,
+            }) = Message::parse(&frame[4..])
+            else {
+                break;
+            };
+            visit(piece, begin, length);
+            used += REQUEST_BYTES;
+        }
+        used
+    }
+
     fn reserve_capacity(&mut self, src: &mut BytesMut, required: usize) -> Result<(), WireError> {
         // Charge for the larger of the current capacity and requested frame
         // size. Any owned payload copy is charged separately and its lease
@@ -130,8 +168,8 @@ impl PeerCodec {
         let accounted_capacity = src.capacity().max(required);
         self.read_buffer_high_water_bytes =
             self.read_buffer_high_water_bytes.max(accounted_capacity);
-        let resources = self.resources.clone();
-        if let Some(resources) = resources.as_ref() {
+        let resources = self.resources.as_ref();
+        if let Some(resources) = resources {
             let accounted_capacity_bytes = u64::try_from(accounted_capacity)
                 .map_err(|_| WireError::PeerBufferLengthOverflow)?;
             let reserved_read_bytes = self
@@ -188,7 +226,7 @@ impl PeerCodec {
 
         // Account for allocator growth beyond the requested capacity before
         // another frame can be admitted on this connection.
-        if let Some(resources) = resources.as_ref() {
+        if let Some(resources) = resources {
             let actual_capacity =
                 u64::try_from(src.capacity()).map_err(|_| WireError::PeerBufferLengthOverflow)?;
             let memory = self
@@ -337,9 +375,16 @@ impl Decoder for PeerCodec {
         } else {
             None
         };
-        src.advance(4);
-        let payload = src.split_to(len as usize).freeze();
-        let mut msg = Message::parse_owned(payload)?;
+        // Only Piece retains bytes from the backing allocation. All other
+        // frames can be parsed in place, including the first Request of a run.
+        let mut msg = if src[4..total].first() == Some(&7) {
+            src.advance(4);
+            Message::parse_owned(src.split_to(len as usize).freeze())?
+        } else {
+            let result = Message::parse(&src[4..total]);
+            src.advance(total);
+            result?
+        };
         msg = match msg {
             Message::Piece { piece, begin, data } => {
                 match self
@@ -441,6 +486,67 @@ mod tests {
         buf.put_u32(MAX_MESSAGE_LEN + 1);
         buf.put_bytes(0, (MAX_MESSAGE_LEN + 1) as usize);
         assert!(PeerCodec::default().decode(&mut buf).is_err());
+    }
+
+    #[test]
+    fn buffered_request_prefix_obeys_budget_bound_and_frame_order() {
+        use bytes::Buf;
+        let req = encode_msg(Message::Request {
+            piece: 9,
+            begin: 123,
+            length: 16384,
+        });
+        let mut bytes = BytesMut::new();
+        for _ in 0..4 {
+            bytes.extend_from_slice(&req);
+        }
+        let control = encode_msg(Message::Cancel {
+            piece: 9,
+            begin: 123,
+            length: 16384,
+        });
+        bytes.extend_from_slice(&control);
+        bytes.extend_from_slice(&req);
+        let mut codec = PeerCodec::with_resources(peer_buffer_governor(4096));
+        assert_eq!(codec.buffered_requests(&bytes, 8, |_, _, _| panic!()), 0);
+        assert!(matches!(
+            codec.decode(&mut bytes).unwrap(),
+            Some(Message::Request { .. })
+        ));
+        let mut seen = vec![];
+        for (limit, count) in [(0, 0), (2, 2), (8, 1), (8, 0)] {
+            let used = codec.buffered_requests(&bytes, limit, |p, b, l| seen.push((p, b, l)));
+            assert_eq!(used, req.len() * count);
+            bytes.advance(used);
+        }
+        assert_eq!(seen, vec![(9, 123, 16384); 3]);
+        assert!(matches!(
+            codec.decode(&mut bytes).unwrap(),
+            Some(Message::Cancel { .. })
+        ));
+        assert_eq!(bytes, req);
+    }
+
+    #[test]
+    fn partial_and_invalid_requests_stay_with_normal_decoder() {
+        let mut codec = PeerCodec::default();
+        let req = encode_msg(Message::Request {
+            piece: 4,
+            begin: 0,
+            length: 1,
+        });
+        for end in 0..req.len() {
+            let prefix = BytesMut::from(&req[..end]);
+            assert_eq!(codec.buffered_requests(&prefix, 1, |_, _, _| panic!()), 0);
+        }
+        for length in [0u32, 16385, u32::MAX] {
+            let mut bytes = req.clone();
+            bytes[13..17].copy_from_slice(&length.to_be_bytes());
+            bytes.extend_from_slice(&req);
+            assert_eq!(codec.buffered_requests(&bytes, 2, |_, _, _| panic!()), 0);
+            assert!(codec.decode(&mut bytes).is_err());
+            assert_eq!(bytes, req);
+        }
     }
 
     #[test]
