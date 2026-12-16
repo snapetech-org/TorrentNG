@@ -419,6 +419,10 @@ WORK_DETAIL = CREDIT_DETAIL + READ_DETAIL + (
     "grant_first_calls", "grant_retry_calls", "scatter_jobs", "scatter_backend_polls")
 
 
+WORK_SCATTER = ("scatter_decision_ns", "scatter_decisions", "scatter_ready_ns", "scatter_ready_calls",
+                "scatter_worker_ns", "scatter_worker_calls")
+
+
 def work_totals(lines, peers, wakes=None):
     """Per-poll CPU, including instrumentation, never wall time spent waiting."""
     stages = ("receive", "intake", "plan", "credit", "storage", "write")
@@ -427,15 +431,19 @@ def work_totals(lines, peers, wakes=None):
     fields += tuple(stage + "_ns" for stage in stages)
     totals = dict.fromkeys(fields, 0)
     count = 0
-    detailed = None
+    detailed = worker = None
     for row in upload_events(lines, "work"):
         has_detail = any(k in row for k in WORK_DETAIL)
+        has_worker = any(k in row for k in WORK_SCATTER)
         if detailed is None:
-            detailed = has_detail
+            detailed, worker = has_detail, has_worker
+            if worker:
+                fields += WORK_SCATTER
+                totals.update(dict.fromkeys(WORK_SCATTER, 0))
             if detailed:
                 fields += WORK_DETAIL
                 totals.update(dict.fromkeys(WORK_DETAIL, 0))
-        if has_detail != detailed:
+        if has_detail != detailed or has_worker != worker or (worker and not detailed):
             raise ValueError("Mixed upload CPU summary versions")
         if (any(type(row.get(k)) is not int or row[k] < 0 for k in fields)
                 or row["clock_errors"] or not row["driver_ns"]
@@ -454,6 +462,17 @@ def work_totals(lines, peers, wakes=None):
                                                     or row["scatter_probe_ns"]
                                                     or row["scatter_backend_polls"]))):
                 raise ValueError("Inconsistent nested upload CPU counters")
+        # The worker runs outside the caller and can outlive cancellation.
+        # Its CPU is independent of driver time and of the final poll.
+        if worker and (row["scatter_decision_ns"] > row["scatter_probe_ns"]
+                       or row["scatter_ready_ns"] > row["scatter_backend_ns"]
+                       or row["scatter_ready_calls"] > row["scatter_backend_polls"]
+                       or max(row["scatter_decisions"], row["scatter_ready_calls"],
+                              row["scatter_worker_calls"]) > row["scatter_jobs"]
+                       or (not row["scatter_decisions"] and row["scatter_decision_ns"])
+                       or (not row["scatter_ready_calls"] and row["scatter_ready_ns"])
+                       or (not row["scatter_worker_calls"] and row["scatter_worker_ns"])):
+            raise ValueError("Inconsistent scatter CPU counters")
         for k in fields:
             totals[k] += row[k]
         count += 1

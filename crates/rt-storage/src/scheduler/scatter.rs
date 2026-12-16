@@ -133,6 +133,8 @@ impl Prefetch {
 }
 
 pub(super) struct Read {
+    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+    cpu: Option<Arc<upload_cpu::ScatterCpu>>,
     pool: Arc<FilePool>,
     path: PathBuf,
     offsets: [u64; MAX_PEER_SCATTER_BLOCKS],
@@ -403,6 +405,12 @@ impl Read {
     }
 
     pub(super) fn execute(mut self) -> Result<(StorageRead, bool), StorageError> {
+        // Begin on the disk thread, after queueing. Never subtract this
+        // interval from the submitting peer's poll time.
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let meter = self.cpu.take();
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let _worker = meter.as_ref().map(|m| m.worker.start());
         let file = self
             .pool
             .get_or_open_normalized(&self.path, OpenMode::Read, false)?;
@@ -744,6 +752,8 @@ impl MountScheduler {
         let mut positions = [0; MAX_PEER_SCATTER_BLOCKS];
         positions[..offsets.len()].copy_from_slice(offsets);
         let read = Read {
+            #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+            cpu: meter.clone(),
             path: normalized_key(path),
             pool: Arc::clone(&self.file_pool),
             offsets: positions,
@@ -789,6 +799,8 @@ impl MountScheduler {
                 let cost = sample.map(probe::Sample::finish);
                 // A retry can neither clear nor extend another file's backoff.
                 if ordinary {
+                    #[cfg(feature = "seed-diagnostics")]
+                    let _decision = meter.as_ref().map(|m| m.decision.start());
                     self.warm_read.record_scatter(result.is_some(), elapsed);
                 }
                 #[cfg(feature = "seed-diagnostics")]
@@ -820,7 +832,7 @@ impl MountScheduler {
             .disk_backend
             .run_reusable(&self.prepared_completions, job);
         #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
-        let backend = upload_cpu::timed(meter.as_ref().map(|m| &m.backend), backend);
+        let backend = upload_cpu::ScatterCpu::backend(meter.as_deref(), backend);
         match backend.await {
             Ok(PreadPreparation::Scatter(read, missed)) => Ok((read, missed)),
             Ok(_) => Err(StorageError::Cancelled),

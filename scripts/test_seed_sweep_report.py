@@ -412,6 +412,22 @@ class SweepReport(unittest.TestCase):
                                    target="torrentng::upload_drain"))
 
         valid = row(detail)
+        worker = dict(scatter_worker_ns=300, scatter_worker_calls=1, scatter_decisions=3,
+                      scatter_decision_ns=2, scatter_ready_ns=3, scatter_ready_calls=1)
+        extended = row({**detail, **worker})
+        extra = probe.work_totals([extended, extended], 2)
+        self.assertEqual(extra["scatter_worker_ns"], 600)
+        self.assertEqual(extra["driver_ns"], 200)
+        for bad in (dict(scatter_worker_calls=0), dict(scatter_worker_calls=4),
+                    dict(scatter_ready_calls=3), dict(scatter_decisions=4),
+                    dict(scatter_decision_ns=20), dict(scatter_ready_ns=5),
+                    dict(scatter_worker_ns=-1), dict(scatter_worker_calls=True)):
+            with self.assertRaises(ValueError):
+                probe.work_totals([row({**detail, **worker, **bad})], 1)
+        for bad in ([extended, valid], [valid, extended], [row(worker)],
+                    [row({**detail, "scatter_worker_ns": 0})]):
+            with self.assertRaises(ValueError):
+                probe.work_totals(bad, len(bad))
         both = probe.work_totals([valid, valid], 2, dict(grant_requests=8, grant_retries=10))
         self.assertEqual(both["scatter_probe_ns"], 38)
         self.assertEqual(both["grant_retry_calls"], 10)

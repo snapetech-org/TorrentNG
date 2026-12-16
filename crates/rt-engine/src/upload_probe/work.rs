@@ -42,6 +42,9 @@ impl Work {
             &self.scatter.prepare,
             &self.scatter.probe,
             &self.scatter.backend,
+            &self.scatter.ready,
+            &self.scatter.decision,
+            &self.scatter.worker,
         ]
         .iter()
         .map(|c| c.errors())
@@ -71,6 +74,14 @@ impl Work {
             scatter_prepare_ns = self.scatter.prepare.cpu_ns(),
             scatter_probe_ns = self.scatter.probe.cpu_ns(),
             scatter_backend_ns = self.scatter.backend.cpu_ns(),
+            // Decision and ready are inside probe and backend respectively.
+            // Worker CPU runs off-thread, outside the peer driver.
+            scatter_decision_ns = self.scatter.decision.cpu_ns(),
+            scatter_decisions = self.scatter.decision.calls(),
+            scatter_ready_ns = self.scatter.ready.cpu_ns(),
+            scatter_ready_calls = self.scatter.ready.calls(),
+            scatter_worker_ns = self.scatter.worker.cpu_ns(),
+            scatter_worker_calls = self.scatter.worker.calls(),
             scatter_jobs = self.scatter.prepare.calls(),
             scatter_backend_polls = self.scatter.backend.calls(),
             notifications = self.notifications.load(Relaxed),

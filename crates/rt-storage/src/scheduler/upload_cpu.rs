@@ -13,7 +13,10 @@ pub struct ScatterCpu {
     pub admission: Counter,
     pub prepare: Counter,
     pub probe: Counter,
+    pub decision: Counter,
     pub backend: Counter,
+    pub ready: Counter,
+    pub worker: Counter,
 }
 
 tokio::task_local! {
@@ -26,6 +29,26 @@ impl ScatterCpu {
             Some(cpu) => CURRENT.scope(Arc::clone(cpu), future).await,
             None => future.await,
         }
+    }
+
+    /// The completing poll is a subset of the backend polls. Use the same
+    /// timestamps for both, including when a result is ready on first poll.
+    pub(super) async fn backend<F: Future>(meter: Option<&Self>, future: F) -> F::Output {
+        let Some(cpu) = meter else {
+            return future.await;
+        };
+        let mut future = std::pin::pin!(future);
+        poll_fn(|cx| {
+            let start = thread_cpu_ns();
+            let result = future.as_mut().poll(cx);
+            let elapsed = start.and_then(|s| thread_cpu_ns()?.checked_sub(s));
+            cpu.backend.record(elapsed);
+            if result.is_ready() {
+                cpu.ready.record(elapsed);
+            }
+            result
+        })
+        .await
     }
 
     pub(super) fn current() -> Option<Arc<Self>> {
@@ -63,6 +86,14 @@ impl Counter {
         self.errors.load(Relaxed)
     }
 
+    fn record(&self, elapsed: Option<u64>) {
+        self.calls.fetch_add(1, Relaxed);
+        match elapsed {
+            Some(ns) => self.cpu_ns.fetch_add(ns, Relaxed),
+            None => self.errors.fetch_add(1, Relaxed),
+        };
+    }
+
     pub fn start(&self) -> Sample<'_> {
         Sample(self, thread_cpu_ns())
     }
@@ -73,11 +104,7 @@ pub struct Sample<'a>(&'a Counter, Option<u64>);
 impl Drop for Sample<'_> {
     fn drop(&mut self) {
         let elapsed = self.1.and_then(|s| thread_cpu_ns()?.checked_sub(s));
-        self.0.calls.fetch_add(1, Relaxed);
-        match elapsed {
-            Some(ns) => self.0.cpu_ns.fetch_add(ns, Relaxed),
-            None => self.0.errors.fetch_add(1, Relaxed),
-        };
+        self.0.record(elapsed);
     }
 }
 
@@ -108,6 +135,26 @@ mod tests {
         assert_eq!(counter.errors.load(Relaxed), 0);
         assert_eq!(timed(None, std::future::ready(7)).await, 7);
         assert_eq!(sync(None, || 12), 12);
+    }
+
+    #[tokio::test]
+    async fn completion_is_a_subset_of_caller_polls_and_workers_are_separate() {
+        let cpu = Arc::new(ScatterCpu::default());
+        let worker = cpu.clone();
+        let result = ScatterCpu::backend(Some(&cpu), async {
+            tokio::task::yield_now().await;
+            tokio::task::spawn_blocking(move || sync(Some(&worker.worker), || 9))
+                .await
+                .unwrap()
+        })
+        .await;
+        assert_eq!(result, 9);
+        assert!(cpu.backend.calls() >= 2);
+        assert_eq!(cpu.ready.calls(), 1);
+        assert!(cpu.ready.cpu_ns() <= cpu.backend.cpu_ns());
+        assert_eq!(cpu.worker.calls(), 1);
+        assert_eq!(cpu.worker.errors(), 0);
+        assert_eq!(ScatterCpu::backend(None, std::future::ready(7)).await, 7);
     }
 
     #[tokio::test]
