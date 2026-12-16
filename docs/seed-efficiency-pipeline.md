@@ -181,6 +181,51 @@ and compare clients on the same host; an older rTorrent score is not a control.
 
 ## Experimental PGO function ordering
 
+### Build a compact local comparison on Linux
+
+On x86-64 Linux the following command trains a fresh function order on
+the checked-out daemon, links it and keeps the matching ordinary build.
+Use the repository's Rust toolchain, Python, Git, a C compiler, binutils,
+LLD and LLVM BOLT with its instrumentation runtime and `merge-fdata`.
+The command defaults to the versioned LLVM 20 tool names. Use the two
+tool options below for LLVM 19 or specify your own matching executables.
+
+```sh
+python3 scripts/build_compact_seed.py target/my-seed-build
+```
+
+The output directory must be new. The command reuses Cargo dependencies
+under `target/seed-compact` and forces a fresh final link on every run.
+The training uses only the local training fixtures in the seed corpus.
+It needs temporary disk space for the two instrumented partitions.
+The command removes the temporary planners and instrumented executables
+afterwards. It does not install, start or replace a service.
+
+- `torrentngd` is the ordered daemon. `ordinary` uses the same compiler
+  objects and the normal link order.
+- `manifest.json` records their hashes, the Rust version, the Git revision
+  and a digest of workspace inputs. Local edits can differ from the
+  recorded commit. Use the digest to distinguish those builds.
+- `comparison.json`, `function-order.txt` and its manifest bind the
+  trained order to the exact planner used for these objects.
+
+For GNU loaders supporting `GLIBC_ABI_DT_RELR`, opt in to packing the
+relative relocations as well. The command verifies the ELF marker and
+runs both version checks on the build host. A different target loader
+may lack that support.
+
+```sh
+python3 scripts/build_compact_seed.py target/my-packed-build \
+  --bolt llvm-bolt-19 --merge-fdata merge-fdata-19 --pack-relocations
+```
+
+These local builds retain the daemon's normal runtime defaults. The
+command leaves existing installation, release and PGO workflows alone.
+Use the normal link as a control when measuring CPU, peak PSS and
+transfer speed. Retrain whenever the code or toolchain changes.
+
+### PGO and code placement
+
 The code-placement experiment uses LLVM BOLT to learn a function order and LLD
 to apply it during the normal Rust PGO link. It does not execute BOLT's rewritten
 planner output. Full BOLT rewriting and regular-page rewriting remain rejected

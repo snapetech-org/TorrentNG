@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_compact_seed as compact
 import native_seed_function_order as layout
 import seed_layout_pair as pair
 from seed_efficiency_tools import sha256
@@ -519,6 +520,85 @@ if name=='cargo':
             self.assertEqual(result.returncode, 2)
             self.assertIn(message, result.stderr)
             self.assertEqual(log.read_text(), "")
+
+
+class CompactSeedTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.pair = self.root / "links"
+        self.training = self.pair / "training"
+        self.training.mkdir(parents=True)
+        order = self.training / "function-order.txt"
+        order.write_bytes(b"one\ntwo\n")
+        (self.pair / "selected.txt").write_bytes(order.read_bytes())
+        for name in ["ordered", "ordered-relr", "ordinary", "planner"]:
+            (self.pair / name).write_bytes(name.encode())
+        profile = dict(format="torrentng-exact-layout-v1", partitions=[{}, {}], function_count=2,
+                       order_sha256=sha256(order), input_binary_sha256=sha256(self.pair / "planner"))
+        (self.training / "function-order.txt.manifest.json").write_text(json.dumps(profile))
+        record = dict(format="torrentng-layout-comparison-v1", matched=2, ranked=2,
+                      planner_order_sha256=sha256(order), selected_sha256=sha256(order),
+                      required_planner_sha256=sha256(self.pair / "planner"))
+        for name in ["ordinary", "ordered", "ordered-relr"]:
+            record[name + "_sha256"] = sha256(self.pair / name)
+        (self.pair / "comparison.json").write_text(json.dumps(record))
+
+    def test_choose_only_the_requested_link_and_verify_the_extra_abi(self):
+        with patch.object(compact, "verify_packed") as packed:
+            self.assertEqual(compact.check_links(self.pair, False)[0], "ordered")
+            packed.assert_not_called()
+            self.assertEqual(compact.check_links(self.pair, True)[0], "ordered-relr")
+            packed.assert_called_once_with(self.pair / "ordered-relr")
+        for name in ["ordinary", "ordered", "ordered-relr", "planner", "selected.txt",
+                     "training/function-order.txt"]:
+            path = self.pair / name
+            old = path.read_bytes()
+            path.write_bytes(b"changed")
+            with self.assertRaises(ValueError, msg=name):
+                compact.check_links(self.pair, name == "ordered-relr")
+            path.write_bytes(old)
+
+    def test_compact_training_cannot_inherit_a_stale_selection(self):
+        source = dict(TNG_LAYOUT_ORDER="old", TNG_LAYOUT_RELR="1", TNG_LAYOUT_CPUS="6",
+                      TNG_LAYOUT_TRAIN_DETACH="1", PATH="keep")
+        env = compact.training_env(source, self.pair, "bolt", "merge", None, False)
+        self.assertEqual(env, dict(PATH="keep", TNG_LAYOUT_BOLT="bolt", TNG_LAYOUT_MERGE="merge",
+                                   TNG_LAYOUT_PAIR=str(self.pair), TNG_LAYOUT_TRAIN_PARTS="2",
+                                   TNG_LAYOUT_RELR="0"))
+        self.assertEqual(source["TNG_LAYOUT_ORDER"], "old")
+
+    def test_publish_only_matching_daemons_and_remove_training_files(self):
+        versions = ["torrentngd 1", "torrentngd 2"]
+        drivers = []
+
+        def fake_compile(args, cwd, env, check):
+            driver = Path(args[-1].split("=", 1)[1])
+            self.assertEqual(driver.resolve(), compact.ROOT / "scripts/seed_layout_pair.py")
+            self.assertNotIn(driver, drivers)
+            drivers.append(driver)
+            import shutil
+            shutil.copytree(self.pair, env["TNG_LAYOUT_PAIR"])
+
+        with patch.object(compact.platform, "machine", return_value="x86_64"), \
+                patch.object(compact.sys, "platform", "linux"), \
+                patch.object(compact.shutil, "which", return_value="tool"), \
+                patch.object(compact, "command", return_value="tag"), \
+                patch.object(compact, "source_digest", return_value="frozen"), \
+                patch.object(compact.subprocess, "run", side_effect=fake_compile), \
+                patch.object(compact, "daemon_version", side_effect=versions + versions[:1]*2):
+            with self.assertRaisesRegex(ValueError, "versions differ"):
+                compact.build(self.root / "failed", "bolt", "merge")
+            self.assertEqual(list((self.root / "failed").iterdir()), [])
+            exe = compact.build(self.root / "ok", "bolt", "merge")
+            self.assertEqual(exe.read_bytes(), b"ordered")
+            self.assertEqual((exe.parent / "ordinary").read_bytes(), b"ordinary")
+            self.assertEqual(json.loads((exe.parent / "manifest.json").read_text())["sha256"], sha256(exe))
+            with self.assertRaises(FileExistsError):
+                compact.build(exe.parent, "bolt", "merge")
+        self.assertEqual(len(drivers), 2)
+        self.assertTrue(all(not driver.exists() for driver in drivers))
 
 
 if __name__ == "__main__":
