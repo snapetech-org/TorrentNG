@@ -2298,6 +2298,7 @@ enum PreadPreparation {
     #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
     Mapped(Option<crate::mapped_upload::MappedUploadRead>),
     Complete(StorageRead),
+    Scatter(StorageRead, bool),
     /// Only a contended cache miss allocates this continuation. Never block
     /// a disk worker waiting for a device slot held by another worker job.
     AwaitDevice(Box<DeferredPread>),
@@ -2344,7 +2345,9 @@ impl crate::completion::PreparedWork for PreparedReadJob {
 
     fn execute(self) -> Result<Self::Output, StorageError> {
         match self {
-            Self::Scatter(read) => read.execute().map(PreadPreparation::Complete),
+            Self::Scatter(read) => read
+                .execute()
+                .map(|(data, missed)| PreadPreparation::Scatter(data, missed)),
             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
             Self::Mapped {
                 mut prepared,
@@ -5279,6 +5282,7 @@ impl MountScheduler {
                 .await;
             let result = match preparation {
                 Ok(PreadPreparation::Complete(read)) => Ok(read),
+                Ok(PreadPreparation::Scatter(..)) => Err(StorageError::Cancelled),
                 #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
                 Ok(PreadPreparation::Mapped(_)) => Err(StorageError::Cancelled),
                 Ok(PreadPreparation::AwaitDevice(mut pending)) => {
@@ -5299,7 +5303,9 @@ impl MountScheduler {
                         .await
                         .and_then(|result| match result {
                             PreadPreparation::Complete(read) => Ok(read),
-                            PreadPreparation::AwaitDevice(_) => Err(StorageError::Cancelled),
+                            PreadPreparation::AwaitDevice(_) | PreadPreparation::Scatter(..) => {
+                                Err(StorageError::Cancelled)
+                            }
                             #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
                             PreadPreparation::Mapped(_) => Err(StorageError::Cancelled),
                         })

@@ -1,6 +1,6 @@
 //! Evidence for optional Linux scatter advice. Only the peer loop mutates
 //! this history. Reads see a snapshot and never affect admission or credit.
-use super::{UploadReadSpan, MAX_BLOCK_SIZE};
+use super::{PieceMap, UploadBatchCompletion, UploadPayloadBatch, UploadReadSpan, MAX_BLOCK_SIZE};
 use std::time::{Duration, Instant};
 
 const HISTORY: usize = 64;
@@ -13,6 +13,7 @@ pub(super) struct RecentWrites {
     next: usize,
     filled: usize,
     revisits: u64,
+    remaining: usize,
     last: Instant,
 }
 
@@ -24,6 +25,7 @@ impl RecentWrites {
             next: 0,
             filled: 0,
             revisits: 0,
+            remaining: 0,
             last: Instant::now(),
         }
     }
@@ -32,6 +34,7 @@ impl RecentWrites {
         self.next = 0;
         self.filled = 0;
         self.revisits = 0;
+        self.remaining = 0;
     }
 
     // Called only for complete frames accepted by the socket. Neither
@@ -76,6 +79,84 @@ impl RecentWrites {
     }
 }
 
+// Keep one bounded observation window after the last confirmed miss.
+// A warm peer never allocates this history. The first batch after a file
+// change must supply its own evidence even when descriptors are shared.
+const FOLLOW_BLOCKS: usize = 4 * HISTORY;
+
+fn activate(
+    state: &mut Option<Box<RecentWrites>>,
+    file: usize,
+    missed: bool,
+    now: Instant,
+) -> Option<&mut RecentWrites> {
+    if let Some(history) = state {
+        if history.file != file || now.duration_since(history.last) >= IDLE {
+            history.reset();
+        }
+    }
+    if missed {
+        let history = state.get_or_insert_with(|| Box::new(RecentWrites::new()));
+        history.file = file;
+        history.last = now;
+        history.remaining = FOLLOW_BLOCKS;
+    }
+    state.as_deref_mut().filter(|h| h.remaining > 0)
+}
+
+pub(super) fn record_batch(
+    state: &mut Option<Box<RecentWrites>>,
+    map: &PieceMap,
+    batch: &UploadBatchCompletion,
+    sent: impl Iterator<Item = usize>,
+) {
+    let Ok(UploadPayloadBatch::Packed {
+        file_ordinal,
+        missed,
+        ..
+    }) = &batch.result
+    else {
+        if let Some(history) = state {
+            history.reset();
+        }
+        return;
+    };
+    if !missed && state.is_none() {
+        return;
+    }
+    let now = Instant::now();
+    let Some(history) = activate(state, *file_ordinal, *missed, now) else {
+        return;
+    };
+    // A packed batch has already been validated as full v1 blocks on
+    // this single file. Resolve its origin once, without a map search
+    // per block or another offset array in the peer's completion.
+    let Some(file) = map.file_by_ordinal(*file_ordinal) else {
+        history.reset();
+        return;
+    };
+    for index in sent {
+        let block = batch.requests[index];
+        let offset = u64::from(block.piece)
+            .checked_mul(map.piece_length)
+            .and_then(|start| start.checked_add(u64::from(block.begin)))
+            .and_then(|position| position.checked_sub(file.content_offset));
+        history.record(
+            offset.map(|offset| UploadReadSpan {
+                offset,
+                file_ordinal: *file_ordinal,
+                length: block.length as usize,
+            }),
+            now,
+        );
+        history.remaining = history.remaining.saturating_sub(1);
+        if history.remaining == 0 {
+            history.reset();
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +178,24 @@ mod tests {
         }
         assert!(history.eligible(1, now));
         history
+    }
+
+    #[test]
+    fn warming_up_requires_a_worker_miss_on_this_peer_and_file() {
+        let now = Instant::now();
+        let mut state = None;
+        assert!(activate(&mut state, 3, false, now).is_none());
+        assert!(state.is_none());
+        let history = activate(&mut state, 3, true, now).unwrap();
+        history.record(block(3, 0), now);
+        assert_eq!(history.remaining, FOLLOW_BLOCKS);
+        assert!(activate(&mut state, 3, false, now).is_some());
+        assert!(activate(&mut state, 4, false, now).is_none());
+        assert!(activate(&mut state, 3, false, now).is_none());
+        activate(&mut state, 4, true, now).unwrap().reset();
+        assert!(activate(&mut state, 4, false, now).is_none());
+        assert!(activate(&mut state, 4, true, now).is_some());
+        assert!(activate(&mut state, 4, false, now + IDLE).is_none());
     }
 
     #[test]

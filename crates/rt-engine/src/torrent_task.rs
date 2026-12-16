@@ -2362,6 +2362,8 @@ enum UploadPayloadBatch {
     // Equal-sized blocks packed by slot. A cancelled slot stays in
     // backing storage even when the writer omits it from the wire.
     Packed {
+        file_ordinal: usize,
+        missed: bool,
         data: bytes::Bytes,
         _lease: MemoryLease,
         _read_permit: UploadReadPermit,
@@ -2469,6 +2471,7 @@ struct UploadReadSlot<T> {
 }
 
 struct UploadReadTasks<T> {
+    track_after_miss: bool,
     recent_writes: Option<Box<read_ahead::RecentWrites>>,
     disk_turns: Option<Box<rt_storage::backend::PeerReadTurns>>,
     slots: smallvec::SmallVec<[UploadReadSlot<T>; 2]>,
@@ -2482,6 +2485,7 @@ struct UploadReadTasks<T> {
 impl<T> Default for UploadReadTasks<T> {
     fn default() -> Self {
         Self {
+            track_after_miss: false,
             recent_writes: None,
             disk_turns: None,
             slots: smallvec::SmallVec::new(),
@@ -9308,6 +9312,7 @@ where
         let probe = upload_read_context.probe.as_deref();
         if plain_upload {
             upload_reads.disk_turns = rt_storage::backend::PeerReadTurns::configured();
+            upload_reads.track_after_miss = upload_read_context.storage.track_scatter_on_miss();
             if upload_read_context.storage.track_scatter_reuse() {
                 upload_reads.recent_writes = Some(Box::new(read_ahead::RecentWrites::new()));
             }
@@ -10299,13 +10304,25 @@ where
                         }).sum::<u64>();
                         (bytes, state.queued_len())
                     });
-                    // Record actual writes outside the shared obligation lock.
-                    if let Some(history) = &mut upload_reads.recent_writes {
-                        let now = std::time::Instant::now();
-                        let first = ready_uploads.iter().map(|&i| &upload_completions.requests[i]);
-                        let rest = following.iter().flat_map(|group| group.requests.iter());
-                        for &request in first.chain(rest).take(completed_frames) {
-                            history.record(upload_read_span(&upload_read_context, request), now);
+                    // Only retired frames count. A second drained group can
+                    // belong to a different file, or be only partly written.
+                    if upload_reads.track_after_miss && completed_frames != 0 {
+                        let history = &mut upload_reads.recent_writes;
+                        let map = &upload_read_context.piece_map;
+                        let indices = ready_uploads.iter().copied().take(completed_frames);
+                        read_ahead::record_batch(history, map, &upload_completions, indices);
+                        let rest = completed_frames.saturating_sub(ready_uploads.len());
+                        if let Some(second) = following.as_ref().filter(|_| rest > 0) {
+                            read_ahead::record_batch(history, map, second, 0..rest);
+                        }
+                    } else if !upload_reads.track_after_miss {
+                        if let Some(history) = &mut upload_reads.recent_writes {
+                            let now = std::time::Instant::now();
+                            let first = ready_uploads.iter().map(|&i| &upload_completions.requests[i]);
+                            let rest = following.iter().flat_map(|group| group.requests.iter());
+                            for &request in first.chain(rest).take(completed_frames) {
+                                history.record(upload_read_span(&upload_read_context, request), now);
+                            }
                         }
                     }
                     // This loop is the only request producer for this peer.
@@ -11169,6 +11186,7 @@ fn abort_upload_reads<F>(upload_reads: &mut UploadReadTasks<F>) {
         history.reset();
     }
     *upload_reads = UploadReadTasks {
+        track_after_miss: upload_reads.track_after_miss,
         recent_writes,
         disk_turns,
         ..UploadReadTasks::default()

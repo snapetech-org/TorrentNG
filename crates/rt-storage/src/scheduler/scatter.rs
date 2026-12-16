@@ -68,14 +68,17 @@ pub(super) enum Prefetch {
     Merge,
     Window,
     Reuse,
+    Demand,
 }
 
 #[cfg(target_os = "linux")]
 impl Prefetch {
     fn for_group(self, reused_regions: bool, count: usize) -> Self {
         match self {
-            Self::Reuse if reused_regions && count == AUTO_SCATTER_BLOCKS => Self::Window,
-            Self::Reuse => Self::OnMiss,
+            Self::Reuse | Self::Demand if reused_regions && count == AUTO_SCATTER_BLOCKS => {
+                Self::Window
+            }
+            Self::Reuse | Self::Demand => Self::OnMiss,
             other => other,
         }
     }
@@ -120,6 +123,7 @@ impl Prefetch {
             Some("merge") => Self::Merge,
             Some("window") => Self::Window,
             Some("reuse") => Self::Reuse,
+            Some("demand") => Self::Demand,
             _ => Self::Off,
         }
     }
@@ -382,7 +386,7 @@ impl Read {
         record_latency_observations(&counters.read_latency_buckets, latency, self.count as u64);
     }
 
-    pub(super) fn execute(mut self) -> Result<StorageRead, StorageError> {
+    pub(super) fn execute(mut self) -> Result<(StorageRead, bool), StorageError> {
         let file = self
             .pool
             .get_or_open_normalized(&self.path, OpenMode::Read, false)?;
@@ -417,6 +421,7 @@ impl Read {
         let hint = match self.prefetch {
             Prefetch::Off
             | Prefetch::Reuse
+            | Prefetch::Demand
             | Prefetch::OnMiss
             | Prefetch::Cluster
             | Prefetch::Extent
@@ -429,7 +434,7 @@ impl Read {
         #[cfg(target_os = "linux")]
         let worker_start = (self.prefetch == Prefetch::Feedback).then(Instant::now);
         #[cfg(target_os = "linux")]
-        let ready: ReadyMask = if matches!(
+        let (ready, missed): (ReadyMask, bool) = if matches!(
             self.prefetch,
             Prefetch::OnMiss
                 | Prefetch::Cluster
@@ -491,7 +496,7 @@ impl Read {
             counters
                 .page_cache_advise_failures
                 .fetch_add(u64::from(attempted - issued), Ordering::Relaxed);
-            if merge {
+            let ready = if merge {
                 combine_pending(
                     file.as_file(),
                     frame.as_mut_slice(),
@@ -501,7 +506,10 @@ impl Read {
                 )
             } else {
                 result.ready
-            }
+            };
+            // Only EAGAIN on the worker lease proves a cold range. Failed
+            // probes, short reads and inline fallbacks are not evidence.
+            (ready, result.missing != 0)
         } else {
             if hint {
                 let mut issued = 0u64;
@@ -522,10 +530,10 @@ impl Read {
                         .fetch_add(self.count as u64 - issued, Ordering::Relaxed);
                 }
             }
-            0
+            (0, false)
         };
         #[cfg(not(target_os = "linux"))]
-        let ready: ReadyMask = 0;
+        let (ready, missed): (ReadyMask, bool) = (0, false);
         let mut completed = ready.count_ones() as usize;
         // Sample only the worker's unhinted range loop. Queueing, opening,
         // frame acquisition and path revalidation are outside the interval.
@@ -604,10 +612,10 @@ impl Read {
                         result_len: total,
                     },
                 );
-                return Ok(StorageRead::Bytes(cached.unwrap_or(data)));
+                return Ok((StorageRead::Bytes(cached.unwrap_or(data)), missed));
             }
         }
-        Ok(StorageRead::Frame(frame))
+        Ok((StorageRead::Frame(frame), missed))
     }
 }
 
@@ -629,6 +637,17 @@ impl MountScheduler {
         #[cfg(target_os = "linux")]
         {
             self.scatter_prefetch == Prefetch::Reuse
+                && self.peer_scatter_limit() >= AUTO_SCATTER_BLOCKS
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Demand mode learns from completed sends only after a worker miss.
+    pub fn track_scatter_on_miss(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.scatter_prefetch == Prefetch::Demand
                 && self.peer_scatter_limit() >= AUTO_SCATTER_BLOCKS
         }
         #[cfg(not(target_os = "linux"))]
@@ -658,6 +677,22 @@ impl MountScheduler {
         priority: IoRequestPriority,
         reused_regions: bool,
     ) -> Result<StorageRead, StorageError> {
+        self.read_peer_scatter_observed(path, offsets, block_len, priority, reused_regions)
+            .await
+            .map(|(read, _)| read)
+    }
+
+    /// Return the read and whether a worker observed an actual cache miss
+    /// on this group. The evidence travels with the read, never via a
+    /// mount-wide counter or another peer's descriptor.
+    pub async fn read_peer_scatter_observed(
+        &self,
+        path: &Path,
+        offsets: &[u64],
+        block_len: usize,
+        priority: IoRequestPriority,
+        reused_regions: bool,
+    ) -> Result<(StorageRead, bool), StorageError> {
         #[cfg(not(target_os = "linux"))]
         let _ = reused_regions;
         if !(2..=self.peer_scatter_limit()).contains(&offsets.len())
@@ -719,7 +754,7 @@ impl MountScheduler {
                 self.counters
                     .peer_read_nowait_hits
                     .fetch_add(offsets.len() as u64, Ordering::Relaxed);
-                return Ok(result);
+                return Ok((result, false));
             }
             if admitted {
                 self.counters
@@ -736,7 +771,7 @@ impl MountScheduler {
             .run_reusable(&self.prepared_completions, job)
             .await
         {
-            Ok(PreadPreparation::Complete(read)) => Ok(read),
+            Ok(PreadPreparation::Scatter(read, missed)) => Ok((read, missed)),
             Ok(_) => Err(StorageError::Cancelled),
             Err(error) => {
                 if matches!(&error, StorageError::QueueFull { mount } if mount == "disk-backend" || mount == "scheduler-read-frame")
@@ -907,6 +942,11 @@ mod tests {
         assert_eq!(Prefetch::new(Some("reuse"), None), Prefetch::Off);
         for n in 2..=MAX_PEER_SCATTER_BLOCKS {
             assert_eq!(Prefetch::Reuse.for_group(false, n), Prefetch::OnMiss);
+            assert_eq!(Prefetch::Demand.for_group(false, n), Prefetch::OnMiss);
+            assert_eq!(
+                Prefetch::Demand.for_group(true, n),
+                Prefetch::Reuse.for_group(true, n)
+            );
             let mode = Prefetch::Reuse.for_group(true, n);
             assert_eq!(
                 mode,

@@ -393,9 +393,9 @@ pub(super) async fn read_upload_batch_blocks(
                 _read_permit: read_permits,
             });
         }
-        let data = upload
+        let (data, missed) = upload
             .storage
-            .read_peer_scatter_with_reuse(
+            .read_peer_scatter_observed(
                 &path,
                 &offsets[..specs.len()],
                 MAX_BLOCK_SIZE as usize,
@@ -405,6 +405,8 @@ pub(super) async fn read_upload_batch_blocks(
             .await?;
         anyhow::ensure!(data.len() == total_len, "incomplete packed peer read");
         return Ok(UploadPayloadBatch::Packed {
+            file_ordinal: first_span.file_ordinal,
+            missed,
             data: data.into_bytes(),
             _lease: lease,
             _read_permit: read_permits,
