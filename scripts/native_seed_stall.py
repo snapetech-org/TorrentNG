@@ -146,8 +146,8 @@ if __name__ == "__main__":
     reads = parser.add_mutually_exclusive_group()
     reads.add_argument("--retained", action="store_true")
     parser.add_argument("--scatter", type=int, choices=(0, 2, 4, 8, 16))
+    parser.add_argument("--rcvlowat", type=int, choices=(4, 8, 16))
     receive = parser.add_mutually_exclusive_group()
-    receive.add_argument("--rcvlowat", type=int, choices=(4, 8))
     receive.add_argument("--refill-wait", action="store_true")
     receive.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
@@ -160,6 +160,8 @@ if __name__ == "__main__":
     reads.add_argument("--scatter-nowait", action="store_true")
     parser.add_argument("--client-cpus", default="1-4")
     options = parser.parse_args()
+    if options.rcvlowat and options.refill_wait:
+        parser.error("A TCP threshold conflicts with --refill-wait")
     if options.demand_prefetch and options.scatter in (0, 2, 4):
         parser.error("--demand-prefetch needs groups of eight")
     if not 0 <= options.seed < 2**64:

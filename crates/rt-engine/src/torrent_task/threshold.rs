@@ -1,7 +1,8 @@
 //! Optional receive batching for busy, rate-limited plaintext Linux seeders.
 //! The peer loop exclusively owns the stream. On task abort it closes the
-//! socket. All continuing paths restore the original low water mark before
-//! processing any message, command or new storage dispatch.
+//! socket. Restore the original low water mark before processing a
+//! message or command. A concurrent read may seek credit, but it restores
+//! the socket before handling its completion or leaving paced mode.
 
 use super::PeerIo;
 use crate::upload_probe::UploadProbe;
@@ -49,6 +50,7 @@ pub(super) struct Threshold {
 }
 
 pub(super) enum Resume {
+    Read,
     Socket,
     Command,
     Deadline,
@@ -61,6 +63,7 @@ impl Threshold {
             this.blocks = match std::env::var("TNG_UPLOAD_RCVLOWAT").as_deref() {
                 Ok("4") => 4,
                 Ok("8") => 8,
+                Ok("16") => 16,
                 _ => 0,
             };
         }
@@ -123,7 +126,7 @@ impl Threshold {
         if let Some(p) = probe {
             let counter = match reason {
                 Resume::Socket => &p.ready,
-                Resume::Command => &p.interrupted,
+                Resume::Read | Resume::Command => &p.interrupted,
                 Resume::Deadline => &p.expired,
             };
             counter.fetch_add(1, Relaxed);
@@ -294,6 +297,28 @@ mod tests {
         }
         assert_eq!(probe.ready.load(Relaxed), 1);
         assert_eq!(probe.interrupted.load(Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn funded_read_releases_a_cancel_below_the_sixteen_frame_threshold() {
+        let (mut io, mut client) = pair().await;
+        let probe = UploadProbe::default();
+        let mut policy = batch(16);
+        let cancel = Message::Cancel {
+            piece: 3,
+            begin: 0,
+            length: 16384,
+        };
+        assert!(io.try_next_ready().is_none());
+        policy.arm(&io, Some(&probe));
+        assert_eq!(get(stream(&io)).unwrap(), 272);
+        client.write_all(&cancel.encode()).await.unwrap();
+        policy.restore(&io, Resume::Read, Some(&probe)).unwrap();
+        assert!(!policy.active());
+        assert_eq!(get(stream(&io)).unwrap(), 1);
+        assert_eq!(read(&mut io).await, Some(cancel));
+        assert_eq!(probe.interrupted.load(Relaxed), 1);
+        assert_eq!(probe.armed.load(Relaxed), 1);
     }
 
     #[tokio::test]

@@ -9332,7 +9332,8 @@ where
         );
         let collect_refills = refill_mode != threshold::Refill::Immediate;
         let overlap_refills = refill_mode == threshold::Refill::Overlap;
-        let mut threshold = threshold::Threshold::new(plain_upload && !collect_refills);
+        let mut threshold =
+            threshold::Threshold::new(plain_upload && refill_mode != threshold::Refill::Pause);
         if threshold.blocks > 0 && upload.have_pieces.count_ones() != upload.have_pieces.len() {
             threshold.blocks = 0;
         }
@@ -10160,6 +10161,7 @@ where
                 // give buffered input a turn before scheduling any more work.
                 // A burst of fast completions must never extend the pause.
                 if overlap_refills && std::mem::take(&mut refill_waiting) {
+                    threshold.restore(&peer_io, threshold::Resume::Read, probe)?;
                     upload_dispatch_pending = true;
                     upload_coalescing_expired = true;
                 }
@@ -10288,6 +10290,7 @@ where
                     // buffered control frame must remain immediately visible.
                     let target = usize::from(threshold.blocks);
                     if target != 0 && ready_uploads.len() >= target
+                        && (!overlap_refills || !upload_dispatch_pending)
                         && !upload_choked && outstanding.is_empty()
                         && upload_reads.is_empty() && deferred_peer_message.is_none()
                         && peer_cmd_rx.is_empty() && !peer_cmd_rx.is_closed()
@@ -10437,6 +10440,7 @@ where
                     // A live policy change can disable pacing between the
                     // geometry check above and the authoritative dispatch.
                     if overlap_refills && !upload_reads.paced_pending {
+                        threshold.restore(&peer_io, threshold::Resume::Read, probe)?;
                         refill_waiting = false;
                     }
                 }

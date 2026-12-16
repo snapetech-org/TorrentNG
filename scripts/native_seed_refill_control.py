@@ -117,6 +117,8 @@ def trial(args, root):
            "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid"}
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
+    if args.scatter is not None:
+        env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter)
     if args.next_turn:
         env["TNG_UPLOAD_TURN_WAKE"] = "next"
     if args.rcvlowat is not None:
@@ -151,7 +153,7 @@ def trial(args, root):
         if digest != result["sha256"] or child.poll() is not None:
             raise RuntimeError("Bad hash or unexpected daemon exit")
         return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
-                    overlap_refill=args.overlap_refill, refill_waits=waits,
+                    scatter=args.scatter, overlap_refill=args.overlap_refill, refill_waits=waits,
                     next_turn=args.next_turn, rcvlowat=args.rcvlowat, wake_stats=counters,
                     binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
     finally:
@@ -177,9 +179,9 @@ if __name__ == "__main__":
                         help="Wake only the next eligible waiter under shared pacing")
     parser.add_argument("--split-refill", action="store_true",
                         help="Split each full window into two bursts with no trailing wake request")
-    receive_policy = parser.add_mutually_exclusive_group()
-    receive_policy.add_argument("--rcvlowat", type=int, choices=(4, 8))
-    receive_policy.add_argument("--overlap-refill", action="store_true",
+    parser.add_argument("--scatter", type=int, choices=(4, 8, 16))
+    parser.add_argument("--rcvlowat", type=int, choices=(4, 8, 16))
+    parser.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
     options = parser.parse_args()
     options.daemon = options.daemon.resolve(strict=True)

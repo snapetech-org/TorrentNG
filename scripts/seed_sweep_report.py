@@ -222,8 +222,8 @@ def report(rows, candidate, labels, repeats, cases):
                 or ((refill_wait or overlap) and (identity[1] != "torrentngd" or any(identity[3:6])))):
             raise ValueError("Refill trials require automatic TorrentNG pacing")
         threshold = row.get("rcvlowat")
-        if threshold is not None and (type(threshold) is not int or threshold not in (4, 8)
-                                      or identity[1] != "torrentngd" or any(identity[3:6]) or refill_wait or overlap):
+        if threshold is not None and (type(threshold) is not int or threshold not in (4, 8, 16)
+                                      or identity[1] != "torrentngd" or any(identity[3:6]) or refill_wait):
             raise ValueError("Invalid TCP receive threshold")
         identity += (drain, retained, *modes, handoff, next_turn, refill_wait, overlap, threshold)
         scatter = row.get("scatter")

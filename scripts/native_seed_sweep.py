@@ -164,8 +164,8 @@ def receive_thresholds(options, clients):
     result = {}
     for option in options:
         label, sep, count = option.partition("=")
-        if not sep or label not in labels or label in result or count not in ("4", "8"):
-            raise ValueError("Use --rcvlowat LABEL=4 or LABEL=8 once per named TorrentNG client")
+        if not sep or label not in labels or label in result or count not in ("4", "8", "16"):
+            raise ValueError("Use --rcvlowat LABEL=4, LABEL=8 or LABEL=16 once per named TorrentNG client")
         result[label] = int(count)
     return result
 
@@ -645,7 +645,7 @@ def main():
     p.add_argument("--window-prefetch", action="append", default=[],
                    help="Merge with up to one MiB per missed region in a full eight-block scatter group")
     p.add_argument("--rcvlowat", action="append", default=[],
-                   help="Linux, use a bounded receive threshold of LABEL=4 or LABEL=8 request frames")
+                   help="Linux, use a bounded receive threshold of LABEL=4, LABEL=8 or LABEL=16 request frames")
     p.add_argument("--work-stats", action="store_true",
                    help="Collect thread CPU by upload stage on Linux with seed-diagnostics, implies --wake-stats")
     p.add_argument("--wake-stats", action="store_true",
@@ -734,8 +734,8 @@ def main():
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
-    if set(args.overlap_refill) & set(args.refill_wait + args.pace + args.fair + args.wide + list(args.rcvlowat)):
-        p.error("--overlap-refill requires automatic pacing without a second receive policy")
+    if set(args.overlap_refill) & set(args.refill_wait + args.pace + args.fair + args.wide):
+        p.error("--overlap-refill requires automatic pacing without --refill-wait")
     if set(args.rcvlowat) & set(args.refill_wait + args.pace + args.fair + args.wide):
         p.error("--rcvlowat requires automatic pacing without --refill-wait")
     if set(args.refill_wait) & set(args.pace + args.fair + args.wide):

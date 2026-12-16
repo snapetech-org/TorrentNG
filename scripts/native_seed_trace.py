@@ -434,8 +434,8 @@ def main():
     p.add_argument("--handoff", choices=("queue", "wake", "both"))
     p.add_argument("--drain", action="store_true", help="Join ready TCP upload groups")
     p.add_argument("--scatter", type=int, choices=(0, 2, 4, 8, 16))
+    p.add_argument("--rcvlowat", type=int, choices=(4, 8, 16))
     receive = p.add_mutually_exclusive_group()
-    receive.add_argument("--rcvlowat", type=int, choices=(4, 8))
     receive.add_argument("--refill-wait", action="store_true")
     receive.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
@@ -455,6 +455,8 @@ def main():
     pacing.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
     p.add_argument("--timeout", type=int, default=60)
     a = p.parse_args()
+    if a.rcvlowat and a.refill_wait:
+        p.error("A TCP threshold conflicts with --refill-wait")
     if a.label is not None and not re.fullmatch(r"[a-zA-Z0-9_-]+", a.label):
         p.error("Use a short alphanumeric client label, optionally with dashes or underscores")
     if not (1 <= a.mib <= 1024 and 1 <= a.peers <= 16 and 1 <= a.rate <= 4096

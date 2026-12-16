@@ -243,6 +243,7 @@ class SweepReport(unittest.TestCase):
     def test_threshold_is_native_automatic_numeric_and_fixed_across_rounds(self):
         clients = [("new", "torrentngd", "x"), ("old", "rtorrent", "y")]
         self.assertEqual(probe.receive_thresholds(["new=8"], clients), {"new": 8})
+        self.assertEqual(probe.receive_thresholds(["new=16"], clients), {"new": 16})
         for bad in (["new=1"], ["other=4"], ["old=8"], ["new=4", "new=8"], ["new=04"]):
             with self.assertRaises(ValueError):
                 probe.receive_thresholds(bad, clients)
@@ -316,11 +317,14 @@ class SweepReport(unittest.TestCase):
         for r in changed:
             r["overlap_refill"] = True
         sweep.report(rows, "new", ["new", "old"], 10, [1])
-        for patch in (dict(overlap_refill=1), dict(refill_wait=True), dict(rcvlowat=8),
+        for patch in (dict(overlap_refill=1), dict(refill_wait=True), dict(rcvlowat=9),
                       dict(kind="rtorrent"), dict(wide=True), dict(paced=True)):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 bad = [dict(r, **patch) if r["client"] == "new" else r for r in rows]
                 sweep.report(bad, "new", ["new", "old"], 10, [1])
+        for r in changed:
+            r["rcvlowat"] = 16
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
         changed[0]["overlap_refill"] = False
         with self.assertRaises(ValueError):
             sweep.report(rows, "new", ["new", "old"], 10, [1])
