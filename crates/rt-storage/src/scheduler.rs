@@ -3255,14 +3255,16 @@ impl DeviceQueue {
         class: IoClass,
         mount: String,
     ) -> Result<DeviceOperationPermit, StorageError> {
-        self.acquire_with_priority(class, mount, IoRequestPriority::normal())
+        self.acquire_with_priority(class, || mount, IoRequestPriority::normal())
             .await
     }
 
     async fn acquire_with_priority(
         self: &Arc<Self>,
         class: IoClass,
-        mount: String,
+        // The uncontended path never needs a mount key. Callers supply
+        // only the label construction, with no lock or filesystem access.
+        mount: impl FnOnce() -> String,
         priority: IoRequestPriority,
     ) -> Result<DeviceOperationPermit, StorageError> {
         let (waiter_id, immediate, grant, receiver) = {
@@ -3288,7 +3290,7 @@ impl DeviceQueue {
                 if state.pending_count >= pending_limit {
                     drop(state);
                     dispatch_device_grant(grant);
-                    return Err(StorageError::QueueFull { mount });
+                    return Err(StorageError::QueueFull { mount: mount() });
                 }
 
                 let (sender, receiver) = oneshot::channel();
@@ -3296,7 +3298,7 @@ impl DeviceQueue {
                 enqueue_device_waiter(
                     &mut state,
                     class,
-                    Arc::from(mount),
+                    Arc::from(mount()),
                     DeviceWaiter {
                         id,
                         priority,
@@ -3412,7 +3414,10 @@ fn collect_device_grant(
     queue: &Arc<DeviceQueue>,
     state: &mut DeviceQueueState,
 ) -> Option<DeviceGrant> {
-    while state.active < queue.active_limit {
+    // Both admission and completion come through here. An empty queue
+    // cannot award a slot. Skip the clock, urgent scan and full weighted
+    // rotation, including after discarding the last cancelled waiter.
+    while state.pending_count != 0 && state.active < queue.active_limit {
         let (slot, waiter) = pop_next_device_waiter(state, Instant::now())?;
         state.dispatch_cursor = next_device_cursor(slot);
         if waiter.sender.is_closed() {
@@ -4828,7 +4833,7 @@ impl MountScheduler {
             .device_queue
             .acquire_with_priority(
                 class,
-                format!("storage-root-{}", self.storage_root.0),
+                || format!("storage-root-{}", self.storage_root.0),
                 priority,
             )
             .await;
@@ -8923,6 +8928,56 @@ mod tests {
         assert!(!IoRequestPriority::deadline(now + Duration::from_secs(5)).is_urgent());
         assert!(IoRequestPriority::deadline(now - Duration::from_secs(1)).is_urgent());
         assert!(IoRequestPriority::choke_critical(now + Duration::from_secs(5)).is_urgent());
+    }
+
+    #[tokio::test]
+    async fn uncontended_device_permits_skip_the_label_and_preserve_dispatch_order() {
+        let queue = Arc::new(DeviceQueue::new(Arc::from("device:test"), 2, 1));
+        let priority = IoRequestPriority::normal();
+        let cursor = lock_recover(&queue.state).dispatch_cursor;
+        let mut previous = None;
+        for _ in 0..64 {
+            let permit = queue
+                .acquire_with_priority(
+                    IoClass::PeerRead,
+                    || panic!("idle device built a queue label"),
+                    priority,
+                )
+                .await
+                .unwrap();
+            assert_ne!(previous, Some(permit.operation_id));
+            previous = Some(permit.operation_id);
+            drop(permit);
+        }
+        assert_eq!(lock_recover(&queue.state).dispatch_cursor, cursor);
+        assert_eq!(queue.available(), 2);
+    }
+
+    #[tokio::test]
+    async fn queued_mount_and_rejected_mount_keep_their_own_labels() {
+        let queue = Arc::new(DeviceQueue::new(Arc::from("device:test"), 2, 1));
+        let active = queue.try_acquire_uncontended().unwrap();
+        let priority = IoRequestPriority::normal();
+        let waiting = queue.acquire_with_priority(IoClass::PeerRead, || "queued".into(), priority);
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        {
+            let state = lock_recover(&queue.state);
+            assert_eq!(state.pending_count, 1);
+            assert!(state.pending_by_mount.contains_key("queued"));
+        }
+        assert!(matches!(
+            queue.acquire_with_priority(IoClass::PeerRead, || "rejected".into(), priority).await,
+            Err(StorageError::QueueFull { mount }) if mount == "rejected"
+        ));
+        drop(active);
+        // The pending caller already owns the next permit before it polls.
+        assert!(queue.try_acquire_uncontended().is_none());
+        drop(waiting.await.unwrap());
+        assert_eq!(queue.available(), 2);
+        let state = lock_recover(&queue.state);
+        assert_eq!(state.pending_count, 0);
+        assert!(state.pending_by_mount.is_empty());
     }
 
     #[tokio::test]
