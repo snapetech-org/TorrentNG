@@ -258,6 +258,21 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_single_retry_requires_hybrid_confirmation_and_demand_throughout(self):
+        rows = sample()
+        clients = [r for r in rows if r["client"] == "new"]
+        for r in clients:
+            r.update(hybrid_nowait=True, confirm_slow=True, demand_prefetch=True, retry_slow=True)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for flag, invalid in (("confirm_slow", False), ("demand_prefetch", False), ("retry_slow", 1)):
+            clients[0][flag] = invalid
+            with self.assertRaisesRegex(ValueError, "retry"):
+                sweep.report(rows, "new", ["old", "new"], 10, [1])
+            clients[0][flag] = True
+        del clients[0]["retry_slow"]
+        with self.assertRaisesRegex(ValueError, "Client changed"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_seed_reclaim_requires_startup_reclaim_throughout(self):
         rows = sample()
         clients = [r for r in rows if r["client"] == "new"]

@@ -283,7 +283,10 @@ def report(rows, candidate, labels, repeats, cases):
         confirm_slow = row.get("confirm_slow", False)
         if type(confirm_slow) is not bool or (confirm_slow and not row.get("hybrid_nowait")):
             raise ValueError("Slow hit confirmation requires hybrid scatter reads")
-        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api, confirm_slow, text_reclaim, seed_reclaim)
+        retry_slow = row.get("retry_slow", False)
+        if type(retry_slow) is not bool or (retry_slow and not (confirm_slow and row.get("demand_prefetch"))):
+            raise ValueError("Slow hit retry requires confirmation and demand prefetch")
+        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api, confirm_slow, text_reclaim, seed_reclaim, retry_slow)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]

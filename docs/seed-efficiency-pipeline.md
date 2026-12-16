@@ -304,6 +304,25 @@ returning a nonzero status for any exceeded limit. The `memory` section
 includes peak RSS, anonymous memory and file-backed PSS so changes
 in shared pages are visible. Each peak is sampled independently.
 
+### Try a single probe during a slow read pause
+
+For an experimental Linux arm, combine `--retry-slow LABEL` with
+`--hybrid-nowait LABEL --confirm-slow LABEL --demand-prefetch LABEL`
+in the native sweep. The daemon uses `TNG_STORAGE_PEER_READ_NOWAIT=hybrid-retry`
+with `TNG_STORAGE_SCATTER_PREFETCH=demand`. The compact launcher keeps
+`hybrid-confirm`. Compare settings on the same executable.
+
+On local ext4, XFS or Btrfs a second slow but complete cache hit can
+pause inline reads for 32 groups or more. During that pause an entire
+worker group must pass the cache-only reads and final path check in
+under 200 microseconds on the same descriptor. One subsequent group
+can try the existing cache-only path on that descriptor and generation.
+A complete hit under 1 ms ends that specific pause. A later ordinary
+decision supersedes it. No additional prefetch or payload retention is
+involved. For a separate diagnostic run, enable
+`RUST_LOG=warn,torrentng::upload_recovery=debug` to count attempts and
+resumptions. Leave this logging off during timed comparisons.
+
 ### Isolate code used for the initial import
 
 On Linux, `TNG_DAEMON_TEXT_RECLAIM=seed` includes the initial release

@@ -5,9 +5,11 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use crate::file_handle::{LeasedFile, LeasedFileHandle};
 use crate::open::FileIdentity;
 
 #[derive(Debug)]
@@ -20,6 +22,56 @@ pub(crate) struct Policy {
     retained: bool,
     sequential_budget: ProbeBudget,
     scatter_budget: ProbeBudget,
+    recovery: Option<Box<Mutex<Option<Arc<Retry>>>>>,
+}
+
+/// One probe for one slow-hit pause. No reference to payload, frame or
+/// descriptor permits survives the read. A replacement lease cannot qualify.
+#[derive(Debug)]
+pub(crate) struct Retry {
+    source: Weak<LeasedFile>,
+    generation: u64,
+    state: AtomicU8,
+}
+
+impl Retry {
+    const WAITING: u8 = 0;
+    const READY: u8 = 1;
+    const SPENT: u8 = 2;
+
+    pub(crate) fn observe(&self, file: &LeasedFileHandle, complete: bool, elapsed: Duration) {
+        if !self.source.ptr_eq(&file.source_weak()) {
+            return;
+        }
+        if complete && elapsed < Duration::from_micros(200) {
+            let _ = self.state.compare_exchange(
+                Self::WAITING,
+                Self::READY,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        } else {
+            self.state.store(Self::SPENT, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.state.load(Ordering::Relaxed) == Self::READY
+    }
+
+    pub(crate) fn take(&self, file: &LeasedFile, generation: u64) -> bool {
+        generation == self.generation
+            && std::ptr::eq(self.source.as_ptr(), file)
+            && self
+                .state
+                .compare_exchange(
+                    Self::READY,
+                    Self::SPENT,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -35,7 +87,7 @@ impl Policy {
         let local_scatter = matches!(fs, Some("ext4" | "xfs" | "btrfs"));
         let enabled = !network
             && match setting.as_deref() {
-                Some("hybrid" | "hybrid-confirm") => local_scatter,
+                Some("hybrid" | "hybrid-confirm" | "hybrid-retry") => local_scatter,
                 Some("auto" | "resident" | "recent" | "retained") => eligible,
                 Some("1" | "true" | "yes" | "on") => true,
                 _ => false,
@@ -45,10 +97,11 @@ impl Policy {
             scatter: !network
                 && matches!(
                     setting.as_deref(),
-                    Some("scatter" | "hybrid" | "hybrid-confirm")
+                    Some("scatter" | "hybrid" | "hybrid-confirm" | "hybrid-retry")
                 )
                 && local_scatter,
-            confirm_slow_hit: setting.as_deref() == Some("hybrid-confirm"),
+            confirm_slow_hit: matches!(setting.as_deref(), Some("hybrid-confirm" | "hybrid-retry")),
+            recovery: (enabled && setting.as_deref() == Some("hybrid-retry")).then(Box::default),
             resident_only: matches!(setting.as_deref(), Some("resident" | "recent" | "retained")),
             recent: enabled && matches!(setting.as_deref(), Some("recent" | "retained")),
             retained: enabled && setting.as_deref() == Some("retained"),
@@ -95,6 +148,72 @@ impl Policy {
     pub(crate) fn record_scatter(&self, hit: bool, elapsed: Duration) {
         let first_pause = if self.confirm_slow_hit { 1 } else { 16 };
         self.scatter_budget.record(hit, elapsed, Some(first_pause));
+    }
+
+    pub(crate) fn record_group(
+        &self,
+        hit: bool,
+        elapsed: Duration,
+        source: Option<&LeasedFileHandle>,
+        generation: u64,
+    ) {
+        let Some(slot) = &self.recovery else {
+            return self.record_scatter(hit, elapsed);
+        };
+        // Only the opt-in mode serializes decisions. Never hold this lock
+        // across a file lookup, syscall, wait for credits or worker dispatch.
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = slot.take() {
+            old.state.store(Retry::SPENT, Ordering::Relaxed);
+        }
+        let unpaused = self.scatter_budget.skip.load(Ordering::Relaxed) == 0;
+        self.record_scatter(hit, elapsed);
+        if unpaused
+            && hit
+            && elapsed >= Duration::from_millis(1)
+            && self.scatter_budget.skip.load(Ordering::Relaxed) > 1
+        {
+            *slot = source.map(|file| {
+                Arc::new(Retry {
+                    source: file.source_weak(),
+                    generation,
+                    state: AtomicU8::new(Retry::WAITING),
+                })
+            });
+        }
+    }
+
+    pub(crate) fn retry(&self, generation: u64) -> Option<Arc<Retry>> {
+        let slot = self.recovery.as_ref()?.try_lock().ok()?;
+        let ticket = slot.as_ref()?;
+        (ticket.generation == generation && ticket.state.load(Ordering::Relaxed) != Retry::SPENT)
+            .then(|| Arc::clone(ticket))
+    }
+
+    pub(crate) fn finish_retry(
+        &self,
+        ticket: &Arc<Retry>,
+        hit: bool,
+        elapsed: Duration,
+        generation: u64,
+    ) {
+        let Some(slot) = &self.recovery else { return };
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        // A concurrent ordinary probe may have imposed a different pause.
+        if slot
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(ticket, active))
+        {
+            *slot = None;
+            let resumed =
+                hit && elapsed < Duration::from_millis(1) && generation == ticket.generation;
+            if resumed {
+                self.scatter_budget.misses.store(0, Ordering::Relaxed);
+                self.scatter_budget.skip.store(0, Ordering::Relaxed);
+            }
+            drop(slot);
+            tracing::debug!(target: "torrentng::upload_recovery", hit, resumed, elapsed_us = elapsed.as_micros() as u64, "completed single cache probe");
+        }
     }
 }
 
@@ -308,6 +427,109 @@ pub(crate) fn cached_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lease() -> LeasedFileHandle {
+        let file = tempfile::tempfile().unwrap();
+        let id = crate::open::file_identity(&file).unwrap();
+        let permit = crate::file_handle::DescriptorLimiter::new(4)
+            .try_acquire()
+            .unwrap();
+        LeasedFileHandle::new(Arc::new(LeasedFile::new(file, id, permit)))
+    }
+
+    fn slow_pair(file: &LeasedFileHandle) -> (Policy, Arc<Retry>) {
+        let policy = Policy::new(Some("hybrid-retry"), Some("ext4"), false);
+        let slow = Duration::from_millis(1);
+        policy.record_group(true, slow, Some(file), 7);
+        assert!(policy.retry(7).is_none());
+        assert!(!policy.probe_scatter());
+        assert!(policy.probe_scatter());
+        policy.record_group(true, slow, Some(file), 7);
+        assert!(!policy.probe_scatter());
+        let ticket = policy.retry(7).unwrap();
+        (policy, ticket)
+    }
+
+    #[test]
+    fn slow_retry_needs_one_fast_worker_on_the_same_lease_and_generation() {
+        let file = lease();
+        let other = lease();
+        let (p, t) = slow_pair(&file);
+        let source = file.source_weak().upgrade().unwrap();
+        assert!(!t.take(&source, 7));
+        assert!(p.retry(8).is_none());
+        t.observe(&other, true, Duration::ZERO);
+        assert!(!t.ready());
+        t.observe(&file, true, Duration::from_micros(199));
+        assert!(!t.take(&other.source_weak().upgrade().unwrap(), 7));
+        assert!(!t.take(&source, 8));
+        assert!(t.take(&source, 7));
+        t.observe(&file, true, Duration::ZERO);
+        assert!(!t.take(&source, 7));
+        p.finish_retry(&t, true, Duration::ZERO, 7);
+        assert!(p.probe_scatter());
+        assert!(p.retry(7).is_none());
+        assert_eq!(p.scatter_budget.misses.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn slow_retry_cannot_rescue_a_miss_replaced_lease_or_slow_worker() {
+        let file = lease();
+        for (complete, elapsed) in [(false, Duration::ZERO), (true, Duration::from_micros(200))] {
+            let (p, t) = slow_pair(&file);
+            t.observe(&file, complete, elapsed);
+            t.observe(&file, true, Duration::ZERO);
+            assert!(p.retry(7).is_none());
+            assert!(!p.probe_scatter());
+        }
+        let (p, t) = slow_pair(&file);
+        t.observe(&file, true, Duration::ZERO);
+        drop(file);
+        assert!(t.source.upgrade().is_none());
+        assert!(!t.take(&lease().source_weak().upgrade().unwrap(), 7));
+        assert!(!p.probe_scatter());
+    }
+
+    #[test]
+    fn slow_retry_cannot_clear_newer_or_cold_backoff() {
+        let file = lease();
+        let slow = Duration::from_millis(1);
+        for (hit, elapsed, generation, raced) in [
+            (false, Duration::ZERO, 7, false),
+            (true, slow, 7, false),
+            (true, Duration::ZERO, 8, false),
+            (true, Duration::ZERO, 7, true),
+        ] {
+            let (p, t) = slow_pair(&file);
+            t.observe(&file, true, Duration::ZERO);
+            assert!(t.take(&file.source_weak().upgrade().unwrap(), 7));
+            if raced {
+                p.record_group(false, slow, None, 7);
+                p.record_group(true, slow, Some(&file), 7);
+            }
+            p.finish_retry(&t, hit, elapsed, generation);
+            assert!(p.retry(7).is_none());
+            assert_eq!(
+                p.scatter_budget.skip.load(Ordering::Relaxed),
+                if raced { 1024 } else { 31 }
+            );
+        }
+    }
+
+    #[test]
+    fn slow_retry_stays_local_and_requires_a_slow_success() {
+        for (fs, network) in [(None, false), (Some("tmpfs"), false), (Some("xfs"), true)] {
+            let p = Policy::new(Some("hybrid-retry"), fs, network);
+            assert!(!p.probe_scatter() && !p.probe() && p.recovery.is_none());
+        }
+        let p = Policy::new(Some("hybrid-retry"), Some("btrfs"), false);
+        p.record_group(false, Duration::from_millis(1), None, 7);
+        assert!(p.retry(7).is_none());
+        assert!(!p.probe_scatter() && p.probe());
+        assert!(Policy::new(Some("hybrid-confirm"), Some("ext4"), false)
+            .recovery
+            .is_none());
+    }
 
     #[test]
     fn cache_only_path_preserves_unix_bytes_and_rejects_nul() {

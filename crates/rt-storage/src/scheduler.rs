@@ -14134,6 +14134,60 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn demand_retry_checks_descriptor_and_reads_exact_bytes_even_when_nowait_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("warm");
+        let other = root.path().join("other");
+        std::fs::write(&path, b"abcdefghijklmnop").unwrap();
+        std::fs::write(&other, b"ABCDEFGHIJKLMNOP").unwrap();
+        let mut scheduler = scatter_scheduler();
+        scheduler.scatter_prefetch = scatter::Prefetch::Demand;
+        scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(
+            Some("hybrid-retry"),
+            Some("ext4"),
+            false,
+        ));
+        let file = scheduler
+            .file_pool
+            .get_or_open(&path, OpenMode::Read, false)
+            .unwrap();
+        let generation = scheduler.peer_read_cache_epoch.load(Ordering::Acquire);
+        let policy = &scheduler.warm_read;
+        for _ in 0..2 {
+            policy.record_group(true, Duration::from_millis(1), Some(&file), generation);
+            assert!(!policy.probe_scatter());
+        }
+        let ticket = policy.retry(generation).unwrap();
+        ticket.observe(&file, true, Duration::ZERO);
+        for (target, expected, attempts) in
+            [(&other, b"MNOPABCDIJKL", 0), (&path, b"mnopabcdijkl", 3)]
+        {
+            let read = scheduler
+                .read_peer_scatter(target, &[12, 0, 8], 4, IoRequestPriority::normal())
+                .await
+                .unwrap();
+            assert_eq!(read.as_slice(), expected);
+            drop(read);
+            let stats = scheduler.stats();
+            assert_eq!(
+                stats.peer_read_nowait_hits + stats.peer_read_nowait_fallbacks,
+                attempts
+            );
+            assert_storage_admission_released(&scheduler);
+        }
+        assert!(policy.retry(generation).is_none());
+        std::fs::write(&path, b"abcd").unwrap();
+        assert!(matches!(
+            scheduler
+                .read_peer_scatter(&path, &[12, 0, 8], 4, IoRequestPriority::normal())
+                .await,
+            Err(StorageError::ShortIo { .. })
+        ));
+        assert_storage_admission_released(&scheduler);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn worker_feedback_retries_only_the_warm_file_during_scatter_backoff() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("warm");

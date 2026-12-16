@@ -145,6 +145,8 @@ pub(super) struct Read {
     retain: Option<Box<Retain>>,
     #[cfg(target_os = "linux")]
     prefetch: Prefetch,
+    #[cfg(target_os = "linux")]
+    retry: Option<Arc<crate::warm_read::Retry>>,
     // Hold all credit, including the class permit, through completion
     // even when the receiver disconnects while a worker is running.
     _class: OwnedSemaphorePermit,
@@ -314,10 +316,10 @@ impl Read {
     fn try_nowait(
         &mut self,
         epoch: &AtomicU64,
+        generation: u64,
         admitted: &mut bool,
         #[cfg(feature = "seed-diagnostics")] sample: &mut Option<probe::Sample>,
     ) -> Option<StorageRead> {
-        let generation = epoch.load(Ordering::Acquire);
         let offsets = &self.offsets[..self.count];
         let end = offsets.iter().max()?.checked_add(self.block_len as u64)?;
         let recovery = !*admitted;
@@ -327,7 +329,10 @@ impl Read {
             .catalog
             .try_get_cached_lease_if(&self.path, end, |file| {
                 if recovery {
-                    *admitted = file.warm_scatter.take();
+                    *admitted = match &self.retry {
+                        Some(ticket) => ticket.take(file, generation),
+                        None => file.warm_scatter.take(),
+                    };
                 }
                 *admitted
             })?;
@@ -456,7 +461,8 @@ impl Read {
             Prefetch::Adaptive => file.scatter_history().take_hint(),
         };
         #[cfg(target_os = "linux")]
-        let worker_start = (self.prefetch == Prefetch::Feedback).then(Instant::now);
+        let worker_start =
+            (self.prefetch == Prefetch::Feedback || self.retry.is_some()).then(Instant::now);
         #[cfg(target_os = "linux")]
         let (ready, missed): (ReadyMask, bool) = if matches!(
             self.prefetch,
@@ -607,8 +613,13 @@ impl Read {
         }
         #[cfg(target_os = "linux")]
         if let Some(start) = worker_start {
-            file.warm_scatter()
-                .observe_worker(ready.count_ones() as usize == self.count, start.elapsed());
+            let complete = ready.count_ones() as usize == self.count;
+            match &self.retry {
+                Some(ticket) => ticket.observe(&file, complete, start.elapsed()),
+                None => file
+                    .warm_scatter()
+                    .observe_worker(complete, start.elapsed()),
+            }
         }
         self.complete(&mut frame);
         #[cfg(target_os = "linux")]
@@ -751,6 +762,10 @@ impl MountScheduler {
         let prepare = meter.as_ref().map(|m| m.prepare.start());
         let mut positions = [0; MAX_PEER_SCATTER_BLOCKS];
         positions[..offsets.len()].copy_from_slice(offsets);
+        #[cfg(target_os = "linux")]
+        let mut admitted = self.warm_read.probe_scatter();
+        #[cfg(target_os = "linux")]
+        let demand = !priority.is_urgent() && self.scatter_prefetch == Prefetch::Demand;
         let read = Read {
             #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
             cpu: meter.clone(),
@@ -759,6 +774,13 @@ impl MountScheduler {
             offsets: positions,
             #[cfg(target_os = "linux")]
             retain: self.retain_group(path, offsets.len() * block_len),
+            #[cfg(target_os = "linux")]
+            retry: if !admitted && demand {
+                self.warm_read
+                    .retry(self.peer_read_cache_epoch.load(Ordering::Acquire))
+            } else {
+                None
+            },
             #[cfg(target_os = "linux")]
             prefetch: if priority.is_urgent() {
                 Prefetch::Off
@@ -777,9 +799,8 @@ impl MountScheduler {
         #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
         let _probe_cost = meter.as_ref().map(|m| m.probe.start());
         #[cfg(target_os = "linux")]
-        let mut admitted = self.warm_read.probe_scatter();
-        #[cfg(target_os = "linux")]
         let read = if admitted
+            || read.retry.as_ref().is_some_and(|ticket| ticket.ready())
             || (read.prefetch == Prefetch::Feedback && self.warm_read.scatter_enabled())
         {
             let mut read = read;
@@ -787,21 +808,38 @@ impl MountScheduler {
             #[cfg(feature = "seed-diagnostics")]
             let mut sample = probe::Sample::start();
             let probe_start = Instant::now();
+            let generation = self.peer_read_cache_epoch.load(Ordering::Acquire);
             let result = read.try_nowait(
                 &self.peer_read_cache_epoch,
+                generation,
                 &mut admitted,
                 #[cfg(feature = "seed-diagnostics")]
                 &mut sample,
             );
-            if ordinary || cfg!(feature = "seed-diagnostics") {
+            if ordinary || (admitted && read.retry.is_some()) || cfg!(feature = "seed-diagnostics")
+            {
                 let elapsed = probe_start.elapsed();
                 #[cfg(feature = "seed-diagnostics")]
                 let cost = sample.map(probe::Sample::finish);
-                // A retry can neither clear nor extend another file's backoff.
                 if ordinary {
                     #[cfg(feature = "seed-diagnostics")]
                     let _decision = meter.as_ref().map(|m| m.decision.start());
-                    self.warm_read.record_scatter(result.is_some(), elapsed);
+                    let source = if demand {
+                        read.submission._file_owner.as_deref()
+                    } else {
+                        None
+                    };
+                    self.warm_read
+                        .record_group(result.is_some(), elapsed, source, generation);
+                } else if admitted {
+                    if let Some(ticket) = &read.retry {
+                        self.warm_read.finish_retry(
+                            ticket,
+                            result.is_some(),
+                            elapsed,
+                            self.peer_read_cache_epoch.load(Ordering::Acquire),
+                        );
+                    }
                 }
                 #[cfg(feature = "seed-diagnostics")]
                 if let Some(cost) = cost {
