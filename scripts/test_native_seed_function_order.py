@@ -704,6 +704,67 @@ class LocalComparisonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "runtime profile"):
                 compare.compare(args)
 
+    def test_saved_build_gets_the_same_profile_and_its_own_verified_executable(self):
+        from argparse import Namespace
+        reference = self.root / "previous"
+        reference.mkdir()
+        for name in ("ordinary", "torrentngd"):
+            (reference / name).write_bytes(("old-" + name).encode())
+            (reference / name).chmod(0o700)
+        self.manifest["link"] = "ordered-relr"
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+        old = dict(self.manifest, sha256=sha256(reference / "torrentngd"),
+                   ordinary_sha256=sha256(reference / "ordinary"))
+        (reference / "manifest.json").write_text(json.dumps(old))
+        args = Namespace(build=self.root, baseline=True, repeats=4, tuned=False, reference_build=reference,
+                         workload="capped", turn_deadline=False, round_progress=False, group_blocks=8,
+                         compare_wakes=None, cpu_steal=False, device_counters=False,
+                         rtorrent=self.root / "rtorrent", output=self.root / "trial")
+        args.rtorrent.write_bytes(b"rt")
+        args.rtorrent.chmod(0o700)
+
+        def drift(cmd, check):
+            copies = {arg.split("=")[0]: Path(arg.split(":", 1)[1]) for arg in cmd if "=torrentngd:" in arg}
+            self.assertEqual(set(copies), {"ordinary", "compact", "reference"})
+            self.assertEqual(sha256(copies["reference"]), old["sha256"])
+            self.assertFalse(copies["compact"].samefile(copies["reference"]))
+            for opt in ("--one-arena", "--text-reclaim", "--next-turn", "--verify-chunks"):
+                self.assertEqual({cmd[i+1] for i, arg in enumerate(cmd) if arg == opt}, set(copies))
+            self.assertEqual(cmd.count("reference=8"), 2)
+            row = dict(client="reference", binary_sha256=old["sha256"], runtime_overrides=compare.seed_profile(16)[1])
+            (args.output / "raw.jsonl").write_text(json.dumps(row))
+
+        with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
+                patch.object(compare, "find_spec", return_value=True), \
+                patch.object(compare.subprocess, "run", side_effect=drift):
+            with self.assertRaisesRegex(ValueError, "runtime profile"):
+                compare.compare(args)
+        (reference / "torrentngd").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "compact executable"):
+            compare.compare(args)
+
+    def test_saved_build_limit_is_independent_of_rtorrent(self):
+        from argparse import Namespace
+        args = Namespace(repeats=4, round_progress=False, baseline=True, max_build_ratio=1.02)
+        with self.assertRaisesRegex(ValueError, "requires --reference-build"):
+            compare.compare(args)
+        args.reference_build = self.root
+        args.baseline = False
+        with self.assertRaisesRegex(ValueError, "requires --baseline"):
+            compare.compare(args)
+        args.baseline = True
+        args.max_build_ratio = float("nan")
+        with self.assertRaisesRegex(ValueError, "positive, finite"):
+            compare.compare(args)
+        rows = [dict(client=label, peak_kib=dict(Pss=10240, Rss=14848, Pss_File=6144, Anonymous=4096))
+                for label in ("compact", "reference")]
+        scores = dict(peak_pss_mib=dict(candidate_over=dict(rt=dict(median_ratio=1.01),
+                                                           reference=dict(median_ratio=1.05))))
+        result = compare.baseline_memory(rows, scores, ["compact", "reference"], 10, 1.02, 1.04)
+        self.assertEqual(result["exceeded"], ["paired PSS ratio to reference build"])
+        self.assertEqual(result["paired_build_ratio"], 1.05)
+        self.assertEqual(result["paired_pss_ratio"], 1.01)
+
     def test_smaller_storage_groups_keep_the_receive_threshold_reachable(self):
         old, before = compare.seed_profile(16)
         new, after = compare.seed_profile(8)

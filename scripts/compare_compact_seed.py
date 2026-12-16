@@ -66,7 +66,7 @@ def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progre
     return options
 
 
-def baseline_memory(rows, metrics, labels, max_mib, max_ratio):
+def baseline_memory(rows, metrics, labels, max_mib, max_ratio, max_build_ratio=None):
     """Separate a change in the daemon's footprint from a changing reference."""
     peaks = {}
     for label in labels:
@@ -83,8 +83,14 @@ def baseline_memory(rows, metrics, labels, max_mib, max_ratio):
         failures.append("median compact peak PSS")
     if max_ratio is not None and ratio > max_ratio:
         failures.append("paired PSS ratio to rTorrent")
-    return dict(median_peaks_mib=peaks, paired_pss_ratio=ratio, max_pss_mib=max_mib,
-                max_pss_ratio=max_ratio, exceeded=failures)
+    memory = dict(median_peaks_mib=peaks, paired_pss_ratio=ratio, max_pss_mib=max_mib,
+                  max_pss_ratio=max_ratio, exceeded=failures)
+    if "reference" in peaks:
+        build_ratio = metrics["peak_pss_mib"]["candidate_over"]["reference"]["median_ratio"]
+        memory.update(paired_build_ratio=build_ratio, max_build_ratio=max_build_ratio)
+        if max_build_ratio is not None and build_ratio > max_build_ratio:
+            failures.append("paired PSS ratio to reference build")
+    return memory
 
 
 def compare(args):
@@ -102,8 +108,14 @@ def compare(args):
     profile, overrides = seed_profile(group_blocks)
     max_mib = getattr(args, "max_pss_mib", None)
     max_ratio = getattr(args, "max_pss_ratio", None)
+    reference = getattr(args, "reference_build", None)
+    max_build_ratio = getattr(args, "max_build_ratio", None)
+    if reference is not None and not baseline:
+        raise ValueError("--reference-build requires --baseline")
+    if max_build_ratio is not None and reference is None:
+        raise ValueError("--max-build-ratio requires --reference-build")
     if any(x is not None and (not baseline or not math.isfinite(x) or x <= 0)
-           for x in (max_mib, max_ratio)):
+           for x in (max_mib, max_ratio, max_build_ratio)):
         raise ValueError("Use positive, finite PSS limits with --baseline")
     if baseline and (not args.rtorrent or args.repeats % 4 or args.tuned or isolate
                      or args.round_progress or args.compare_wakes or args.turn_deadline):
@@ -113,10 +125,18 @@ def compare(args):
     paths, manifest = check_build(args.build)
     hashes = {"ordinary": manifest["ordinary_sha256"], "compact": manifest["sha256"]}
     candidate = "compact"
+    profiled_labels = {"compact", "ordinary"}
     if baseline:
         require_packed(manifest)
-        paths["stock"] = paths["ordinary"]
-        hashes["stock"] = hashes["ordinary"]
+        if reference is None:
+            paths["stock"] = paths["ordinary"]
+            hashes["stock"] = hashes["ordinary"]
+        else:
+            old, old_manifest = check_build(reference)
+            require_packed(old_manifest)
+            paths["reference"] = old["compact"]
+            hashes["reference"] = old_manifest["sha256"]
+            profiled_labels.add("reference")
     if isolate:
         candidate = "round"
         labels = ["base", "round", "pack"] if args.rtorrent else ["base", "round", "pack", "window"]
@@ -169,7 +189,7 @@ def compare(args):
             if digest != hashes[label]:
                 raise ValueError(f"{label} changed while preparing the run")
             deadline = args.turn_deadline or label == "deadline"
-            tuned = args.tuned or (baseline and label in ("compact", "ordinary"))
+            tuned = args.tuned or (baseline and label in profiled_labels)
             cmd.extend(client_options(label, exe, case, tuned, deadline,
                                       round_progress=args.round_progress and label != "rt",
                                       turn_round=label in ("round", "pack"),
@@ -187,7 +207,7 @@ def compare(args):
         native = row["client"] != "rt"
         combined = native and args.round_progress
         deadline = native and (args.turn_deadline or row["client"] == "deadline")
-        profiled = baseline and row["client"] in ("compact", "ordinary")
+        profiled = baseline and row["client"] in profiled_labels
         if baseline and (row.get("runtime_overrides") != (overrides if profiled else {})
                          or row.get("native_api") or row.get("peer_cache_mib") is not None):
             raise ValueError("Sweep departed from the requested runtime profile")
@@ -206,9 +226,13 @@ def compare(args):
                   cpu_steal=args.cpu_steal)
     if baseline:
         result.update(profile=profile, runtime_overrides=overrides,
-                      profiles={"compact": profile, "ordinary": profile, "stock": "stock", "rt": "stock"})
-        result["memory"] = baseline_memory(rows, result["cases"][case], paths, max_mib, max_ratio)
-        print(f"{profile} uses the packed executable. Ordinary uses the same options. Stock is untuned.")
+                      profiles={label: profile if label in profiled_labels else "stock" for label in paths})
+        result["memory"] = baseline_memory(rows, result["cases"][case], paths, max_mib, max_ratio, max_build_ratio)
+        if reference is not None:
+            result["reference_build"] = old_manifest
+            print(f"{profile} is active on both packed builds and the ordinary executable.")
+        else:
+            print(f"{profile} uses the packed executable. Ordinary uses the same options. Stock is untuned.")
     summary = out / "results.json"
     summary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     for metric, values in result["cases"][case].items():
@@ -242,6 +266,10 @@ def main():
                       help="try shared refills and windowed progress on both tuned TorrentNG executables")
     parser.add_argument("--tuned", action="store_true", help="apply experimental options to both links")
     parser.add_argument("--group-blocks", type=int, choices=(8, 16), help="storage and receive group size for --baseline")
+    parser.add_argument("--reference-build", type=Path,
+                        help="replace the stock arm with a saved packed build on the same --baseline profile")
+    parser.add_argument("--max-build-ratio", type=float,
+                        help="upper limit for median paired compact/reference PSS with --reference-build")
     parser.add_argument("--max-pss-mib", type=float, help="upper limit for median compact peak PSS with --baseline")
     parser.add_argument("--max-pss-ratio", type=float,
                         help="upper limit for median paired compact/rTorrent PSS with --baseline")

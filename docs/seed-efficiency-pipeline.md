@@ -304,6 +304,26 @@ returning a nonzero status for any exceeded limit. The `memory` section
 includes peak RSS, anonymous memory and file-backed PSS so changes
 in shared pages are visible. Each peak is sampled independently.
 
+Keep the full earlier packed build directory to separate a change in
+TorrentNG from drift in rTorrent or the host. For example, run the
+original warm profile on both builds with an independent two percent
+limit against each reference.
+
+```sh
+python3 scripts/compare_compact_seed.py target/my-packed-build --baseline \
+  --reference-build target/saved-packed-build --workload warm --group-blocks 16 \
+  --rtorrent /usr/bin/rtorrent --output /var/tmp/seed-history-warm \
+  --max-pss-mib 9.86 --max-pss-ratio 1.02 --max-build-ratio 1.02
+```
+
+`--reference-build` replaces the stock arm with a separate verified
+copy of the prior packed daemon. Both packed executables and the current
+ordinary link receive exactly the selected settings. Use builds that
+support the selected profile. The result records both manifests and
+the median of the current/previous peak PSS ratios paired by round.
+The optional `--max-build-ratio` checks only that ratio. It can fail
+even when the limit against rTorrent passes, or vice versa.
+
 ### Try a single probe during a slow read pause
 
 For an experimental Linux arm, combine `--retry-slow LABEL` with
