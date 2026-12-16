@@ -1141,10 +1141,11 @@ impl RateTree {
     /// requests are parked on that ordering, the first entry is also the
     /// winner of the (virtual finish, peer ID) comparison in admission.
     /// Retain the ordinary broadcast for timers and mixed ownership.
-    pub(crate) fn next_parked_turn(&self, peer: RatePeerId) -> Option<u64> {
-        if self.peers.len() > 4 || self.upload_group_for(peer, UploadPacing::Auto).is_none() {
+    pub(crate) fn next_parked_turn(&self, peer: RatePeerId) -> Option<(u64, usize)> {
+        if self.peers.len() > 4 {
             return None;
         }
+        let group = self.upload_group_for(peer, UploadPacing::Auto)?;
         let node = self.torrents.get(&peer.torrent)?;
         if node.change_waiters != node.waiting.len() {
             return None;
@@ -1163,7 +1164,18 @@ impl RateTree {
                 first = entry.demand_wake_at.keys().next().copied();
             }
         }
-        first
+        first.map(|id| (id, group))
+    }
+
+    /// Earliest funding time for another complete automatic turn. Both
+    /// buckets were just refilled and debited by the preceding grant. The
+    /// deadline is only a hint. It never reserves bytes or changes rank.
+    pub(crate) fn next_turn_funded_at(&self, torrent: TorrentKey, group: usize) -> Nanos {
+        let local = &self.torrents[&torrent].bucket;
+        let bytes = group as u64 * u64::from(rt_piece_picker::MAX_BLOCK_SIZE);
+        self.global
+            .funded_at(bytes, self.global.last)
+            .max(local.funded_at(bytes, local.last))
     }
 
     /// Whether progress in `torrent` should notify parked fairness waiters.
@@ -1320,6 +1332,31 @@ mod tests {
     }
 
     #[test]
+    fn next_turn_hint_uses_both_debited_buckets_and_never_grants_credit() {
+        for (global, local) in [(16, 32), (32, 16)] {
+            let mut tree = RateTree::new(None, 0);
+            let p = peer(1, 0);
+            tree.add_torrent(p.torrent, None, 0);
+            tree.add_peer(p, 1);
+            tree.add_peer(peer(1, 1), 1);
+            tree.set_global_limit(Some(global << 20), 0);
+            tree.set_torrent_limit(p.torrent, Some(local << 20), 0);
+            let group = [16384; 16];
+            let (grant, _, _) =
+                tree.try_payload_grant(p, None, 1 << 18, &group, 15_625_000, UploadPacing::Auto);
+            assert_eq!(grant, Grant::Granted);
+            let before = (tree.global.credit, tree.torrents[&p.torrent].bucket.credit);
+            assert_eq!(tree.next_turn_funded_at(p.torrent, 16), 31_250_000);
+            assert_eq!(tree.next_turn_funded_at(p.torrent, 8), 23_437_500);
+            assert_eq!(
+                before,
+                (tree.global.credit, tree.torrents[&p.torrent].bucket.credit)
+            );
+            assert!(tree.next_wake().is_none());
+        }
+    }
+
+    #[test]
     fn single_wake_requires_an_unambiguous_parked_turn() {
         let mut tree = RateTree::new(Some(16 << 20), 0);
         let p = peer(1, 0);
@@ -1331,7 +1368,7 @@ mod tests {
         }
         tree.set_waiting_for(r, WaitOwner::Demand(3), CHANGE_ONLY_WAKE);
         tree.set_waiting_for(q, WaitOwner::Demand(4), CHANGE_ONLY_WAKE);
-        assert_eq!(tree.next_parked_turn(p), Some(4));
+        assert_eq!(tree.next_parked_turn(p), Some((4, 16)));
         tree.set_waiting_for(q, WaitOwner::Demand(5), CHANGE_ONLY_WAKE);
         assert_eq!(tree.next_parked_turn(p), None);
         tree.retire_demand(q, 5);
@@ -1341,7 +1378,7 @@ mod tests {
         tree.set_waiting_for(q, WaitOwner::Demand(4), 111);
         assert_eq!(tree.next_parked_turn(p), None);
         tree.retire_demand(q, 4);
-        assert_eq!(tree.next_parked_turn(p), Some(3));
+        assert_eq!(tree.next_parked_turn(p), Some((3, 16)));
         tree.set_global_limit(None, 0);
         assert_eq!(tree.next_parked_turn(p), None);
     }

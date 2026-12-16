@@ -553,7 +553,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
     if label in args.scatter:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter[label])
     if label in args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = "next"
+        env["TNG_UPLOAD_TURN_WAKE"] = "deadline" if label in args.turn_deadline else "next"
     if label in args.pace:
         env["TNG_UPLOAD_PACED_BATCH"] = "1"
     if label in args.recent:
@@ -663,7 +663,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     reuse_prefetch=label in args.reuse_prefetch,
                     refill_wait=label in args.refill_wait, overlap_refill=label in args.overlap_refill,
                     rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
-                    next_turn=label in args.next_turn, feedback_prefetch=label in args.feedback_prefetch,
+                    next_turn=label in args.next_turn, turn_deadline=label in args.turn_deadline,
+                    feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
                     confirm_slow=label in args.confirm_slow,
@@ -825,6 +826,8 @@ def main():
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
                    help="Set a named TorrentNG client's scattered read group size to 0, 2, 4, 8 or 16")
     p.add_argument("--wide", action="append", default=[], help="Allow 16-block groups for a named TorrentNG client")
+    p.add_argument("--turn-deadline", action="append", default=[],
+                   help="Pass a refill deadline to the next eligible automatic upload waiter")
     p.add_argument("--next-turn", action="append", default=[],
                    help="Wake one eligible automatic upload waiter for a named TorrentNG client")
     p.add_argument("--fair", action="append", default=[], help="Enable funded turns for a named TorrentNG client")
@@ -873,6 +876,9 @@ def main():
         p.error("Choose only one of --hybrid-nowait, --scatter-nowait, --retained, --recent, --resident, --nowait per client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
+    if set(args.next_turn) & set(args.turn_deadline):
+        p.error("Choose only one of --next-turn and --turn-deadline per client")
+    args.next_turn.extend(args.turn_deadline)
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
     if set(args.overlap_refill) & set(args.refill_wait + args.pace + args.fair + args.wide):

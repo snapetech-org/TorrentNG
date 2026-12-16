@@ -241,6 +241,24 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_turn_deadline_requires_a_stable_selective_native_waiter(self):
+        rows = sample()
+        for r in rows:
+            if r["client"] == "new":
+                r.update(next_turn=True, turn_deadline=True)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(next_turn=False), dict(turn_deadline=1), dict(kind="rtorrent"),
+                       dict(wide=True), dict(fair=True), dict(paced=True)):
+            broken = copy.deepcopy(rows)
+            for r in broken:
+                if r["client"] == "new":
+                    r.update(change)
+            with self.assertRaisesRegex(ValueError, "Selective turn"):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+        del next(r for r in rows if r["client"] == "new")["turn_deadline"]
+        with self.assertRaisesRegex(ValueError, "Client changed"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_threshold_is_native_automatic_numeric_and_fixed_across_rounds(self):
         clients = [("new", "torrentngd", "x"), ("old", "rtorrent", "y")]
         self.assertEqual(probe.receive_thresholds(["new=8"], clients), {"new": 8})

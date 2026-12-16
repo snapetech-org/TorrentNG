@@ -250,6 +250,32 @@ completed records in `raw.jsonl`. Only a complete, verified set produces
 individual medians. A ratio below one favors the compact build for CPU,
 peak PSS and request latency. Higher throughput is better.
 
+### Test upload turn deadlines
+
+Add `--turn-deadline` to the local comparison command to try
+`TNG_UPLOAD_TURN_WAKE=deadline` on both TorrentNG links. It can run on
+its own or replace the selective wake in `--tuned`. Use a build with
+deadline support. Older daemons ignore the setting.
+
+In a small, automatically paced swarm, a grant can pass the earliest
+time that the two rate buckets could fund another complete group to
+the next waiting peer. The hint holds no credit or file handle. Short
+groups, ambiguous waiters, a changed policy and expired deadlines use
+normal admission. A refund, peer change, limit update or cancellation
+can interrupt the wait. The next peer must still obtain a fresh grant
+for its actual requests.
+
+For a paired comparison on the same binary, pass `--next-turn first`
+and `--turn-deadline second` to `native_seed_sweep.py` with two labels.
+Keep every other option identical. Use `--wake-stats` in a separate
+diagnostic run to count actual retries. A turn notification followed
+by an uninterrupted deadline counts as one timer retry. The Linux
+`seed-diagnostics` build with `--work-stats` also reports CPU for first
+and repeated grant decisions, request validation, global read
+reservation, scatter admission, preparation, cache probing and
+polling the worker backend. These are nested inside credit and storage
+totals. The worker's own CPU is measured separately by `--thread-costs`.
+
 ### PGO and code placement
 
 The code-placement experiment uses LLVM BOLT to learn a function order and LLD

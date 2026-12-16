@@ -35,7 +35,7 @@ def trial(root, args):
     _, torrent, ih, digest = seed.make_fixture(root / "fixture", size, args.seed)
     env = {} if args.no_stats else {"RUST_LOG": "warn,torrentng::upload_drain=debug"}
     if args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = "next"
+        env["TNG_UPLOAD_TURN_WAKE"] = "deadline" if args.turn_deadline else "next"
     if args.handoff:
         env["TNG_UPLOAD_HANDOFF"] = args.handoff
     if args.drain:
@@ -105,7 +105,7 @@ def trial(root, args):
                 if hashlib.sha256(output.read()).hexdigest() != digest or not fast["verified"]:
                     raise RuntimeError("File digest mismatch")
             result = dict(drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
-                        next_turn=args.next_turn, demand_prefetch=args.demand_prefetch,
+                        next_turn=args.next_turn, turn_deadline=args.turn_deadline, demand_prefetch=args.demand_prefetch,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
                         refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, rcvlowat=args.rcvlowat, limit=args.limit, seed=args.seed, verified=True,
                         fixture_sha256=digest, binary_sha256=daemon["binary_sha256"], per_receiver=size,
@@ -151,7 +151,10 @@ if __name__ == "__main__":
     receive.add_argument("--refill-wait", action="store_true")
     receive.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
-    parser.add_argument("--next-turn", action="store_true",
+    turns = parser.add_mutually_exclusive_group()
+    turns.add_argument("--turn-deadline", action="store_true",
+                       help="Pass a refill deadline to the eligible automatic upload waiter")
+    turns.add_argument("--next-turn", action="store_true",
                         help="Wake only the next eligible waiter under shared pacing")
     prefetch = parser.add_mutually_exclusive_group()
     prefetch.add_argument("--miss-prefetch", action="store_true")
@@ -160,6 +163,7 @@ if __name__ == "__main__":
     reads.add_argument("--scatter-nowait", action="store_true")
     parser.add_argument("--client-cpus", default="1-4")
     options = parser.parse_args()
+    options.next_turn |= options.turn_deadline
     if options.rcvlowat and options.refill_wait:
         parser.error("A TCP threshold conflicts with --refill-wait")
     if options.demand_prefetch and options.scatter in (0, 2, 4):

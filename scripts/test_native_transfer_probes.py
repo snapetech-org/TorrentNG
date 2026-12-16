@@ -151,6 +151,7 @@ class TransferProbes(unittest.TestCase):
                       dict(limit=16), dict(client="new"), dict(fair=True),
                       dict(verified=False), dict(unpaced=True), dict(wide=True), dict(process={}),
                       dict(next_turn=True), dict(next_turn=True, wide=True),
+                      dict(turn_deadline=True), dict(next_turn=True, turn_deadline=1),
                       dict(seed_slots=True), dict(retained=True), dict(drain=True), dict(handoff="wake"), dict(handoff=True),
                       dict(scatter_nowait=True), dict(scatter_nowait=1), dict(resident=True), dict(recent=True), dict(spread_pieces=True), dict(common_service=[]), dict(session_cpu_ns=1),
                       dict(fixture_sha256="changed"), dict(client_cpus="0"), dict(mode="clock")):

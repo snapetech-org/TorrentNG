@@ -638,6 +638,18 @@ class LocalComparisonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "defusedxml"):
                 compare.compare(args)
 
+    def test_deadline_trial_does_not_enable_other_tuning_or_change_the_reference(self):
+        for label in ("compact", "ordinary"):
+            stock = compare.client_options(label, "exe", 17, False, True)
+            self.assertEqual(stock[2:], ["--turn-deadline", label])
+            tuned = compare.client_options(label, "exe", 17, True, True)
+            self.assertIn("--turn-deadline", tuned)
+            self.assertIn("--overlap-refill", tuned)
+            self.assertNotIn("--next-turn", tuned)
+            self.assertIn("--next-turn", compare.client_options(label, "exe", 17, True))
+        self.assertEqual(compare.client_options("rt", "exe", 17, True, True),
+                         ["--client", "rt=rtorrent:exe"])
+
     def test_apply_tuning_to_both_links_and_only_them(self):
         for label in ("compact", "ordinary"):
             for case in (12, 14, 17):
@@ -652,7 +664,7 @@ class LocalComparisonTests(unittest.TestCase):
     def test_reject_changed_copy_or_row_and_keep_failed_run(self):
         from argparse import Namespace
         args = Namespace(build=self.root, workload="short", rtorrent=None, tuned=False,
-                         repeats=1, output=self.root / "trial", device_counters=False)
+                         repeats=1, output=self.root / "trial", device_counters=False, turn_deadline=False)
         def fake_sweep(cmd, check):
             for label in ("compact", "ordinary"):
                 arg = next(s for s in cmd if s.startswith(label + "="))

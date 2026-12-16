@@ -92,6 +92,7 @@ impl GlobalNetworkBudget {
             Ok("auto") | Err(std::env::VarError::NotPresent) => UploadPacing::Auto,
             _ => UploadPacing::Off,
         };
+        let turn_wake = std::env::var("TNG_UPLOAD_TURN_WAKE");
         let upload_origin = Instant::now();
         let global_source_requests = max_peers
             .saturating_mul(SOURCE_REQUESTS_PER_PEER_SLOT)
@@ -103,6 +104,7 @@ impl GlobalNetworkBudget {
             changed: RateLimitCancellation::default(),
             demand_changes: Mutex::new(HashMap::new()),
             turn_signals: None,
+            turn_deadline: false,
             next_torrent: AtomicU64::new(1),
             next_demand: AtomicU64::new(1),
         });
@@ -113,8 +115,9 @@ impl GlobalNetworkBudget {
             changed: RateLimitCancellation::default(),
             demand_changes: Mutex::new(HashMap::new()),
             turn_signals: (pace_upload_batches == UploadPacing::Auto
-                && std::env::var("TNG_UPLOAD_TURN_WAKE").as_deref() == Ok("next"))
+                && matches!(turn_wake.as_deref(), Ok("next" | "deadline")))
             .then(Mutex::default),
+            turn_deadline: turn_wake.as_deref() == Ok("deadline"),
             next_torrent: AtomicU64::new(1),
             next_demand: AtomicU64::new(1),
         });
@@ -1021,7 +1024,44 @@ pub(crate) enum RateAdmissionAttempt {
 enum GrantWake {
     None,
     Torrent,
-    Next(u64),
+    Next(u64, Option<TurnDeadline>),
+}
+
+struct TurnDeadline {
+    policy: u64,
+    blocks: usize,
+    until: u64,
+}
+
+#[derive(Default)]
+struct TurnSignal {
+    ready: Notify,
+    deadline: Mutex<Option<TurnDeadline>>,
+}
+
+impl TurnSignal {
+    fn send(&self, hint: Option<TurnDeadline>) {
+        if let Some(hint) = hint {
+            *self.deadline.lock().unwrap_or_else(|e| e.into_inner()) = Some(hint);
+        }
+        self.ready.notify_one();
+    }
+
+    fn take_deadline(&self, policy: u64, lengths: &[u32]) -> Option<u64> {
+        let hint = self
+            .deadline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()?;
+        // A short request or partially funded prefix can run earlier.
+        // Never make either wait for an entire automatic turn.
+        (hint.policy == policy
+            && lengths
+                .get(..hint.blocks)?
+                .iter()
+                .all(|&len| len == rt_piece_picker::MAX_BLOCK_SIZE))
+        .then_some(hint.until)
+    }
 }
 
 /// Live Tokio adapter for the deterministic transfer `RateTree`. The lock is
@@ -1034,7 +1074,8 @@ struct HierarchicalRateService {
     origin: Instant,
     changed: RateLimitCancellation,
     demand_changes: Mutex<HashMap<TorrentKey, RateLimitCancellation>>,
-    turn_signals: Option<Mutex<HashMap<u64, Arc<Notify>>>>,
+    turn_signals: Option<Mutex<HashMap<u64, Arc<TurnSignal>>>>,
+    turn_deadline: bool,
     next_torrent: AtomicU64,
     next_demand: AtomicU64,
 }
@@ -1122,8 +1163,13 @@ impl HierarchicalRateService {
             return GrantWake::None;
         }
         if self.turn_signals.is_some() && pacing == UploadPacing::Auto {
-            if let Some(demand) = tree.next_parked_turn(peer) {
-                return GrantWake::Next(demand);
+            if let Some((demand, blocks)) = tree.next_parked_turn(peer) {
+                let hint = self.turn_deadline.then(|| TurnDeadline {
+                    policy: self.changed.generation(),
+                    blocks,
+                    until: tree.next_turn_funded_at(peer.torrent, blocks),
+                });
+                return GrantWake::Next(demand, hint);
             }
         }
         GrantWake::Torrent
@@ -1132,7 +1178,7 @@ impl HierarchicalRateService {
     fn wake_after_grant(&self, torrent: TorrentKey, wake: GrantWake) {
         match wake {
             GrantWake::None => return,
-            GrantWake::Next(id) => {
+            GrantWake::Next(id, hint) => {
                 let signal = self.turn_signals.as_ref().and_then(|signals| {
                     signals
                         .lock()
@@ -1143,7 +1189,7 @@ impl HierarchicalRateService {
                 if let Some(signal) = signal {
                     // A single-use demand owns this Notify. The permit
                     // survives a grant between registration and polling.
-                    signal.notify_one();
+                    signal.send(hint);
                     return;
                 }
             }
@@ -1426,7 +1472,7 @@ impl HierarchicalRateService {
                     let (changed_generation, demand_generation) = generations;
                     let timer = if until == CHANGE_ONLY_WAKE {
                         tokio::select! {
-                            _ = demand.wait_for_turn() => false,
+                            elapsed = demand.wait_for_turn(changed_generation, lengths) => elapsed,
                             _ = self.changed.wait_for_change(changed_generation) => false,
                             _ = demand_changes.wait_for_change(demand_generation) => false,
                             _ = cancellation.wait_for_change(generation) => return Ok(None),
@@ -1454,7 +1500,7 @@ impl HierarchicalRateService {
 /// cancelling that request clears only its own waiter, so another request
 /// from the same connection remains represented in the fairness queue.
 struct RateDemandGuard<'a> {
-    signal: Option<Arc<Notify>>,
+    signal: Option<Arc<TurnSignal>>,
     scheduler: &'a HierarchicalRateService,
     registered: bool,
     peer_id: RatePeerId,
@@ -1462,19 +1508,32 @@ struct RateDemandGuard<'a> {
 }
 
 impl RateDemandGuard<'_> {
-    async fn wait_for_turn(&mut self) {
+    async fn wait_for_turn(&mut self, policy: u64, lengths: &[u32]) -> bool {
         let Some(signals) = &self.scheduler.turn_signals else {
             return std::future::pending().await;
         };
         let signal = self.signal.get_or_insert_with(|| {
-            let signal = Arc::new(Notify::new());
+            let signal = Arc::new(TurnSignal::default());
             signals
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(self.demand_id, Arc::clone(&signal));
             signal
         });
-        signal.notified().await;
+        signal.ready.notified().await;
+        // Keep the original cancellation, policy and demand listeners
+        // armed in the enclosing select. A signal never grants access.
+        // After the timer or any interruption the owner retries the tree.
+        if self.scheduler.turn_deadline {
+            if let Some(until) = signal.take_deadline(policy, lengths) {
+                let delay = until.saturating_sub(self.scheduler.now());
+                if delay != 0 {
+                    tokio::time::sleep(Duration::from_nanos(delay)).await;
+                    return true;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -1646,6 +1705,110 @@ mod tests {
         assert_eq!(budget.regular_upload_slots(a, true), 4);
     }
 
+    #[test]
+    fn a_turn_hint_is_single_use_and_requires_the_original_policy_and_full_prefix() {
+        let signal = TurnSignal::default();
+        let hint = || {
+            Some(TurnDeadline {
+                policy: 3,
+                blocks: 8,
+                until: 42,
+            })
+        };
+        signal.send(hint());
+        assert_eq!(signal.take_deadline(3, &[16384; 16]), Some(42));
+        assert_eq!(signal.take_deadline(3, &[16384; 16]), None);
+        signal.send(hint());
+        assert_eq!(signal.take_deadline(4, &[16384; 8]), None);
+        signal.send(hint());
+        assert_eq!(signal.take_deadline(3, &[16384; 7]), None);
+        let mut partial = [16384; 8];
+        partial[7] = 8192;
+        signal.send(hint());
+        assert_eq!(signal.take_deadline(3, &partial), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn funding_handoff_skips_one_retry_but_never_grants_or_delays_interrupts() {
+        use crate::upload_probe::UploadProbe;
+        for event in ["deadline", "cancel", "unlimit", "refund", "remove"] {
+            let mut budget = GlobalNetworkBudget::new(4, None, None);
+            budget.pace_upload_batches = UploadPacing::Auto;
+            budget.upload_tree = Arc::new(HierarchicalRateService {
+                tree: Mutex::new(RateTree::new(None, 0)),
+                auto_turns: AtomicBool::new(false),
+                origin: Instant::now(),
+                changed: RateLimitCancellation::default(),
+                demand_changes: Mutex::default(),
+                turn_signals: Some(Mutex::default()),
+                turn_deadline: true,
+                next_torrent: AtomicU64::new(1),
+                next_demand: AtomicU64::new(1),
+            });
+            let torrent = budget.new_transfer_torrent_key();
+            budget.register_upload_torrent(torrent, None);
+            let a = rate_peer(torrent, 0);
+            let b = rate_peer(torrent, 1);
+            budget.register_transfer_peer(a);
+            budget.register_transfer_peer(b);
+            budget.set_upload_limit(Some(16 << 20));
+            let cancel = RateLimitCancellation::default();
+            let probe = UploadProbe::default();
+            let mut first = Box::pin(budget.acquire_upload_batch(a, &[16384; 16], &cancel, 0));
+            let mut next = Box::pin(budget.acquire_upload_batch_observed(
+                b,
+                &[16384; 16],
+                &cancel,
+                0,
+                Some(&probe),
+            ));
+            assert!(futures::poll!(&mut first).is_pending());
+            assert!(futures::poll!(&mut next).is_pending());
+            let mut grant = first.await.unwrap().unwrap();
+            let now = Instant::now();
+            assert!(futures::poll!(&mut next).is_pending());
+            assert_eq!(probe.retries.load(Ordering::Relaxed), 0);
+            if event != "refund" {
+                grant.record_transferred(grant.bytes());
+            }
+            drop(grant);
+            match event {
+                "cancel" => cancel.cancel(),
+                "unlimit" => budget.set_upload_limit(None),
+                "remove" => budget.upload_tree.remove_peer(b),
+                "deadline" => {
+                    tokio::time::advance(Duration::from_millis(12)).await;
+                    assert!(futures::poll!(&mut next).is_pending());
+                }
+                _ => {}
+            }
+            let result = next.await;
+            if event == "remove" {
+                assert!(result.is_err());
+            } else if event == "cancel" {
+                assert!(result.unwrap().is_none());
+            } else {
+                assert_eq!(result.unwrap().unwrap().bytes(), 1 << 18);
+                assert_eq!(probe.retries.load(Ordering::Relaxed), 1);
+            }
+            if event == "deadline" {
+                assert!(now.elapsed() >= Duration::from_millis(14));
+                assert_eq!(probe.deadlines.load(Ordering::Relaxed), 1);
+            } else {
+                assert_eq!(now.elapsed(), Duration::ZERO, "{event}");
+            }
+            assert!(budget.upload_tree.lock_tree().waiting_peers(8).is_empty());
+            assert!(budget
+                .upload_tree
+                .turn_signals
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .is_empty());
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn next_turn_wakes_only_the_successor_and_cancellation_releases_the_queue() {
         let mut budget = GlobalNetworkBudget::new(4, None, None);
@@ -1657,6 +1820,7 @@ mod tests {
             changed: RateLimitCancellation::default(),
             demand_changes: Mutex::default(),
             turn_signals: Some(Mutex::default()),
+            turn_deadline: false,
             next_torrent: AtomicU64::new(1),
             next_demand: AtomicU64::new(1),
         });
@@ -1733,7 +1897,7 @@ mod tests {
         let torrent = budget.new_transfer_torrent_key();
         let changed = tree.demand_changes_for(torrent);
         let before = changed.generation();
-        tree.wake_after_grant(torrent, GrantWake::Next(99));
+        tree.wake_after_grant(torrent, GrantWake::Next(99, None));
         assert_ne!(changed.generation(), before);
     }
 

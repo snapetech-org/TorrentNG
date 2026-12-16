@@ -40,12 +40,16 @@ def check_build(folder):
     return paths, manifest
 
 
-def client_options(label, exe, case, tuned):
+def client_options(label, exe, case, tuned, turn_deadline=False):
     kind = "rtorrent" if label == "rt" else "torrentngd"
     options = ["--client", f"{label}={kind}:{exe}"]
+    if turn_deadline and kind == "torrentngd":
+        options.extend(["--turn-deadline", label])
     if tuned and kind == "torrentngd":
+        if not turn_deadline:
+            options.extend(["--next-turn", label])
         for flag in ("--one-arena", "--verify-chunks", "--hybrid-nowait", "--confirm-slow",
-                     "--demand-prefetch", "--next-turn", "--overlap-refill"):
+                     "--demand-prefetch", "--overlap-refill"):
             options.extend([flag, label])
         options.extend(["--scatter", f"{label}=16", "--rcvlowat", f"{label}=16"])
         if case == CASES["warm"]:
@@ -87,7 +91,7 @@ def compare(args):
             exe, digest = private_executable(source, folder, "4k")
             if digest != hashes[label]:
                 raise ValueError(f"{label} changed while preparing the run")
-            cmd.extend(client_options(label, exe, case, args.tuned))
+            cmd.extend(client_options(label, exe, case, args.tuned, args.turn_deadline))
         subprocess.run(cmd, check=True)
 
     rows = [json.loads(line) for line in raw.read_text().splitlines()]
@@ -96,7 +100,8 @@ def compare(args):
             raise ValueError("Sweep used an unexpected executable")
     result = report(rows, "compact", list(paths), args.repeats, [case])
     result.update(build=manifest, hashes=hashes, client_cpus=client, receiver_cpus=receiver,
-                  workload=args.workload, tuned=args.tuned, device_counters=args.device_counters)
+                  workload=args.workload, tuned=args.tuned, turn_deadline=args.turn_deadline,
+                  device_counters=args.device_counters)
     summary = out / "results.json"
     summary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     for metric, values in result["cases"][case].items():
@@ -114,6 +119,8 @@ def main():
     parser.add_argument("--rtorrent", type=Path, help="path to a local rTorrent executable")
     parser.add_argument("--workload", choices=CASES, default="short")
     parser.add_argument("--repeats", type=int, default=6)
+    parser.add_argument("--turn-deadline", action="store_true",
+                        help="try passing the refill deadline to the next eligible TorrentNG peer")
     parser.add_argument("--tuned", action="store_true", help="apply experimental options to both links")
     parser.add_argument("--device-counters", action="store_true", help="require a matching /proc/diskstats entry")
     args = parser.parse_args()
