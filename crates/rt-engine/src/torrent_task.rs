@@ -2386,8 +2386,59 @@ enum UploadPayloadBatch {
     Individual(Box<UploadBatch<LeasedUploadBlock>>),
 }
 
+// A wide read already owns the coordinates on the heap. Keep that
+// allocation through settlement instead of copying the requests into
+// a second heap buffer. Ordinary groups retain only compact coordinates.
+enum CompletedRequests {
+    Inline(UploadBatch<UploadRequest>),
+    Wide(Vec<UploadReadSpec>),
+}
+
+impl CompletedRequests {
+    fn from_plan(specs: UploadBatch<UploadReadSpec>) -> Self {
+        if specs.len() > UPLOAD_INLINE_SLOTS {
+            debug_assert!(specs.spilled());
+            Self::Wide(specs.into_vec())
+        } else {
+            Self::Inline(specs.iter().map(|spec| spec.request).collect())
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline(requests) => requests.len(),
+            Self::Wide(specs) => specs.len(),
+        }
+    }
+
+    fn iter(&self) -> impl ExactSizeIterator<Item = &UploadRequest> {
+        (0..self.len()).map(|i| &self[i])
+    }
+
+    fn recycle(self, queued: usize) -> Option<Vec<UploadReadSpec>> {
+        if let Self::Wide(mut specs) = self {
+            if queued > UPLOAD_INLINE_SLOTS {
+                specs.clear();
+                return Some(specs);
+            }
+        }
+        None
+    }
+}
+
+impl std::ops::Index<usize> for CompletedRequests {
+    type Output = UploadRequest;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        match self {
+            Self::Inline(requests) => &requests[index],
+            Self::Wide(specs) => &specs[index].request,
+        }
+    }
+}
+
 struct UploadBatchCompletion {
-    requests: UploadBatch<UploadRequest>,
+    requests: CompletedRequests,
     result: anyhow::Result<UploadPayloadBatch>,
     credit: Option<RateAdmissionGrant>,
     admitted: usize,
@@ -2396,6 +2447,10 @@ struct UploadBatchCompletion {
 }
 
 impl UploadBatchCompletion {
+    fn release_for_refill(self, queued: usize) -> Option<Vec<UploadReadSpec>> {
+        self.requests.recycle(queued)
+    }
+
     fn data(&self, index: usize) -> &[u8] {
         match self
             .result
@@ -9495,6 +9550,7 @@ where
                             &upload,
                             &upload_read_context,
                             make_upload_read_future,
+                            None,
                         )?;
                         if !upload.fast_negotiated {
                             // A local choke invalidates reads that were
@@ -9518,6 +9574,7 @@ where
                             &upload,
                             &upload_read_context,
                             make_upload_read_future,
+                            None,
                         )?;
                     }
                     PeerCommand::Shutdown => {
@@ -10229,6 +10286,7 @@ where
                         "prepared upload group");
                 }
                 let mut refill = true;
+                let mut spare_plan = None;
                 if !ready_uploads.is_empty() {
                     let mut send_cursor = UploadWriteCursor {
                         credit: upload_completions.credit.take(),
@@ -10340,7 +10398,10 @@ where
                         );
                     }
                     drop(following);
-                    drop(upload_completions);
+                    // Release the payload and all permits before accounting
+                    // can await. Only empty coordinate storage may cross to
+                    // this turn's immediate refill. Never cache it on a peer.
+                    spare_plan = upload_completions.release_for_refill(queued_count);
                     let mut upload_event_due = false;
                     if sent_bytes != 0 {
                         atomic_saturating_add(&upload.upload_accounting.pending_uploaded_bytes, sent_bytes);
@@ -10386,6 +10447,7 @@ where
                         &upload,
                         &upload_read_context,
                         make_upload_read_future,
+                        spare_plan,
                     )?;
                     // A live policy change can disable pacing between the
                     // geometry check above and the authoritative dispatch.
@@ -10412,6 +10474,7 @@ where
                     &upload,
                     &upload_read_context,
                     make_upload_read_future,
+                    None,
                 )?;
             }
             _ = upload_coalescing_flush.as_mut(),
@@ -10992,17 +11055,25 @@ fn plan_upload_group(
     group_limit: usize,
     available_slots: usize,
     scatter_limit: usize,
+    spare: Option<Vec<UploadReadSpec>>,
 ) -> anyhow::Result<Option<PlannedUpload>> {
     let Some(block) = obligations.next_request() else {
         return Ok(None);
     };
-    let mut batch: UploadBatch<UploadReadSpec> = smallvec::smallvec![upload_read_spec(
+    let mut batch = match spare {
+        Some(empty) if group_limit.min(available_slots) > UPLOAD_INLINE_SLOTS => {
+            debug_assert!(empty.is_empty());
+            UploadBatch::from_vec(empty)
+        }
+        _ => UploadBatch::new(),
+    };
+    batch.push(upload_read_spec(
         upload,
         read_context,
         obligations,
         block,
         false,
-    )?];
+    )?);
     let mut batch_bytes = batch[0]
         .span
         .as_ref()
@@ -11072,6 +11143,7 @@ fn start_upload_reads<MakeUploadReadFuture, F>(
     upload: &UploadContext,
     read_context: &Arc<UploadReadContext>,
     make_upload_read_future: MakeUploadReadFuture,
+    mut spare: Option<Vec<UploadReadSpec>>,
 ) -> anyhow::Result<()>
 where
     MakeUploadReadFuture: Fn(UploadBatch<UploadReadSpec>, Arc<UploadReadContext>) -> F + Copy,
@@ -11122,6 +11194,7 @@ where
                 group_limit,
                 available,
                 scatter_limit,
+                spare.take(),
             );
             (plan, state.queued_len())
         });
@@ -11162,6 +11235,56 @@ where
         }
     }
     Ok(())
+}
+
+#[test]
+fn completion_preserves_wide_slots_and_only_recycles_empty_coordinate_storage() {
+    let plan = |n: usize| {
+        (0..n)
+            .map(|i| UploadReadSpec {
+                request: UploadRequest::new(
+                    BlockExtent::new(i as u32, 17, 41),
+                    BlockExtent::new(100 + i as u32, 3, 37),
+                ),
+                span: None,
+                choke_critical: i == 0,
+                reused_regions: true,
+            })
+            .collect::<UploadBatch<_>>()
+    };
+    for count in [
+        1,
+        UPLOAD_INLINE_SLOTS,
+        UPLOAD_INLINE_SLOTS + 1,
+        MAX_UPLOAD_WRITE_FRAMES,
+    ] {
+        let specs = plan(count);
+        let original = specs.as_ptr();
+        let done = CompletedRequests::from_plan(specs);
+        assert_eq!(done.len(), count);
+        for (i, request) in done.iter().enumerate() {
+            assert_eq!(
+                request.canonical_block(),
+                BlockExtent::new(i as u32, 17, 41)
+            );
+            assert_eq!(
+                request.wire_block(),
+                BlockExtent::new(100 + i as u32, 3, 37)
+            );
+        }
+        let spare = done.recycle(MAX_UPLOAD_WRITE_FRAMES);
+        if count <= UPLOAD_INLINE_SLOTS {
+            assert!(spare.is_none());
+        } else {
+            let mut next = UploadBatch::from_vec(spare.unwrap());
+            assert!(next.is_empty());
+            next.extend(plan(count));
+            assert_eq!(next.as_ptr(), original);
+        }
+    }
+    assert!(CompletedRequests::from_plan(plan(MAX_UPLOAD_WRITE_FRAMES))
+        .recycle(UPLOAD_INLINE_SLOTS)
+        .is_none());
 }
 
 #[test]
@@ -17939,7 +18062,9 @@ mod tests {
             .unwrap();
         let resources = ResourceGovernor::new(rt_metrics::ResourceGovernorConfig::default());
         UploadBatchCompletion {
-            requests: std::iter::once(UploadRequest::from_wire(block)).collect(),
+            requests: CompletedRequests::Inline(smallvec::smallvec![UploadRequest::from_wire(
+                block
+            )]),
             result: Ok(UploadPayloadBatch::Contiguous {
                 data: bytes::Bytes::from(vec![index as u8; 4]),
                 _lease: reserve_peer_upload_bytes(&resources, 4).unwrap(),
@@ -18201,9 +18326,17 @@ mod tests {
                 true,
             );
         }
-        let plan = plan_upload_group(&upload, &ctx, &mut queue, width.max(8), width.max(8), width)
-            .unwrap()
-            .unwrap();
+        let plan = plan_upload_group(
+            &upload,
+            &ctx,
+            &mut queue,
+            width.max(8),
+            width.max(8),
+            width,
+            None,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(plan.batch.len(), width);
         assert_eq!(plan.batch_bytes, size * width);
         assert_eq!(
@@ -18257,9 +18390,31 @@ mod tests {
             assert_eq!(&frame[9..13], &(n % 4 * MAX_BLOCK_SIZE).to_be_bytes());
             assert!(frame[13..].iter().all(|&b| b == n as u8));
         }
-        drop((done, cursor));
+        drop(cursor);
+        let spare = done.release_for_refill(MAX_UPLOAD_WRITE_FRAMES);
+        assert_eq!(spare.is_some(), width > UPLOAD_INLINE_SLOTS);
         assert_eq!(ctx.read_admission.in_flight_read_jobs(), 0);
         assert_eq!(used(), baseline);
+
+        // Even if most of the backlog disappears before the next read,
+        // no cancelled or settled coordinates can survive the handoff.
+        let mut fresh = InboundObligations::new(false, MAX_UPLOAD_WORK);
+        fresh.on_local_unchoke();
+        let only = BlockExtent::new(4, 3 * MAX_BLOCK_SIZE, MAX_BLOCK_SIZE);
+        fresh.on_request(only, true);
+        let next = plan_upload_group(
+            &upload,
+            &ctx,
+            &mut fresh,
+            MAX_UPLOAD_WRITE_FRAMES,
+            MAX_UPLOAD_WRITE_FRAMES,
+            width,
+            spare,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(next.batch.len(), 1);
+        assert_eq!(next.batch[0].request.canonical_block(), only);
         let mut different_file = specs.clone();
         different_file[2].span.as_mut().unwrap().file_ordinal = 1;
         assert!(read_upload_batch_blocks(&ctx, &different_file)

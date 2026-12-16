@@ -97,7 +97,7 @@ pub(super) async fn send_upload_batch(
 async fn write_mapped_upload(
     socket: &TcpStream,
     data: &rt_storage::mapped_upload::MappedUploadRead,
-    requests: &[UploadRequest],
+    requests: &CompletedRequests,
     ready: &[usize],
     cursor: &mut UploadWriteCursor,
 ) -> Result<usize, (usize, anyhow::Error)> {
@@ -602,10 +602,8 @@ pub(super) fn upload_read_batch_future(
             Ok::<_, anyhow::Error>((Some(payload), admitted, Some(credit)))
         };
         let outcome = std::panic::AssertUnwindSafe(read).catch_unwind().await;
-        // Specs already retain the coordinates while rate/read work is pending.
-        // Build the completion projection only after that work (including caught
-        // errors/panics), preserving every original request for settlement.
-        let requests: UploadBatch<_> = specs.iter().map(|spec| spec.request).collect();
+        // Preserve every slot, including an unfunded suffix, even on failure.
+        let requests = CompletedRequests::from_plan(specs);
         match outcome {
             Ok(Ok((payload, admitted, credit))) => UploadBatchCompletion {
                 requests,
