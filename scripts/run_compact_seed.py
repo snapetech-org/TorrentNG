@@ -49,7 +49,7 @@ def require_packed(manifest):
         raise ValueError("The low-memory profile needs a build made with --pack-relocations")
 
 
-def launch(build, argv, group_blocks=16, *, turn_batch=False):
+def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False):
     if turn_batch and group_blocks != 8:
         raise ValueError("--turn-batch requires --group-blocks 8")
     paths, manifest = check_build(build.resolve(strict=True))
@@ -60,6 +60,8 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False):
     _, overrides = seed_profile(group_blocks)
     if turn_batch:
         overrides["TNG_UPLOAD_TURN_WAKE"] = "batch"
+    if ramp_slow:
+        overrides["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
     os.execve(exe, [exe, *argv], {**os.environ, **overrides})
 
 
@@ -69,12 +71,14 @@ if __name__ == "__main__":
                         help="set the scatter group limit and receive threshold together")
     parser.add_argument("--turn-batch", action="store_true",
                         help="try bounded upload admission with an eight-block build profile")
+    parser.add_argument("--ramp-slow", action="store_true",
+                        help="use gradual worker pauses after moderately slow complete scatter reads")
     parser.add_argument("build", type=Path, help="output of build_compact_seed.py --pack-relocations")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments passed directly to torrentngd")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("This profile needs Linux and a GNU loader with RELR support")
     try:
-        launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch)
+        launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch, ramp_slow=args.ramp_slow)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

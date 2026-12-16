@@ -722,6 +722,50 @@ class LocalComparisonTests(unittest.TestCase):
                 launcher.launch(self.root, [])
             execute.assert_called_once()
 
+    def test_launcher_ramp_preserves_confirmation_for_the_next_run(self):
+        import run_compact_seed as launcher
+        self.manifest["link"] = "ordered-relr"
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+        with patch.object(os, "execve") as execute:
+            launcher.launch(self.root, [], 8, ramp_slow=True)
+            ramp = execute.call_args.args[2]
+            launcher.launch(self.root, [], 8)
+            normal = execute.call_args.args[2]
+            self.assertEqual(normal["TNG_STORAGE_PEER_READ_NOWAIT"], "hybrid-confirm")
+            self.assertEqual(ramp, {**normal, "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-ramp"})
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
+    def test_storage_crossover_isolates_profiles_and_rejects_policy_drift(self):
+        from argparse import Namespace
+        args = Namespace(build=self.root, baseline=True, repeats=4, tuned=False, isolate_storage=True,
+                         workload="capped", turn_deadline=False, round_progress=False, group_blocks=8,
+                         compare_wakes=None, cpu_steal=False, device_counters=False,
+                         rtorrent=self.root / "rtorrent", output=self.root / "trial")
+        for flags in (dict(group_blocks=16), dict(reference_build=self.root)):
+            with self.assertRaisesRegex(ValueError, "isolate-storage"):
+                compare.compare(Namespace(**{**vars(args), **flags}))
+        args.rtorrent.write_bytes(b"rt")
+        args.rtorrent.chmod(0o700)
+        self.manifest["link"] = "ordered-relr"
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+
+        def drift(cmd, check):
+            copies = {arg.split("=")[0]: Path(arg.split(":", 1)[1]) for arg in cmd if "=torrentngd:" in arg}
+            self.assertEqual(set(copies), {"selective", "compact", "batch"})
+            self.assertEqual(len(set(copies.values())), 1)
+            self.assertIn("--balanced-pairs", cmd)
+            for flag, labels in (("--confirm-slow", {"selective", "batch"}), ("--ramp-slow", {"compact"}),
+                                 ("--turn-batch", {"batch"}), ("--text-reclaim", set(copies))):
+                self.assertEqual({cmd[i+1] for i, arg in enumerate(cmd) if arg == flag}, labels)
+            row = dict(client="compact", binary_sha256=self.manifest["sha256"], ramp_slow=False)
+            (args.output / "raw.jsonl").write_text(json.dumps(row))
+
+        with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
+                patch.object(compare, "find_spec", return_value=True), \
+                patch.object(compare.subprocess, "run", side_effect=drift):
+            with self.assertRaisesRegex(ValueError, "storage pause policy"):
+                compare.compare(args)
+
     def test_launch_batch_is_explicit_and_does_not_change_the_shared_profile(self):
         import run_compact_seed as launcher
         self.manifest["link"] = "ordered-relr"

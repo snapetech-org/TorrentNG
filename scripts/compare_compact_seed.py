@@ -41,13 +41,15 @@ def check_refill_order(rows, labels, repeats, seed):
 
 
 def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progress=False,
-                   turn_round=False, window_progress=False, group_blocks=16, turn_batch=False):
+                   turn_round=False, window_progress=False, group_blocks=16, turn_batch=False, ramp_slow=False):
     kind = "rtorrent" if label == "rt" else "torrentngd"
     options = ["--client", f"{label}={kind}:{exe}"]
     turn_round = turn_round or round_progress
     window_progress = window_progress or round_progress
     if (turn_round or window_progress) and (kind != "torrentngd" or turn_deadline or not tuned):
         raise ValueError("Round and progress trials require tuned TorrentNG without a single-turn deadline")
+    if ramp_slow and (not tuned or kind != "torrentngd"):
+        raise ValueError("A gradual pause requires a tuned TorrentNG client")
     if turn_batch:
         if not tuned or kind != "torrentngd" or turn_round or turn_deadline or group_blocks != 8:
             raise ValueError("Batch trials require a tuned eight-block TorrentNG control")
@@ -61,7 +63,8 @@ def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progre
     if window_progress:
         options.extend(["--window-progress", label])
     if tuned and kind == "torrentngd":
-        for flag in ("--one-arena", "--verify-chunks", "--hybrid-nowait", "--confirm-slow",
+        pause = "--ramp-slow" if ramp_slow else "--confirm-slow"
+        for flag in ("--one-arena", "--verify-chunks", "--hybrid-nowait", pause,
                      "--demand-prefetch", "--overlap-refill"):
             options.extend([flag, label])
         options.extend(["--scatter", f"{label}={group_blocks}", "--rcvlowat", f"{label}={group_blocks}"])
@@ -126,6 +129,9 @@ def compare(args):
     max_mib = getattr(args, "max_pss_mib", None)
     max_ratio = getattr(args, "max_pss_ratio", None)
     reference = getattr(args, "reference_build", None)
+    storage = getattr(args, "isolate_storage", False)
+    if storage and (not baseline or group_blocks != 8 or reference is not None):
+        raise ValueError("--isolate-storage needs --baseline --group-blocks 8 without --reference-build")
     wake = getattr(args, "candidate_wake", None)
     if wake is not None and (reference is None or wake not in ("round", "deadline", "batch")):
         raise ValueError("--candidate-wake needs --reference-build and round, deadline or batch")
@@ -150,7 +156,14 @@ def compare(args):
     profiled_labels = {"compact", "ordinary"}
     if baseline:
         require_packed(manifest)
-        if reference is None:
+        if storage:
+            # One file for all three clients. Keep the two independent
+            # experiments separate, each paired with the same control.
+            labels = ["selective", "compact", "batch"]
+            paths = dict.fromkeys(labels, paths["compact"])
+            hashes = dict.fromkeys(labels, hashes["compact"])
+            profiled_labels = set(labels)
+        elif reference is None:
             paths["stock"] = paths["ordinary"]
             hashes["stock"] = hashes["ordinary"]
         else:
@@ -182,7 +195,7 @@ def compare(args):
         hashes["rt"] = sha256(paths["rt"])
     client, receiver = cpu_sets(os.sched_getaffinity(0))
     case = CASES[args.workload]
-    seed = 1610600 + case
+    seed = (1618600 if storage else 1610600) + case
     out = args.output.absolute()
     # The probe interpolates these paths into TOML and rTorrent commands.
     for path in (out, out.resolve()):
@@ -203,12 +216,15 @@ def compare(args):
     if case in (CASES["warm"], CASES["evicted"]):
         cmd.extend(["--read-checkpoint-mib", "4"])
     expected_env = {k: overrides.copy() if k in profiled_labels else {} for k in paths}
+    if storage:
+        expected_env["compact"]["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
+        expected_env["batch"]["TNG_UPLOAD_TURN_WAKE"] = "batch"
     if wake:
         expected_env["compact"]["TNG_UPLOAD_TURN_WAKE"] = wake
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         prepared = {}
         for label, source in paths.items():
-            slot = "shared" if isolate and label != "rt" else label
+            slot = "shared" if (isolate or storage) and label != "rt" else label
             if wake and label == "selective":
                 slot = "compact"
             if baseline and label == "stock":
@@ -226,7 +242,8 @@ def compare(args):
             tuned = args.tuned or (baseline and label in profiled_labels)
             cmd.extend(client_options(label, exe, case, tuned, deadline,
                                       round_progress=args.round_progress and label != "rt",
-                                      turn_batch=label == "compact" and wake == "batch",
+                                      ramp_slow=storage and label == "compact",
+                                      turn_batch=label == "batch" or (label == "compact" and wake == "batch"),
                                       turn_round=label in ("round", "pack") or (label == "compact" and wake == "round"),
                                       window_progress=label in ("window", "pack"), group_blocks=group_blocks))
             if baseline and tuned and case != CASES["warm"]:
@@ -242,6 +259,10 @@ def compare(args):
         native = row["client"] != "rt"
         combined = native and args.round_progress
         candidate_wake = wake if row["client"] == "compact" else None
+        if storage and row["client"] == "batch":
+            candidate_wake = "batch"
+        if row.get("ramp_slow", False) is not (storage and row["client"] == "compact"):
+            raise ValueError("Unexpected storage pause policy in compact comparison")
         deadline = native and (args.turn_deadline or row["client"] == "deadline" or candidate_wake == "deadline")
         profiled = baseline and row["client"] in profiled_labels
         if baseline and (row.get("runtime_overrides") != expected_env[row["client"]]
@@ -268,7 +289,12 @@ def compare(args):
         result["memory"] = baseline_memory(rows, result["cases"][case], paths, max_mib, max_ratio, max_build_ratio)
         result["aggregate_cpu_s_gib"] = aggregate_cpu(rows, paths)
         print("Aggregate CPU-s/GiB  " + "  ".join(f"{k} {v:.3f}" for k, v in result["aggregate_cpu_s_gib"].items()))
-        if reference is not None:
+        if storage:
+            result.update(isolate_storage=True, runtime_by_client=expected_env)
+            result["profiles"].update(compact=f"{profile}+ramp", batch=f"{profile}+batch")
+            result["profile"] = result["profiles"]["compact"]
+            print("One packed file. Selective uses confirmation, compact uses gradual pauses, batch funds followers.")
+        elif reference is not None:
             result["reference_build"] = old_manifest
             if wake:
                 result.update(candidate_wake=wake, runtime_by_client=expected_env)
@@ -312,6 +338,9 @@ def main():
                       help="try shared refills and windowed progress on both tuned TorrentNG executables")
     parser.add_argument("--tuned", action="store_true", help="apply experimental options to both links")
     parser.add_argument("--group-blocks", type=int, choices=(8, 16), help="storage and receive group size for --baseline")
+    parser.add_argument("--isolate-storage", action="store_true",
+                        help="with --baseline --group-blocks 8, run selective, gradual pauses and "
+                             "batch wakeups on the same packed file alongside rTorrent")
     parser.add_argument("--reference-build", type=Path,
                         help="replace the stock arm with a saved packed build on the same --baseline profile")
     parser.add_argument("--candidate-wake", choices=("round", "deadline", "batch"),

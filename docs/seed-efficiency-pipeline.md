@@ -405,6 +405,28 @@ worst-peer p99 latency. Repeat with evicted pages to detect cold
 read regressions. Elapsed read time can include CPU scheduling
 delays. A worker cache hit alone cannot explain a slow transfer.
 
+To isolate the storage policy, run four arms on one fixture. This
+command prepares a single private copy of the packed executable,
+uses the same settings for the three TorrentNG launches except
+for one option at a time, and runs rTorrent in the fourth slot.
+
+```sh
+python3 scripts/compare_compact_seed.py build --baseline --group-blocks 8 \
+  --isolate-storage --workload capped --rtorrent /usr/bin/rtorrent \
+  --cpu-steal --device-counters --output /var/tmp/tng-storage-capped
+```
+
+The control is `selective`. The `compact` candidate selects gradual
+storage pauses with the same selective wakeups. The `batch` arm
+uses confirmation with batch wakeups. All arms use fresh processes
+and balance both position and pair order over four rounds.
+The memory gates apply to `compact`. The JSON includes
+`runtime_by_client` and `aggregate_cpu_s_gib`. Repeat with
+`--workload warm` and `--workload evicted` and new output directories.
+For the daemon alone, use
+`python3 scripts/run_compact_seed.py --group-blocks 8 --ramp-slow build`.
+The launcher uses confirmation unless the option is supplied.
+
 ### Try a single probe during a slow read pause
 
 For an experimental Linux arm, combine `--retry-slow LABEL` with
