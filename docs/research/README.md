@@ -4,6 +4,14 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
+## December 15 repeated comparisons with rTorrent
+
+The [125-transfer study](seed-costs-20261215.md) includes a 12-round
+warm repeat. Tuned TorrentNG used less CPU in all twelve pairs and
+more memory in all twelve. rTorrent retained the CPU lead under the
+shared cap and the speed lead on cold storage. The study also measures
+disk reads when a receiver leaves after a single block.
+
 ## December 15 allocation measurements
 
 The [allocation breakdown](seed-allocations-20261215.md) covers the

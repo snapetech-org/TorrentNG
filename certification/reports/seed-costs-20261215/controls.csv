@@ -1,0 +1,4 @@
+seed,verified,verified_bytes,cancels,fragments,late_replies,serial,serial_max_ms,half_close,binary_sha256
+1032261,True,4194304,7,7,1,32,0.216768,True,532dcdc5b075dae0cf310fe3405ad2147ef6c08d7af0ce155e2bddaaf35f13c7
+1032262,True,4194304,7,7,0,32,1.458325,True,532dcdc5b075dae0cf310fe3405ad2147ef6c08d7af0ce155e2bddaaf35f13c7
+1032263,True,4194304,7,7,1,32,0.299579,True,532dcdc5b075dae0cf310fe3405ad2147ef6c08d7af0ce155e2bddaaf35f13c7
