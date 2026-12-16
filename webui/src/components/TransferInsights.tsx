@@ -57,6 +57,7 @@ export function SharedFiles({ impact }: {impact?: RemovalImpact}) {
   if (!impact) return null
   if (!impact.shared_files) return impact.estimated_reclaim_bytes == null ? null : (
     <div role="status" style={{ color: 'var(--muted)', fontSize: 12, padding: 8 }}>
+      <LocalizedText source="Logical selection · {bytes} bytes. " parameters={{bytes:formatRegionalNumber(impact.logical_bytes)}} />
       <LocalizedText source="Estimated space recovered · {bytes} bytes. Excludes {links} hardlinked and {unknown} unmeasured files. Snapshots and shared blocks may reduce savings."
         parameters={{ bytes: formatRegionalNumber(impact.estimated_reclaim_bytes), links: formatRegionalNumber(impact.linked_files ?? 0), unknown: formatRegionalNumber(impact.unmeasured_files ?? 0) }} />
     </div>

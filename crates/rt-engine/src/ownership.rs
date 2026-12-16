@@ -1,6 +1,9 @@
 //! A path is owned even if a torrent is paused, dormant, or skipping that file.
 //! Compare directory entries, not inode numbers: unlinking a second hardlink
 //! does not remove the first name. Do not trust an API caller's list of owners.
+#[cfg(unix)]
+#[path = "reclaim.rs"]
+mod reclaim;
 use rt_storage::{PlannedStorageAction, StoragePlan};
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -136,7 +139,7 @@ pub(crate) fn protect(
 
 #[derive(Debug, serde::Serialize)]
 pub struct RemovalImpact {
-    /// Allocated blocks for single-link regular files on Unix. Reflinks,
+    /// Allocated blocks for fully selected regular files on Unix. Reflinks,
     /// filesystem snapshots and concurrent changes can lower actual savings.
     pub estimated_reclaim_bytes: Option<u64>,
     pub linked_files: usize,
@@ -262,7 +265,7 @@ impl RemovalImpact {
             return self;
         };
         #[cfg(unix)]
-        let mut bytes = 0u64;
+        let mut allocation = reclaim::Allocation::default();
         for path in paths {
             if authority.authorize_path(&path).is_err() {
                 self.unmeasured_files += 1;
@@ -271,11 +274,8 @@ impl RemovalImpact {
             match std::fs::symlink_metadata(&path) {
                 #[cfg(unix)]
                 Ok(meta) if meta.is_file() => {
-                    use std::os::unix::fs::MetadataExt;
-                    if meta.nlink() > 1 {
-                        self.linked_files += 1;
-                    } else {
-                        bytes = bytes.saturating_add(meta.blocks().saturating_mul(512));
+                    if !allocation.observe(&path, &meta) {
+                        self.unmeasured_files += 1;
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -284,6 +284,8 @@ impl RemovalImpact {
         }
         #[cfg(unix)]
         {
+            let (bytes, linked) = allocation.finish();
+            self.linked_files = linked;
             self.estimated_reclaim_bytes = Some(bytes);
         }
         self

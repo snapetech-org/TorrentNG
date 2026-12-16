@@ -1,3 +1,4 @@
+import { NextFile } from './NextFile'
 import { selectionProgress } from '../lib/fileProgress'
 import { RemovalActions, RemovalWarning, SharedFiles, TransferInsights, useRemovalImpact } from './TransferInsights'
 import { SwarmSwitchPanel } from './SwarmSwitchPanel'
@@ -514,6 +515,7 @@ export function TorrentDetail({ torrent: t, onClose, autoDisplay, onAutoDisplayC
         )}
         {files && files.length > 0 && (
           <Section title={<LocalizedText source="Files ({count})" parameters={{ count: formatRegionalNumber(files.length) }} />}>
+            {!t.complete && <NextFile key={t.hash} files={files} hash={t.hash} rate={t.down_rate} busy={busy} apply={fn => doAction(async () => { await fn(); await qc.invalidateQueries({queryKey: ['files', t.hash]}) })} />}
             {files.map(f => {
               // A wanted file (priority !== 0) in a torrent the backend
               // already reports as fully complete can't itself be
