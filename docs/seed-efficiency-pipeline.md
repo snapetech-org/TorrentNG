@@ -1478,6 +1478,17 @@ with `--case 17 --vary-requests` to check whether a result persists
 over 256 MiB of payload. Report the handshake-inclusive and payload
 windows for each client. The longer run still includes startup.
 
+Case 18 keeps the four receivers, 32-request window, random order,
+individual refills and warm 16 MiB file from case 14. It lifts the
+server cap and paces each receiver at 4 MiB/s. Run
+`--case 14 --case 18 --interleave-pacing --vary-requests --os-counters`
+with four rounds and two clients. Use `--cases 14 18` in the reporter
+to compare server-limited to receiver-paced transfers within each
+client. The nominal total stays at 16 MiB/s. Compare observed payload
+rates as well. Initial credit, backpressure and request arrival times can
+change. This comparison measures the cost of the two delivery patterns,
+including any changes in batching. It cannot isolate timer CPU.
+
 Pass `--case 16 --case 14 --interleave-bursts --vary-requests` to
 `native_seed_sweep.py`. Use four repeats for two clients to cover
 every position. The same fixture and block order apply to both

@@ -17,7 +17,7 @@ import time
 
 import native_seed_cpu_ram_probe as seed
 from seed_efficiency_tools import balanced_orders
-from seed_sweep_report import check_burst_pair, check_limit_pair
+from seed_sweep_report import check_burst_pair, check_limit_pair, check_pacing_pair
 
 MIB = 1 << 20
 
@@ -929,6 +929,8 @@ def main():
                             help="Rotate matched individual and grouped receiver requests on one fixture")
     interleave.add_argument("--interleave-limits", action="store_true",
                    help="Rotate two otherwise identical upload-limit cases in every round on one fixture")
+    interleave.add_argument("--interleave-pacing", action="store_true",
+                            help="Rotate a server cap and equivalent receiver pacing on one fixture")
     p.add_argument("--case", type=int, action="append", help="1-based validation workload index")
     args = p.parse_args()
     try:
@@ -1014,9 +1016,11 @@ def main():
         p.error("Read checkpoints require OS counters, one receiver and a positive size below the payload")
     if any(cases[i - 1].get("cache") for i in indices) and not args.os_counters:
         p.error("Use --os-counters to measure storage reads after cache preparation")
-    paired = args.interleave_limits or args.interleave_bursts
+    paired = args.interleave_limits or args.interleave_bursts or args.interleave_pacing
     if paired:
         validate = check_limit_pair if args.interleave_limits else check_burst_pair
+        if args.interleave_pacing:
+            validate = check_pacing_pair
         try:
             validate([cases[i - 1] for i in indices])
         except ValueError as error:

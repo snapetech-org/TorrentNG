@@ -779,6 +779,8 @@ class SweepReport(unittest.TestCase):
                              "certification/benchmarks/seed-rate-corpus.json").read_text())
         cases = corpus["validation"] + corpus["scatter_validation"] + corpus["drain_validation"]
         sweep.check_burst_pair([cases[15], cases[13]])
+        sweep.check_pacing_pair([cases[13], cases[17]])
+        self.assertEqual(cases[17]["mib_per_second"], 4)
         self.assertEqual(cases[15]["cache"], "warm-file-pages")
         self.assertEqual(cases[15]["request_burst"], 8)
 
@@ -806,6 +808,30 @@ class SweepReport(unittest.TestCase):
                 sweep.report(broken, "new", ["new", "old"], 4, [16, 14])
         with self.assertRaises(ValueError):
             sweep.check_burst_pair([dict(window=4), dict(window=4, request_burst=8)])
+
+    def test_interleaved_pacing_keeps_nominal_aggregate_rate_and_peer_shape(self):
+        rows = []
+        for case, pair, pos, client, slot in probe.run_order([14, 18], 2, 4, 42):
+            r = sample()[client]
+            r.update(case=case, round=pair, position=pos, interleaved_position=slot)
+            r["workload"]["mib_per_second"] = 4
+            if case == 14:
+                r["workload"].update(mib_per_second=64, upload_limit=4 << 20)
+                r["cpu_s_gib"] *= 2
+                r["cpu_ns"] *= 2
+            rows.append(r)
+        result = sweep.report(rows, "new", ["new", "old"], 4, [14, 18])
+        self.assertNotIn("limit_comparison", result)
+        self.assertEqual(result["pacing_comparison"]["clients"]["new"]["cpu_s_gib"]["median_ratio"], 2)
+        server = dict(peers=4, mib_per_second=64, upload_limit=16 << 20)
+        receivers = dict(peers=4, mib_per_second=4)
+        sweep.check_pacing_pair([receivers, server])
+        for change in (dict(peers=2), dict(window=32), dict(mib_per_second=True),
+                       dict(mib_per_second=3), dict(upload_limit=1), dict(mib_per_second=64)):
+            with self.assertRaises(ValueError):
+                sweep.check_pacing_pair([server, {**receivers, **change}])
+        with self.assertRaises(ValueError):
+            sweep.check_pacing_pair([receivers, dict(server, mib_per_second=3)])
 
     def test_interleaved_limits_share_a_fixture_and_keep_pairs_together(self):
         rows = []

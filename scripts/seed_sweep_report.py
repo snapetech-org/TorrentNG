@@ -108,6 +108,23 @@ def check_limit_pair(specs):
         raise ValueError("Only the upload limit may differ between the selected cases")
 
 
+def check_pacing_pair(specs):
+    """Move the nominal bottleneck between one server cap and equal peer rates."""
+    if len(specs) != 2:
+        raise ValueError("Choose exactly two pacing cases")
+    cases = [dict(spec) for spec in specs]
+    limits = [case.pop("upload_limit", 0) for case in cases]
+    rates = [case.pop("mib_per_second", None) for case in cases]
+    peers = cases[0].get("peers")
+    if (cases[0] != cases[1] or any(type(n) is not int or n <= 0 for n in [peers, *rates])
+            or any(type(n) is not int or n < 0 for n in limits) or limits.count(0) != 1):
+        raise ValueError("Pacing cases need one server cap and otherwise identical workloads")
+    slow = limits.index(0)
+    fast = 1 - slow
+    if rates[fast] <= rates[slow] or limits[fast] != peers * rates[slow] * (1 << 20):
+        raise ValueError("Receiver rates must add up to the other case's server limit")
+
+
 def check_burst_pair(specs):
     if len(specs) != 2:
         raise ValueError("Choose exactly two receiver burst cases")
@@ -386,9 +403,15 @@ def report(rows, candidate, labels, repeats, cases):
     if interleaved:
         specs = [config[k][1] for k in cases]
         grouped = len({spec.get("request_burst", 1) for spec in specs}) > 1
-        validate = check_burst_pair if grouped else check_limit_pair
-        validate(specs)
-        key = "burst_comparison" if grouped else "limit_comparison"
+        if grouped:
+            check_burst_pair(specs)
+            key = "burst_comparison"
+        elif len({spec.get("mib_per_second") for spec in specs}) > 1:
+            check_pacing_pair(specs)
+            key = "pacing_comparison"
+        else:
+            check_limit_pair(specs)
+            key = "limit_comparison"
         output[key] = compare_workloads(config, groups, labels, cases, repeats)
     return output
 
