@@ -1018,6 +1018,17 @@ and cache hits. The live probe requests fresh storage metrics after the
 clock and memory snapshots. Keep instrumentation identical across each
 comparison. Live and payload times have different boundaries.
 
+### Measuring glibc allocation caches
+
+For a glibc-linked system allocator, add `--tcache-count LABEL=0` to a
+native sweep to disable per-thread caching for that TorrentNG process.
+Counts 1 through 7 select how many freed allocations to keep per size
+class. Omit the option for the allocator default. The runner clears
+inherited tunables, records the count per label and rejects an identity
+change across rounds. Check CPU cost alongside anonymous and proportional
+resident memory with the same arena count, executable and transfer.
+Other allocators may ignore this setting.
+
 ### Cold partial reads and disconnects
 
 Run the sparse probe on Linux with paths to two direct executables and a

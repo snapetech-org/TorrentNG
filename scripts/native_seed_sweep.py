@@ -159,6 +159,18 @@ def cache_limits(options, clients):
     return result
 
 
+def tcache_counts(options, clients):
+    """Only a numeric glibc free-list count may enter the child environment."""
+    allowed = {name for name, kind, _ in clients if kind == "torrentngd"}
+    counts = {}
+    for option in options:
+        label, sep, number = option.partition("=")
+        if not sep or label not in allowed or label in counts or not re.fullmatch("[0-7]", number):
+            raise ValueError("Use --tcache-count LABEL=0..7 once per named TorrentNG client")
+        counts[label] = int(number)
+    return counts
+
+
 def scatter_limits(options, clients):
     """Keep omitted (compiled default) distinct from an explicit disable."""
     allowed = {name for name, kind, _ in clients if kind == "torrentngd"}
@@ -331,6 +343,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["MALLOC_ARENA_MAX"] = "2"
     if label in args.one_arena:
         env["MALLOC_ARENA_MAX"] = "1"
+    if label in args.tcache_count:
+        env["GLIBC_TUNABLES"] = f"glibc.malloc.tcache_count={args.tcache_count[label]}"
     if label in args.trim_startup:
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
     if label in args.scatter:
@@ -436,6 +450,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
                     one_arena=label in args.one_arena, trim_startup=label in args.trim_startup,
+                    tcache_count=args.tcache_count.get(label),
                     drain=label in args.drain, retained=label in args.retained,
                     handoff=handoff, handoff_stats=handoff_stats, scatter_nowait=label in args.scatter_nowait,
                     drain_stats=drain_stats, diagnostic=diagnostic, pages_before=pages,
@@ -522,6 +537,8 @@ def main():
                    help="Use scoped 1 MiB verification maps for LABEL")
     p.add_argument("--one-arena", action="append", default=[],
                    help="Set MALLOC_ARENA_MAX=1 on this TorrentNG client")
+    p.add_argument("--tcache-count", action="append", default=[],
+                   help="Explore glibc per-thread cache counts with LABEL=0..7 (0 disables)")
     p.add_argument("--trim-startup", action="append", default=[],
                    help="Return unused glibc pages once after TorrentNG route setup")
     p.add_argument("--vary-requests", action="store_true",
@@ -590,6 +607,7 @@ def main():
     try:
         args.handoff = handoff_modes(args.handoff, args.client)
         args.scatter = scatter_limits(args.scatter, args.client)
+        args.tcache_count = tcache_counts(args.tcache_count, args.client)
         args.peer_cache_mib = cache_limits(args.peer_cache_mib, args.client)
     except ValueError as error:
         p.error(str(error))

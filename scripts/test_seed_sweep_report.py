@@ -19,6 +19,29 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_tcache_count_is_numeric_native_and_stable_including_zero(self):
+        clients = [("new", "torrentngd", "x"), ("rt", "rtorrent", "y")]
+        self.assertEqual(probe.tcache_counts([], clients), {})
+        self.assertEqual(probe.tcache_counts(["new=0"], clients), {"new": 0})
+        for invalid in (["new=0", "new=0"], ["new=8"], ["new=-1"], ["new=0:x=y"], ["rt=0"]):
+            with self.assertRaises(ValueError):
+                probe.tcache_counts(invalid, clients)
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row["tcache_count"] = 0
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for value in (None, 1, "0", True, False, 8, -1):
+            broken = copy.deepcopy(rows)
+            broken[0]["tcache_count"] = value
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+        for row in rows:
+            if row["client"] == "new":
+                row["kind"] = "rtorrent"
+        with self.assertRaises(ValueError):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_handoff_requires_distinct_native_labels_and_stable_modes(self):
         clients = [("new", "torrentngd", "x"), ("rt", "rtorrent", "y")]
         for mode in ("queue", "wake", "both"):

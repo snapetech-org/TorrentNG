@@ -185,7 +185,10 @@ def report(rows, candidate, labels, repeats, cases):
         cache = row.get("peer_cache_mib")
         if cache is not None and (type(cache) is not int or not 0 <= cache <= 64 or identity[1] != "torrentngd"):
             raise ValueError("Invalid peer cache budget")
-        identity += (scatter, *allocator, cache)
+        tcache = row.get("tcache_count")
+        if tcache is not None and (type(tcache) is not int or not 0 <= tcache <= 7 or identity[1] != "torrentngd"):
+            raise ValueError("Invalid glibc per-thread cache count")
+        identity += (scatter, *allocator, cache, tcache)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]
