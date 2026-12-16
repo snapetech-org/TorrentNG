@@ -381,6 +381,50 @@ to check the uncapped path. Adjust or omit the absolute limit for
 those workloads. The evicted test drops payload file pages before
 each transfer and records residency at the 4 MiB checkpoint.
 
+### Compare one task per torrent with one task per peer
+
+Keep the compact profile and the selective rate wake policy fixed. Use
+a packed build that includes the peer owner and a previously measured
+packed build as an independent reference.
+
+```sh
+python3 scripts/compare_compact_seed.py target/my-packed-build --baseline \
+  --group-blocks 8 --candidate-wake owner --reference-build target/saved-packed-build \
+  --rtorrent /usr/bin/rtorrent --workload capped --seed 1625017 \
+  --cpu-steal --device-counters --output /var/tmp/owner-cap1
+```
+
+The `compact` and `selective` arms share one executable. Both use
+`TNG_UPLOAD_TURN_WAKE=next`. Only `compact` requests the owner. Compare
+those arms to measure placement. Compare `selective` against `reference`
+to check build drift, then compare both against `rt`. Use fresh output
+directories and a second seed such as 1626017. The uncapped `warm` and
+`evicted` cases should leave both arms on independent peer tasks.
+
+Check actual placement in a separate diagnostic sweep. Give two labels
+the same TorrentNG binary and profile, add `--peer-owner LABEL` for one
+of them and request `--wake-stats`. The harness counts admission logs for
+both arms, checks the expected number against the case's live cap and
+peer count, and records `owner_admissions`. For the four-peer capped case
+the owner must admit four peers and the control must admit zero. The
+uncapped case must report zero in both arms. Use `--work-stats` with a
+`seed-diagnostics` build for the per-stage CPU breakdown. Keep these
+logged measurements separate from scored comparisons.
+
+Run the experiment outside a sweep with
+`python3 scripts/run_compact_seed.py --group-blocks 8 --peer-owner target/my-packed-build`.
+Omit `--peer-owner` and unset `TNG_UPLOAD_PEER_OWNER` to disable it.
+
+To measure executable page locality, repeat the original
+`build_compact_seed.py` command in a fresh directory with
+`--train-peer-owner`. Only capped training transfers with multiple
+peers get the experimental setting. The build checks those workloads
+against the training manifest. Compare the ordinary executable hashes,
+planner hashes and source digests before attributing differences to
+layout. The flag changes training and leaves the daemon's default
+scheduler unchanged. Enable `--peer-owner` explicitly for both
+executables when measuring the effect of the new order.
+
 ### Test a gradual pause after successful cache reads
 
 Use `--hybrid-nowait LABEL --demand-prefetch LABEL --ramp-slow LABEL`
@@ -803,6 +847,17 @@ slower, uncapped, single-peer and cross-torrent transfers use ordinary
 admission. Set `TNG_UPLOAD_PACED_BATCH=0` or use `--unpaced` in a trace to
 force ordinary admission. The following alternatives are opt-in.
 
+- `TNG_UPLOAD_PEER_OWNER=1` groups up to 16 complete v1 TCP seed
+  connections on one task per capped torrent. Admission checks the
+  global and torrent limits at connection setup. Super-seeding, partial
+  content, v2 connections, uTP, mixed outgoing transport policies and
+  overflow keep independent tasks. Connections keep their placement
+  during live limit changes. The rate tree rechecks limits at each grant.
+  The owner polls one snapshot of ready connections at a time. A peer
+  that wakes itself waits for the other ready connections in that
+  snapshot. The owner yields after at most 16 polls and shuts down when
+  the last peer leaves. Socket reads, writes and file validation remain
+  in each connection's existing protocol loop.
 - `TNG_UPLOAD_TURN_WAKE=next` lets an automatic grant wake just the
   next connection when every remaining wait belongs to a single async
   request per peer, the peers are waiting for a change in service order,

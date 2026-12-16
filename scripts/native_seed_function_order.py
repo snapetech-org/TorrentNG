@@ -215,8 +215,22 @@ def merge_control(run, instrumented, folder, client_cpus, profile, merge_path, a
     return combined, {**workload, "parent_sha256": sha256(profile), key: sha256(extra)}
 
 
+def layout_workloads(corpus, train_peer_owner=False):
+    """Keep single-peer and uncapped training unchanged, including their environment."""
+    workloads = corpus["training"]
+    if not train_peer_owner:
+        return workloads
+    if not any(w["peers"] > 1 and w.get("upload_limit", 0) > 0 for w in workloads):
+        raise ValueError("Owner training needs a capped multi-peer workload")
+    return [
+        {**w, "environment": {**w.get("environment", {}), "TNG_UPLOAD_PEER_OWNER": "1"}}
+        if w["peers"] > 1 and w.get("upload_limit", 0) > 0 else w
+        for w in workloads
+    ]
+
+
 def train_exact(binary, output, bolt, merge_fdata, client_cpus, parts=1, train_removal=False,
-                train_recheck=False):
+                train_recheck=False, train_peer_owner=False):
     """Produce an experimental order for this specific unprofiled link."""
     binary, output = binary.resolve(), output.resolve()
     bolt_path, merge_path = shutil.which(bolt), shutil.which(merge_fdata)
@@ -224,7 +238,7 @@ def train_exact(binary, output, bolt, merge_fdata, client_cpus, parts=1, train_r
         raise ValueError("Both BOLT and merge-fdata are required")
     binary_hash = sha256(binary)
     corpus = REPO / "certification/benchmarks/seed-rate-corpus.json"
-    workloads = json.loads(corpus.read_text())["training"]
+    workloads = layout_workloads(json.loads(corpus.read_text()), train_peer_owner)
     output.mkdir(parents=True, exist_ok=False)
     with (output / "training.log").open("x") as log:
         def run(argv, stdout=log):

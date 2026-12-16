@@ -96,7 +96,8 @@ class FunctionOrderTests(unittest.TestCase):
             bits = bytes([any("symbol-ordering-file" in flag for flag in argv),
                           "-Wl,-z,pack-relative-relocs" in argv, "-Wl,--emit-relocs" in argv])
             dest.write_bytes(bits)
-        def train(planner, folder, bolt, merge, cpus, count, train_removal, train_recheck):
+        def train(planner, folder, bolt, merge, cpus, count, train_removal, train_recheck, train_peer_owner):
+            self.assertTrue(train_peer_owner)
             self.assertTrue(train_removal)
             self.assertTrue(train_recheck)
             self.assertEqual(count, 2)
@@ -111,7 +112,8 @@ class FunctionOrderTests(unittest.TestCase):
                 patch.object(pair.subprocess, "check_output", side_effect=inspect), \
                 patch.object(pair.subprocess, "run", side_effect=link), \
                 patch.object(layout, "train_exact", side_effect=train):
-            pair.link_pair(args, None, out, train_parts=2, packed=True, train_removal=True, train_recheck=True)
+            pair.link_pair(args, None, out, train_parts=2, packed=True, train_removal=True, train_recheck=True,
+                           train_peer_owner=True)
         for ordered, name in enumerate(["ordinary", "ordered"]):
             self.assertEqual((out / name).read_bytes(), bytes([ordered, 0, 0]))
             self.assertEqual((out / (name + "-relr")).read_bytes(), bytes([ordered, 1, 0]))
@@ -627,6 +629,31 @@ class CompactSeedTests(unittest.TestCase):
         (self.training / "part-0/raw/profile.fdata.1").write_text("changed")
         with self.assertRaisesRegex(ValueError, "Incomplete recheck"):
             compact.check_links(self.pair, False, train_recheck=True)
+
+    def test_owner_training_is_explicit_and_must_match_the_workloads(self):
+        key = "TNG_LAYOUT_TRAIN_PEER_OWNER"
+        self.assertNotIn(key, compact.training_env({key: "1"}, self.pair, "bolt", "merge", None, False))
+        active = compact.training_env({}, self.pair, "bolt", "merge", None, False, train_peer_owner=True)
+        self.assertEqual(active[key], "1")
+        with self.assertRaisesRegex(ValueError, "peer owner training"):
+            compact.check_links(self.pair, False, train_peer_owner=True)
+        with self.assertRaisesRegex(ValueError, "current link"):
+            pair.link_pair([], self.pair, self.pair, train_peer_owner=True)
+        corpus = json.loads((compact.ROOT / "certification/benchmarks/seed-rate-corpus.json").read_text())
+        recorded = layout.layout_workloads(corpus, True)
+        for old, new in zip(corpus["training"], recorded):
+            self.assertNotIn("TNG_UPLOAD_PEER_OWNER", old.get("environment", {}))
+            if old["peers"] > 1 and old.get("upload_limit", 0):
+                self.assertEqual(new["environment"]["TNG_UPLOAD_PEER_OWNER"], "1")
+            else:
+                self.assertEqual(new, old)
+        sidecar = self.training / "function-order.txt.manifest.json"
+        profile = json.loads(sidecar.read_text())
+        profile["training"] = recorded
+        sidecar.write_text(json.dumps(profile))
+        compact.check_links(self.pair, False, train_peer_owner=True)
+        with self.assertRaisesRegex(ValueError, "Unexpected peer owner"):
+            compact.check_links(self.pair, False)
 
     def test_compact_training_requires_exact_partition_count(self):
         env = compact.training_env({"TNG_LAYOUT_TRAIN_PARTS": "2"}, self.pair,
