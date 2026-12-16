@@ -6,7 +6,9 @@ post-transfer memory comparison that can include rTorrent. Process clocks
 include the local recheck command and status polling, never fixture creation.
 """
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -76,12 +78,54 @@ def recheck(item, ih, size):
                 process=sweep.process_delta(before, sweep.process_counters(pid)))
 
 
+PREPARATIONS = ("4k", "1m", "reload")
+
+
+def private_executable(source, directory, preparation):
+    """Create a byte-checked copy inside this run's private temporary directory.
+
+    Change the write size or re-read after dropping only the copy's cache.
+    Never use a hardlink or operate on the installed executable's cached pages.
+    These are preparation requests, not guarantees about kernel page sizes.
+    """
+    if preparation not in PREPARATIONS:
+        raise ValueError("Unknown executable preparation")
+    source = Path(source)
+    if not source.is_file() or not os.access(source, os.X_OK):
+        raise ValueError("Expected a regular executable")
+    target = Path(directory).resolve() / source.name
+    width = 4096 if preparation == "4k" else 1 << 20
+    expected = hashlib.sha256()
+    with source.open("rb") as src, target.open("xb", buffering=0) as out:
+        while chunk := src.read(width):
+            expected.update(chunk)
+            if out.write(chunk) != len(chunk):
+                raise OSError("Incomplete executable copy")
+        os.fchmod(out.fileno(), 0o700)
+        os.fsync(out.fileno())
+        if preparation == "reload":
+            os.posix_fadvise(out.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    with target.open("rb") as copy:
+        if hashlib.file_digest(copy, "sha256").digest() != expected.digest():
+            raise RuntimeError("Private executable differs from the input")
+    return target, expected.hexdigest()
+
+
 def measure(args, client, folder, fixture, torrent, ih, digest):
     name, kind, binary = client
+    expected = None
+    if args.prepare_executable:
+        copies = tempfile.mkdtemp(prefix="executable.", dir=folder)
+        binary, expected = private_executable(binary, copies, args.prepare_executable)
+        client = (name, kind, str(binary))
     phases = PhasePages()
     env = {"TNG_STORAGE_ANON_LARGE_FRAMES": "0"} if name in args.vector else {}
     if name in args.verify_chunks:
         env["TNG_STORAGE_ANON_LARGE_FRAMES"] = "auto"
+    if name in args.text_reclaim:
+        env["TNG_DAEMON_TEXT_RECLAIM"] = "1"
+    if name in args.one_arena:
+        env["MALLOC_ARENA_MAX"] = "1"
     if name in args.two_arenas:
         env["MALLOC_ARENA_MAX"] = "2"
     item = seed.start_client(client, folder, fixture, torrent, ih, 60,
@@ -92,6 +136,8 @@ def measure(args, client, folder, fixture, torrent, ih, digest):
     try:
         if proc.pid != pid or Path(f"/proc/{pid}/exe").resolve() != Path(binary).resolve():
             raise RuntimeError("Measurement requires a directly launched daemon")
+        if expected and item["binary_sha256"] != expected:
+            raise RuntimeError("Measured daemon differs from the input")
         results = []
         for _ in range(args.rechecks):
             result = recheck(item, ih, size)
@@ -114,6 +160,8 @@ def measure(args, client, folder, fixture, torrent, ih, digest):
             raise RuntimeError("Final upload failed payload verification")
         phases.observe("served", pid)
         return dict(client=name, kind=kind, binary_sha256=item["binary_sha256"],
+                    executable_preparation=args.prepare_executable,
+                    executable_device=Path(binary).stat().st_dev,
                     fixture_sha256=digest, verified=True, bytes=size, environment=env,
                     seed=args.seed, client_cpus=args.client_cpus, rechecks=results,
                     storage=storage, pages=phases.summary())
@@ -128,7 +176,7 @@ def measure(args, client, folder, fixture, torrent, ih, digest):
             item["log"].close()
 
 
-def validate(clients, vector, rechecks, two_arenas=(), verify_chunks=()):
+def validate(clients, vector, rechecks, two_arenas=(), verify_chunks=(), one_arena=(), text_reclaim=()):
     names = {name for name, _, _ in clients}
     tng = {name for name, kind, _ in clients if kind == "torrentngd"}
     if len(names) != len(clients) or len(names) < 2 or not all(
@@ -136,8 +184,11 @@ def validate(clients, vector, rechecks, two_arenas=(), verify_chunks=()):
         raise ValueError("Use at least two unique safe client names")
     if set(vector) & set(verify_chunks):
         raise ValueError("Choose --vector or --verify-chunks for each client")
-    if not (set(vector) | set(two_arenas) | set(verify_chunks)) <= tng or (rechecks and names != tng):
-        raise ValueError("Only TorrentNG supports allocator settings and repeated rechecks")
+    if set(one_arena) & set(two_arenas):
+        raise ValueError("Choose one arena count per client")
+    controlled = set(vector) | set(two_arenas) | set(verify_chunks) | set(one_arena) | set(text_reclaim)
+    if not controlled <= tng or (rechecks and names != tng):
+        raise ValueError("Only TorrentNG supports memory settings and repeated rechecks")
 
 
 def main():
@@ -148,6 +199,13 @@ def main():
                    help="Use scoped 1 MiB verification maps for LABEL")
     p.add_argument("--two-arenas", action="append", default=[],
                    help="Set MALLOC_ARENA_MAX=2 for a named TorrentNG client on glibc")
+    p.add_argument("--one-arena", action="append", default=[],
+                   help="Set MALLOC_ARENA_MAX=1 for a named TorrentNG client on glibc")
+    p.add_argument("--text-reclaim", action="append", default=[],
+                   help="Release clean executable pages once after daemon setup")
+    p.add_argument("--prepare-executable", choices=PREPARATIONS,
+                   help="Use private copies on the output volume with 4 KiB or 1 MiB writes, "
+                        "or 1 MiB writes followed by cache drop and reload of each copy")
     p.add_argument("--client-cpus")
     p.add_argument("--mib", type=int, default=96)
     p.add_argument("--seed", type=int, default=192701)
@@ -159,7 +217,8 @@ def main():
             and 16 <= args.mib <= 2048 and 0 <= args.seed < 2**64):
         p.error("Invalid repeat count, recheck count, fixture size or seed")
     try:
-        validate(args.client, args.vector, args.rechecks, args.two_arenas, args.verify_chunks)
+        validate(args.client, args.vector, args.rechecks, args.two_arenas, args.verify_chunks,
+                 args.one_arena, args.text_reclaim)
     except ValueError as exc:
         p.error(str(exc))
     orders = balanced_orders(len(args.client), args.repeats, args.seed)
