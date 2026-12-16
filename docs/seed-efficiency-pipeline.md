@@ -274,6 +274,18 @@ It sets the nine options in
 Other caller settings remain in effect. Use a clean environment for
 comparisons. The launcher leaves the installed service unchanged.
 
+To reduce the size of each group of random reads, set both the read
+limit and the socket receive threshold to eight blocks. The launcher
+takes this option before the build directory. The comparison records
+the choice as `compact-seed-8-v1`. Omitting the option keeps both
+values at 16 and retains the original `compact-seed-v1` profile.
+
+```sh
+python3 scripts/run_compact_seed.py --group-blocks 8 target/my-packed-build --version
+python3 scripts/compare_compact_seed.py target/my-packed-build --baseline --group-blocks 8 \
+  --workload capped --rtorrent /usr/bin/rtorrent --output /var/tmp/seed-baseline-eight
+```
+
 The benchmark runs four clients, one at a time, in balanced blocks
 of four rounds. `compact` and `ordinary` get the same profile. `stock` is
 the same private executable file as `ordinary`, with no tuning.

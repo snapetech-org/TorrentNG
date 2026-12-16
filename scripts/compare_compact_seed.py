@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from native_seed_recheck import private_executable
-from run_compact_seed import OVERRIDES, PROFILE, check_build, require_packed
+from run_compact_seed import check_build, require_packed, seed_profile
 from seed_efficiency_tools import sha256
 from seed_sweep_report import report
 
@@ -41,7 +41,7 @@ def check_refill_order(rows, labels, repeats, seed):
 
 
 def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progress=False,
-                   turn_round=False, window_progress=False):
+                   turn_round=False, window_progress=False, group_blocks=16):
     kind = "rtorrent" if label == "rt" else "torrentngd"
     options = ["--client", f"{label}={kind}:{exe}"]
     turn_round = turn_round or round_progress
@@ -60,7 +60,7 @@ def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progre
         for flag in ("--one-arena", "--verify-chunks", "--hybrid-nowait", "--confirm-slow",
                      "--demand-prefetch", "--overlap-refill"):
             options.extend([flag, label])
-        options.extend(["--scatter", f"{label}=16", "--rcvlowat", f"{label}=16"])
+        options.extend(["--scatter", f"{label}={group_blocks}", "--rcvlowat", f"{label}={group_blocks}"])
         if case == CASES["warm"]:
             options.extend(["--text-reclaim", label])
     return options
@@ -94,6 +94,12 @@ def compare(args):
         raise ValueError("--round-progress needs --tuned and its own wake mode")
     isolate = getattr(args, "isolate_refills", None)
     baseline = getattr(args, "baseline", False)
+    group_blocks = getattr(args, "group_blocks", None)
+    if group_blocks is not None and not baseline:
+        raise ValueError("--group-blocks requires --baseline")
+    if group_blocks is None:
+        group_blocks = 16
+    profile, overrides = seed_profile(group_blocks)
     max_mib = getattr(args, "max_pss_mib", None)
     max_ratio = getattr(args, "max_pss_ratio", None)
     if any(x is not None and (not baseline or not math.isfinite(x) or x <= 0)
@@ -167,7 +173,7 @@ def compare(args):
             cmd.extend(client_options(label, exe, case, tuned, deadline,
                                       round_progress=args.round_progress and label != "rt",
                                       turn_round=label in ("round", "pack"),
-                                      window_progress=label in ("window", "pack")))
+                                      window_progress=label in ("window", "pack"), group_blocks=group_blocks))
             if baseline and tuned and case != CASES["warm"]:
                 cmd.extend(["--text-reclaim", label])
         subprocess.run(cmd, check=True)
@@ -182,7 +188,7 @@ def compare(args):
         combined = native and args.round_progress
         deadline = native and (args.turn_deadline or row["client"] == "deadline")
         profiled = baseline and row["client"] in ("compact", "ordinary")
-        if baseline and (row.get("runtime_overrides") != (OVERRIDES if profiled else {})
+        if baseline and (row.get("runtime_overrides") != (overrides if profiled else {})
                          or row.get("native_api") or row.get("peer_cache_mib") is not None):
             raise ValueError("Sweep departed from the requested runtime profile")
         selective = native and (profiled or args.tuned or deadline or row["client"] == "selective")
@@ -199,10 +205,10 @@ def compare(args):
                   device_counters=args.device_counters,
                   cpu_steal=args.cpu_steal)
     if baseline:
-        result.update(profile=PROFILE, runtime_overrides=OVERRIDES,
-                      profiles={"compact": PROFILE, "ordinary": PROFILE, "stock": "stock", "rt": "stock"})
+        result.update(profile=profile, runtime_overrides=overrides,
+                      profiles={"compact": profile, "ordinary": profile, "stock": "stock", "rt": "stock"})
         result["memory"] = baseline_memory(rows, result["cases"][case], paths, max_mib, max_ratio)
-        print(f"{PROFILE} uses the packed executable. Ordinary uses the same options. Stock is untuned.")
+        print(f"{profile} uses the packed executable. Ordinary uses the same options. Stock is untuned.")
     summary = out / "results.json"
     summary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     for metric, values in result["cases"][case].items():
@@ -235,6 +241,7 @@ def main():
     wake.add_argument("--round-progress", action="store_true",
                       help="try shared refills and windowed progress on both tuned TorrentNG executables")
     parser.add_argument("--tuned", action="store_true", help="apply experimental options to both links")
+    parser.add_argument("--group-blocks", type=int, choices=(8, 16), help="storage and receive group size for --baseline")
     parser.add_argument("--max-pss-mib", type=float, help="upper limit for median compact peak PSS with --baseline")
     parser.add_argument("--max-pss-ratio", type=float,
                         help="upper limit for median paired compact/rTorrent PSS with --baseline")

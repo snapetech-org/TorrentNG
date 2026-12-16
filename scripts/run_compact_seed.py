@@ -23,6 +23,14 @@ OVERRIDES = {
 }
 
 
+def seed_profile(group_blocks):
+    if group_blocks == 16:
+        return PROFILE, OVERRIDES.copy()
+    if group_blocks == 8:
+        return "compact-seed-8-v1", {**OVERRIDES, "TNG_STORAGE_SCATTER_READS": "8", "TNG_UPLOAD_RCVLOWAT": "8"}
+    raise ValueError("Choose 8 or 16 blocks per read group")
+
+
 def check_build(folder):
     manifest = json.loads((folder / "manifest.json").read_text())
     if manifest.get("format") != "torrentng-compact-seed-v1":
@@ -41,23 +49,26 @@ def require_packed(manifest):
         raise ValueError("The low-memory profile needs a build made with --pack-relocations")
 
 
-def launch(build, argv):
+def launch(build, argv, group_blocks=16):
     paths, manifest = check_build(build.resolve(strict=True))
     require_packed(manifest)
     # Set the allocator limit before glibc initializes. Preserve the caller's
     # environment, including configuration and network policy. No shell.
     exe = str(paths["compact"])
-    os.execve(exe, [exe, *argv], {**os.environ, **OVERRIDES})
+    _, overrides = seed_profile(group_blocks)
+    os.execve(exe, [exe, *argv], {**os.environ, **overrides})
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--group-blocks", type=int, choices=(8, 16), default=16,
+                        help="set the scatter group limit and receive threshold together")
     parser.add_argument("build", type=Path, help="output of build_compact_seed.py --pack-relocations")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments passed directly to torrentngd")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("This profile needs Linux and a GNU loader with RELR support")
     try:
-        launch(args.build, args.args)
+        launch(args.build, args.args, args.group_blocks)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

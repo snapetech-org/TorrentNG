@@ -695,7 +695,7 @@ class LocalComparisonTests(unittest.TestCase):
             self.assertTrue(copies[0].samefile(copies[2]))
             self.assertFalse(copies[1].samefile(copies[2]))
             row = dict(client="compact", binary_sha256=self.manifest["sha256"],
-                       runtime_overrides={**compare.OVERRIDES, "MALLOC_ARENA_MAX": "2"})
+                       runtime_overrides={**compare.seed_profile(16)[1], "MALLOC_ARENA_MAX": "2"})
             (args.output / "raw.jsonl").write_text(json.dumps(row))
 
         with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
@@ -703,6 +703,17 @@ class LocalComparisonTests(unittest.TestCase):
                 patch.object(compare.subprocess, "run", side_effect=drift):
             with self.assertRaisesRegex(ValueError, "runtime profile"):
                 compare.compare(args)
+
+    def test_smaller_storage_groups_keep_the_receive_threshold_reachable(self):
+        old, before = compare.seed_profile(16)
+        new, after = compare.seed_profile(8)
+        self.assertNotEqual(old, new)
+        self.assertEqual(after, {**before, "TNG_STORAGE_SCATTER_READS": "8", "TNG_UPLOAD_RCVLOWAT": "8"})
+        opts = compare.client_options("compact", "exe", 17, True, group_blocks=8)
+        self.assertEqual(opts[opts.index("--scatter") + 1], "compact=8")
+        self.assertEqual(opts[opts.index("--rcvlowat") + 1], "compact=8")
+        with self.assertRaises(ValueError):
+            compare.seed_profile(0)
 
     def test_absolute_memory_and_reference_drift_are_separate_checks(self):
         from argparse import Namespace
