@@ -963,6 +963,21 @@ class LocalComparisonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Batch trials"):
                 compare.client_options(**{**args, **changes})
 
+    def test_warm_storage_warning_keeps_costly_runs_and_skips_evicted_cases(self):
+        def row(trial, reads, cache="warm-file-pages"):
+            return dict(client="compact", round=trial, bytes=1024, cpu_ns=trial * 1000,
+                        process=dict(read_bytes=reads, major_faults=trial), workload=dict(cache=cache))
+
+        rows = [row(1, 1024), row(2, 3072), row(3, 4096, "drop-file-pages")]
+        original = compare.aggregate_cpu(rows, ["compact"])
+        self.assertEqual(compare.warm_read_overruns(rows), [
+            dict(client="compact", trial=2, process_read_bytes=3072,
+                 verified_bytes=1024, ratio=3, major_faults=2)])
+        self.assertEqual(compare.aggregate_cpu(rows, ["compact"]), original)
+        for bad in (-1, True, None):
+            with self.assertRaisesRegex(ValueError, "process counters"):
+                compare.warm_read_overruns([row(1, bad)])
+
     def test_aggregate_cpu_counts_expensive_runs(self):
         rows = [dict(client="compact", cpu_ns=n*10**9, bytes=1 << 30) for n in (1, 1, 10)]
         rows.append(dict(client="rt", cpu_ns=6*10**9, bytes=2 << 30))

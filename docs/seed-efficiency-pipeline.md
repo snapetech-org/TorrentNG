@@ -381,6 +381,14 @@ to check the uncapped path. Adjust or omit the absolute limit for
 those workloads. The evicted test drops payload file pages before
 each transfer and records residency at the 4 MiB checkpoint.
 
+An initially warm file can lose resident pages during the transfer.
+`warm_read_overruns` lists trials in which Linux charged the client
+more storage read bytes than the entire verified payload. These totals
+can include executable and database reads. They cannot identify which
+file was read. Use the major fault count, device counters and checkpoint
+alongside them. The runner warns and retains the trial in all scores.
+Repeat on fresh content to assess whether the effect persists.
+
 ### Compare one task per torrent with one task per peer
 
 Keep the compact profile and the selective rate wake policy fixed. Use

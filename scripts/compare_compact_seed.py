@@ -113,6 +113,25 @@ def aggregate_cpu(rows, labels):
     return totals
 
 
+def warm_read_overruns(rows):
+    """Flag heavy process I/O after warm preparation, preserving every scored row."""
+    found = []
+    for row in rows:
+        if row["workload"].get("cache") != "warm-file-pages":
+            continue
+        payload = row["bytes"]
+        process = row.get("process") or {}
+        reads = process.get("read_bytes")
+        faults = process.get("major_faults")
+        if (type(payload) is not int or payload <= 0 or type(reads) is not int or reads < 0
+                or type(faults) is not int or faults < 0):
+            raise ValueError("Invalid process counters for an initially warm transfer")
+        if reads > payload:
+            found.append(dict(client=row["client"], trial=row["round"], process_read_bytes=reads,
+                              verified_bytes=payload, ratio=reads / payload, major_faults=faults))
+    return found
+
+
 def compare(args):
     if not 1 <= args.repeats <= 100:
         raise ValueError("Use 1 to 100 rounds")
@@ -317,6 +336,11 @@ def compare(args):
                 print(f"{profile} is active on both packed builds and the ordinary executable.")
         else:
             print(f"{profile} uses the packed executable. Ordinary uses the same options. Stock is untuned.")
+    result["warm_read_overruns"] = warm_read_overruns(rows)
+    for item in result["warm_read_overruns"]:
+        print(f"Storage warning for {item['client']} in round {item['trial']}. The file started warm. "
+              f"Process storage reads reached {item['ratio']:.2f} times the verified bytes. "
+              "Kept this run in all totals.", file=sys.stderr)
     summary = out / "results.json"
     summary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     for metric, values in result["cases"][case].items():
