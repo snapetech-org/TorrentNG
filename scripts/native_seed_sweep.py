@@ -634,6 +634,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-confirm" if label in args.confirm_slow else "hybrid"
         if label in args.retry_slow:
             env["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-retry"
+        if label in args.ramp_slow:
+            env["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
     if label in args.nowait:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "auto"
     if label in args.wide:
@@ -747,6 +749,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
                     confirm_slow=label in args.confirm_slow,
                     retry_slow=label in args.retry_slow,
+                    ramp_slow=label in args.ramp_slow,
                     one_arena=label in args.one_arena, trim_startup=label in args.trim_startup,
                     lazy_qbit=label in args.lazy_qbit, native_api=label in args.native_api,
                     tcache_count=args.tcache_count.get(label),
@@ -883,6 +886,8 @@ def main():
                    help="On the first eligible miss in a worker group, hint up to 1 MiB")
     p.add_argument("--miss-prefetch", action="append", default=[],
                    help="On scattered worker reads, issue hints only on confirmed cache misses")
+    p.add_argument("--ramp-slow", action="append", default=[],
+                   help="Increase the worker pause gradually for moderately slow full cache hits")
     p.add_argument("--retry-slow", action="append", default=[],
                    help="Permit one same-file retry after worker confirmation during a slow-hit pause")
     p.add_argument("--confirm-slow", action="append", default=[],
@@ -997,6 +1002,10 @@ def main():
         p.error("--scatter-stats requires --scatter-nowait or --hybrid-nowait on every client")
     if set(args.confirm_slow) - set(args.hybrid_nowait):
         p.error("--confirm-slow requires --hybrid-nowait on the same client")
+    if set(args.ramp_slow) - (set(args.hybrid_nowait) & set(args.demand_prefetch)):
+        p.error("--ramp-slow requires --hybrid-nowait and --demand-prefetch on the same client")
+    if set(args.ramp_slow) & set(args.confirm_slow):
+        p.error("--ramp-slow conflicts with --confirm-slow on the same client")
     if set(args.retry_slow) - (set(args.confirm_slow) & set(args.demand_prefetch)):
         p.error("--retry-slow requires --confirm-slow and --demand-prefetch on the same client")
     if any(args.scatter.get(label) in (0, 2, 4) for label in args.reuse_prefetch + args.demand_prefetch):

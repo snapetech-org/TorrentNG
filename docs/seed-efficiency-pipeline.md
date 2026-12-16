@@ -381,6 +381,30 @@ to check the uncapped path. Adjust or omit the absolute limit for
 those workloads. The evicted test drops payload file pages before
 each transfer and records residency at the 4 MiB checkpoint.
 
+### Test a gradual pause after successful cache reads
+
+Use `--hybrid-nowait LABEL --demand-prefetch LABEL --ramp-slow LABEL`
+on an eight-block arm of `native_seed_sweep.py`. Use
+`--confirm-slow LABEL` in place of `--ramp-slow LABEL` on the control.
+Both arms should use the same packed binary and the same wake policy.
+The daemon setting for the experiment is
+`TNG_STORAGE_PEER_READ_NOWAIT=hybrid-ramp`. The compact launcher
+continues to use `hybrid-confirm`.
+
+On local ext4, XFS and Btrfs, a complete cache-only scatter read
+taking at least 1 ms but under 4 ms sends the next group to workers.
+Consecutive delays increase the pause to 2, 4, 8 and eventually
+1,024 groups. The confirmation control jumps from 1 to 32 groups.
+A complete read taking 4 ms or longer uses the standard escalation
+starting at 16 groups. A fast hit clears the streak. This policy
+never shortens a pending miss pause. The miss and sequential read
+paths keep their existing rules. A network filesystem is ineligible.
+
+Compare worker hits and misses alongside CPU per GiB, memory and
+worst-peer p99 latency. Repeat with evicted pages to detect cold
+read regressions. Elapsed read time can include CPU scheduling
+delays. A worker cache hit alone cannot explain a slow transfer.
+
 ### Try a single probe during a slow read pause
 
 For an experimental Linux arm, combine `--retry-slow LABEL` with

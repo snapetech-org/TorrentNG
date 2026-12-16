@@ -16,7 +16,7 @@ use crate::open::FileIdentity;
 pub(crate) struct Policy {
     enabled: bool,
     scatter: bool,
-    confirm_slow_hit: bool,
+    scatter_pause: ScatterPause,
     resident_only: bool,
     recent: bool,
     retained: bool,
@@ -80,6 +80,13 @@ struct ProbeBudget {
     misses: AtomicU32,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ScatterPause {
+    Standard,
+    Confirm,
+    Ramp,
+}
+
 impl Policy {
     pub(crate) fn new(setting: Option<&str>, fs: Option<&str>, network: bool) -> Self {
         let eligible = matches!(fs, Some("ext4" | "xfs" | "btrfs" | "tmpfs"));
@@ -87,7 +94,7 @@ impl Policy {
         let local_scatter = matches!(fs, Some("ext4" | "xfs" | "btrfs"));
         let enabled = !network
             && match setting.as_deref() {
-                Some("hybrid" | "hybrid-confirm" | "hybrid-retry") => local_scatter,
+                Some("hybrid" | "hybrid-confirm" | "hybrid-retry" | "hybrid-ramp") => local_scatter,
                 Some("auto" | "resident" | "recent" | "retained") => eligible,
                 Some("1" | "true" | "yes" | "on") => true,
                 _ => false,
@@ -97,10 +104,14 @@ impl Policy {
             scatter: !network
                 && matches!(
                     setting.as_deref(),
-                    Some("scatter" | "hybrid" | "hybrid-confirm" | "hybrid-retry")
+                    Some("scatter" | "hybrid" | "hybrid-confirm" | "hybrid-retry" | "hybrid-ramp")
                 )
                 && local_scatter,
-            confirm_slow_hit: matches!(setting.as_deref(), Some("hybrid-confirm" | "hybrid-retry")),
+            scatter_pause: match setting.as_deref() {
+                Some("hybrid-confirm" | "hybrid-retry") => ScatterPause::Confirm,
+                Some("hybrid-ramp") => ScatterPause::Ramp,
+                _ => ScatterPause::Standard,
+            },
             recovery: (enabled && setting.as_deref() == Some("hybrid-retry")).then(Box::default),
             resident_only: matches!(setting.as_deref(), Some("resident" | "recent" | "retained")),
             recent: enabled && matches!(setting.as_deref(), Some("recent" | "retained")),
@@ -146,8 +157,8 @@ impl Policy {
     }
 
     pub(crate) fn record_scatter(&self, hit: bool, elapsed: Duration) {
-        let first_pause = if self.confirm_slow_hit { 1 } else { 16 };
-        self.scatter_budget.record(hit, elapsed, Some(first_pause));
+        self.scatter_budget
+            .record(hit, elapsed, Some(self.scatter_pause));
     }
 
     pub(crate) fn record_group(
@@ -234,19 +245,20 @@ impl ProbeBudget {
         true
     }
 
-    fn record(&self, hit: bool, elapsed: Duration, first_scatter_pause: Option<u32>) {
+    fn record(&self, hit: bool, elapsed: Duration, scatter_pause: Option<ScatterPause>) {
         if elapsed >= Duration::from_millis(1) {
-            if let Some(first) = first_scatter_pause.filter(|_| hit) {
-                // A complete but slow cache hit can include a scheduling
-                // pause. The opt-in confirmation policy sends one group to
-                // workers before measuring again. From the second slow hit
-                // both policies use the same exponential cooldown. Never
-                // shorten a pending cold cooldown from another reader.
+            if let Some(pause) = scatter_pause.filter(|_| hit) {
+                // A complete cache hit includes any scheduling pauses. Ramp
+                // gradually for moderate delays, with the same upper bound
+                // as the regular policy. Longer stalls retain the standard
+                // escalation. Never shorten a concurrent cold cooldown.
                 let streak = self.misses.fetch_add(1, Ordering::Relaxed);
-                let groups = if streak == 0 {
-                    first
-                } else {
-                    16u32 << streak.min(6)
+                let groups = match pause {
+                    ScatterPause::Ramp if elapsed < Duration::from_millis(4) => {
+                        1u32 << streak.min(10)
+                    }
+                    ScatterPause::Confirm if streak == 0 => 1,
+                    _ => 16u32 << streak.min(6),
                 };
                 self.skip.fetch_max(groups, Ordering::Relaxed);
                 return;
@@ -654,6 +666,55 @@ mod tests {
             let disabled = Policy::new(Some("hybrid-confirm"), fs, network);
             assert!(!disabled.probe() && !disabled.probe_scatter());
         }
+    }
+
+    #[test]
+    fn ramp_limits_only_successful_moderately_slow_local_scatter() {
+        for (fs, network) in [
+            (Some("ext4"), true),
+            (Some("tmpfs"), false),
+            (Some("nfs"), false),
+            (None, false),
+        ] {
+            let p = Policy::new(Some("hybrid-ramp"), fs, network);
+            assert!(!p.probe() && !p.probe_scatter());
+        }
+        for fs in ["ext4", "xfs", "btrfs"] {
+            let p = Policy::new(Some("hybrid-ramp"), Some(fs), false);
+            assert!(p.probe() && p.probe_scatter());
+            let moderate = Duration::from_micros(3999);
+            for groups in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1024] {
+                p.record_group(true, moderate, None, 1);
+                assert!((0..groups).all(|_| !p.probe_scatter()));
+                assert!(p.probe_scatter());
+            }
+            p.record_scatter(true, Duration::ZERO);
+            p.record_scatter(true, Duration::from_millis(4));
+            assert!((0..16).all(|_| !p.probe_scatter()));
+            assert!(p.probe_scatter());
+            p.record_scatter(true, Duration::ZERO);
+            p.record_scatter(true, Duration::from_millis(1));
+            assert!(!p.probe_scatter() && p.probe_scatter());
+            assert!(p.retry(1).is_none());
+        }
+    }
+
+    #[test]
+    fn ramp_preserves_cold_miss_and_stream_cooldowns() {
+        let p = Policy::new(Some("hybrid-ramp"), Some("ext4"), false);
+        for _ in 0..3 {
+            assert!(p.probe_scatter());
+            p.record_scatter(false, Duration::ZERO);
+        }
+        assert!((0..16).all(|_| !p.probe_scatter()));
+        assert!(p.probe_scatter());
+        let slow = Duration::from_millis(1);
+        p.record_scatter(false, slow);
+        p.record_scatter(true, slow);
+        assert!(p.probe());
+        p.record(true, slow);
+        assert!((0..1024).all(|_| !p.probe_scatter() && !p.probe()));
+        assert!(p.probe_scatter() && p.probe());
     }
 
     #[test]
