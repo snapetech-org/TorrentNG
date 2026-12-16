@@ -9373,7 +9373,7 @@ where
             };
         let mut upload_coalescing_expired = false;
         let coalescing_slot = std::pin::pin!(None);
-        let mut upload_coalescing_flush = upload_deadline::Deadline::new(coalescing_slot);
+        let mut upload_coalescing_flush = upload_deadline::Deadline(coalescing_slot);
         let mut deferred_peer_message: Option<anyhow::Result<Option<Message>>> = None;
         // Protocol obligations are process-owned by generation-safe connection
         // identity. The socket loop retains the only writer and upload-read futures.
@@ -9381,7 +9381,7 @@ where
         let mut download_generation = 0u64;
         let mut upload_accounting_batch = UploadAccountingBatch::default();
         let accounting_slot = std::pin::pin!(None);
-        let mut upload_accounting_flush = upload_deadline::Deadline::new(accounting_slot);
+        let mut upload_accounting_flush = upload_deadline::Deadline(accounting_slot);
 
         // Preserve the existing indentation of the large select body.
         #[rustfmt::skip]
@@ -10507,11 +10507,8 @@ where
                     None,
                 )?;
             }
-            // A ready dispatch needs no competing gather tick. Keep the
-            // absolute deadline if a command changes eligibility first.
-            // A paused receive threshold still owns its independent timeout.
             _ = upload_coalescing_flush.wait(),
-                if waiting_for_intake && (refill_waiting || !dispatch_upload_reads_now) => {
+                if waiting_for_intake => {
                 threshold.restore(&peer_io, threshold::Resume::Deadline, probe)?;
                 // Poll the decoder before dispatch. A cancel or disconnect
                 // that arrived during the pause must precede new reads.
