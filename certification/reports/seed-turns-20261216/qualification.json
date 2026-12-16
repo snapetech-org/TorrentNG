@@ -1,0 +1,136 @@
+{
+  "interop": {
+    "2.0.11.0": {
+      "deprecation_warnings": [],
+      "passed": 11,
+      "tests": [
+        "test_tng_library.LocalLibrary.test_create_find_verify_and_reject_changed_content",
+        "test_tng_library.LocalLibrary.test_recover_copies_only_verified_files_and_preserves_originals",
+        "test_tng_library.LocalLibrary.test_v1_missing_boundary_piece_prevents_adoption",
+        "test_tng_seed.SeedExisting.test_adopt_ambiguous_file_and_download_only_the_missing_bytes",
+        "test_tng_seed.SeedExisting.test_adopt_renamed_partial_files_paused",
+        "test_tng_seed.SeedExisting.test_changed_metadata_or_wrong_bytes_cannot_be_submitted",
+        "test_tng_seed.SeedExisting.test_changed_payload_at_native_recheck_never_starts",
+        "test_tng_seed.SeedExisting.test_fresh_client_downloads_the_generated_torrents",
+        "test_tng_seed.SeedExisting.test_native_downloads_v2_and_hybrid_from_independent_seed",
+        "test_tng_seed.SeedExisting.test_seed_all_formats_without_changing_originals_or_adopting_duplicates",
+        "test_tng_seed.SeedExisting.test_v2_aligned_tail_replies_keep_exact_file_boundaries"
+      ]
+    },
+    "2.1.3.0": {
+      "deprecation_warnings": [
+        "files() is deprecated"
+      ],
+      "passed": 11,
+      "tests": [
+        "test_tng_library.LocalLibrary.test_create_find_verify_and_reject_changed_content",
+        "test_tng_library.LocalLibrary.test_recover_copies_only_verified_files_and_preserves_originals",
+        "test_tng_library.LocalLibrary.test_v1_missing_boundary_piece_prevents_adoption",
+        "test_tng_seed.SeedExisting.test_adopt_ambiguous_file_and_download_only_the_missing_bytes",
+        "test_tng_seed.SeedExisting.test_adopt_renamed_partial_files_paused",
+        "test_tng_seed.SeedExisting.test_changed_metadata_or_wrong_bytes_cannot_be_submitted",
+        "test_tng_seed.SeedExisting.test_changed_payload_at_native_recheck_never_starts",
+        "test_tng_seed.SeedExisting.test_fresh_client_downloads_the_generated_torrents",
+        "test_tng_seed.SeedExisting.test_native_downloads_v2_and_hybrid_from_independent_seed",
+        "test_tng_seed.SeedExisting.test_seed_all_formats_without_changing_originals_or_adopting_duplicates",
+        "test_tng_seed.SeedExisting.test_v2_aligned_tail_replies_keep_exact_file_boundaries"
+      ]
+    }
+  },
+  "python": {
+    "passed": 176,
+    "suites": [
+      "test_seed_sweep_report",
+      "test_native_seed_cpu_ram_probe",
+      "test_native_seed_multitorrent",
+      "test_native_seed_recheck",
+      "test_native_seed_sparse",
+      "test_native_seed_function_order",
+      "test_seed_efficiency_tools",
+      "test_seed_rate_corpus",
+      "test_native_transfer_probes",
+      "test_compare_seed_turns"
+    ]
+  },
+  "rust": {
+    "default": {
+      "clippy_with_warnings_denied": "passed",
+      "ignored": [
+        "codec::tests::benchmark_direct_encode_against_owned_encode",
+        "tests::panic_hook_child_entrypoint"
+      ],
+      "packages": {
+        "rt-api-qbit": {
+          "ignored": 0,
+          "passed": 116
+        },
+        "rt-db": {
+          "ignored": 0,
+          "passed": 85
+        },
+        "rt-engine": {
+          "ignored": 0,
+          "passed": 846
+        },
+        "rt-peer-wire": {
+          "ignored": 1,
+          "passed": 61
+        },
+        "rt-session": {
+          "ignored": 0,
+          "passed": 44
+        },
+        "rt-storage": {
+          "ignored": 0,
+          "passed": 436
+        },
+        "torrentngd": {
+          "ignored": 1,
+          "passed": 47
+        }
+      },
+      "passed": 1635
+    },
+    "torrentngd/seed-diagnostics,torrentngd/seed-mmap": {
+      "clippy_with_warnings_denied": "passed",
+      "ignored": [
+        "codec::tests::benchmark_direct_encode_against_owned_encode",
+        "tests::panic_hook_child_entrypoint"
+      ],
+      "packages": {
+        "rt-api-qbit": {
+          "ignored": 0,
+          "passed": 116
+        },
+        "rt-db": {
+          "ignored": 0,
+          "passed": 85
+        },
+        "rt-engine": {
+          "ignored": 0,
+          "passed": 846
+        },
+        "rt-peer-wire": {
+          "ignored": 1,
+          "passed": 61
+        },
+        "rt-session": {
+          "ignored": 0,
+          "passed": 44
+        },
+        "rt-storage": {
+          "ignored": 0,
+          "passed": 443
+        },
+        "torrentngd": {
+          "ignored": 1,
+          "passed": 47
+        }
+      },
+      "passed": 1642
+    }
+  },
+  "rust_revision": "e30c3bab313947880f96da269b7c1f08d3e80644",
+  "script_revision": "e7151bd78863a98420a509b72136fc4cbb3db9ef",
+  "tested_compact_sha256": "c1c5589c1d00412db817df2fea08fd4e95f1fc23c8df751f867a678d78bf1383"
+}

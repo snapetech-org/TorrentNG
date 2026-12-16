@@ -2,7 +2,19 @@
 
 This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
-No tested configuration has established CPU and RAM parity with rTorrent.
+No tested configuration consistently matches rTorrent on both CPU and RAM
+across the capped and uncapped workloads.
+
+## December 16 queue admission and upload deadlines
+
+The [107-session comparison](seed-turns-20261216.md) found 42.1%
+fewer retries when the next eligible peer received a refill deadline.
+The first longer capped comparison showed 21.6% lower CPU. A second
+comparison running both policies on each executable copy showed
+2.3% higher CPU. The option stays off by default. The ordinary
+deadline build still used 34.0% more CPU than rTorrent under the cap.
+The compact link beat rTorrent on CPU, speed, peak PSS and worst-peer
+p99 together in four of six uncapped single-peer rounds.
 
 ## December 16 file-handle lookup and compact Linux comparison
 
