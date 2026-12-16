@@ -306,6 +306,28 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_owner_admissions_require_the_expected_number_of_actual_placements(self):
+        line = "DEBUG torrentng::peer_owner admitted capped TCP seed peer"
+        self.assertEqual(probe.owner_admissions([line] * 4, True, 4, 1024), 4)
+        self.assertEqual(probe.owner_admissions([line] * 16, True, 24, 1024), 16)
+        self.assertEqual(probe.owner_admissions(["unrelated"], True, 4, 0), 0)
+        for enabled, cap, count in ((True, 1024, 3), (False, 1024, 1), (True, 0, 1)):
+            with self.assertRaisesRegex(ValueError, "seed admissions"):
+                probe.owner_admissions([line] * count, enabled, 4, cap)
+
+    def test_peer_owner_is_distinct_from_rate_wake_mode(self):
+        rows = sample()
+        peers = [r for r in rows if r["client"] == "new"]
+        for row in peers:
+            row.update(next_turn=True, peer_owner=True)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        peers[0]["peer_owner"] = 1
+        with self.assertRaisesRegex(ValueError, "peer owner"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+        del peers[0]["peer_owner"]
+        with self.assertRaisesRegex(ValueError, "Client changed"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_turn_batch_is_distinct_from_single_turn_deadlines(self):
         rows = sample()
         for r in rows:

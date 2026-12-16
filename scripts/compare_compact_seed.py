@@ -133,8 +133,8 @@ def compare(args):
     if storage and (not baseline or group_blocks != 8 or reference is not None):
         raise ValueError("--isolate-storage needs --baseline --group-blocks 8 without --reference-build")
     wake = getattr(args, "candidate_wake", None)
-    if wake is not None and (reference is None or wake not in ("round", "deadline", "batch")):
-        raise ValueError("--candidate-wake needs --reference-build and round, deadline or batch")
+    if wake is not None and (reference is None or wake not in ("round", "deadline", "batch", "owner")):
+        raise ValueError("--candidate-wake needs --reference-build and round, deadline, batch or owner")
     if wake == "batch" and group_blocks != 8:
         raise ValueError("--candidate-wake batch requires --group-blocks 8")
     max_build_ratio = getattr(args, "max_build_ratio", None)
@@ -223,7 +223,9 @@ def compare(args):
     if storage:
         expected_env["compact"]["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
         expected_env["batch"]["TNG_UPLOAD_TURN_WAKE"] = "batch"
-    if wake:
+    if wake == "owner":
+        expected_env["compact"]["TNG_UPLOAD_PEER_OWNER"] = "1"
+    elif wake:
         expected_env["compact"]["TNG_UPLOAD_TURN_WAKE"] = wake
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         prepared = {}
@@ -250,6 +252,8 @@ def compare(args):
                                       turn_batch=label == "batch" or (label == "compact" and wake == "batch"),
                                       turn_round=label in ("round", "pack") or (label == "compact" and wake == "round"),
                                       window_progress=label in ("window", "pack"), group_blocks=group_blocks))
+            if wake == "owner" and label == "compact":
+                cmd.extend(["--peer-owner", label])
             if baseline and tuned and case != CASES["warm"]:
                 cmd.extend(["--text-reclaim", label])
         subprocess.run(cmd, check=True)
@@ -276,6 +280,7 @@ def compare(args):
         shared = combined or row["client"] in ("round", "pack") or candidate_wake == "round"
         if (row.get("turn_round", False) is not shared
                 or row.get("turn_batch", False) is not (candidate_wake == "batch")
+                or row.get("peer_owner", False) is not (candidate_wake == "owner")
                 or row.get("window_progress", False) is not (combined or row["client"] in ("window", "pack"))
                 or row.get("turn_deadline", False) is not deadline or row.get("next_turn", False) is not selective):
             raise ValueError("Unexpected wake mode or progress policy in compact comparison")
@@ -351,7 +356,7 @@ def main():
                              "batch wakeups on the same packed file alongside rTorrent")
     parser.add_argument("--reference-build", type=Path,
                         help="replace the stock arm with a saved packed build on the same --baseline profile")
-    parser.add_argument("--candidate-wake", choices=("round", "deadline", "batch"),
+    parser.add_argument("--candidate-wake", choices=("round", "deadline", "batch", "owner"),
                         help="with --baseline and --reference-build, replace ordinary with a selective "
                              "control on the same packed file and change only compact's wake mode")
     parser.add_argument("--max-build-ratio", type=float,

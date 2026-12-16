@@ -722,6 +722,19 @@ class LocalComparisonTests(unittest.TestCase):
                 launcher.launch(self.root, [])
             execute.assert_called_once()
 
+    def test_peer_owner_leaves_rate_wakes_and_ordinary_launch_unchanged(self):
+        import run_compact_seed as launcher
+        self.manifest["link"] = "ordered-relr"
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+        with patch.object(os, "execve") as execute, patch.dict(os.environ, {}, clear=True):
+            launcher.launch(self.root, [], 8, peer_owner=True)
+            shared = execute.call_args.args[2]
+            launcher.launch(self.root, [], 8)
+            normal = execute.call_args.args[2]
+            self.assertNotIn("TNG_UPLOAD_PEER_OWNER", normal)
+            self.assertEqual(normal["TNG_UPLOAD_TURN_WAKE"], "next")
+            self.assertEqual(shared, {**normal, "TNG_UPLOAD_PEER_OWNER": "1"})
+
     def test_launcher_ramp_preserves_confirmation_for_the_next_run(self):
         import run_compact_seed as launcher
         self.manifest["link"] = "ordered-relr"
@@ -888,21 +901,25 @@ class LocalComparisonTests(unittest.TestCase):
             self.assertFalse(copies["compact"].samefile(copies["reference"]))
             self.assertEqual(cmd[cmd.index("--case") + 1], "11")
             self.assertEqual(cmd[cmd.index("--read-checkpoint-mib") + 1], "4")
+            owner = args.candidate_wake == "owner"
+            flag = "--peer-owner" if owner else "--turn-" + args.candidate_wake
             self.assertEqual([cmd[i+1] for i, arg in enumerate(cmd) if arg == "--next-turn"],
-                             ["selective", "reference"])
-            self.assertEqual([cmd[i+1] for i, arg in enumerate(cmd) if arg == "--turn-" + args.candidate_wake],
-                             ["compact"])
+                             ["selective", "compact", "reference"] if owner else ["selective", "reference"])
+            self.assertEqual([cmd[i+1] for i, arg in enumerate(cmd) if arg == flag], ["compact"])
             self.assertEqual(cmd.count("--text-reclaim"), 3)
             env = compare.seed_profile(8)[1]
             if wrong != "compact":
-                env["TNG_UPLOAD_TURN_WAKE"] = args.candidate_wake
+                if owner:
+                    env["TNG_UPLOAD_PEER_OWNER"] = "1"
+                else:
+                    env["TNG_UPLOAD_TURN_WAKE"] = args.candidate_wake
             row = dict(client=wrong, binary_sha256=self.manifest["sha256"], runtime_overrides=env)
             (args.output / "raw.jsonl").write_text(json.dumps(row))
 
         with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
                 patch.object(compare, "find_spec", return_value=True), \
                 patch.object(compare.subprocess, "run", side_effect=drift):
-            for wake in ("round", "deadline", "batch"):
+            for wake in ("round", "deadline", "batch", "owner"):
                 args.candidate_wake = wake
                 for wrong in ("selective", "compact", "reference"):
                     args.output = self.root / (wake + wrong)

@@ -270,6 +270,15 @@ def handoff_modes(entries, clients):
     return modes
 
 
+def owner_admissions(lines, enabled, peers, upload_limit):
+    """The sweep connects complete v1 TCP seeds. Check real placement in diagnostic runs."""
+    observed = sum("admitted capped TCP seed peer" in line for line in lines)
+    expected = min(16, peers) if enabled and upload_limit > 0 else 0
+    if observed != expected:
+        raise ValueError(f"Expected {expected} shared seed admissions, observed {observed}")
+    return observed
+
+
 def upload_events(lines, name):
     target = "torrentng::upload_" + ("drain" if name in ("wake", "work") else name)
     message = "upload_" + name + "_summary"
@@ -596,6 +605,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "retained"
     if (args.drain_stats or args.handoff_stats) and kind == "torrentngd":
         env["RUST_LOG"] = "warn,torrentng::upload_drain=debug"
+        if args.peer_owner:
+            env["RUST_LOG"] += ",torrentng::peer_owner=debug"
         if args.scatter_stats:
             env["RUST_LOG"] += ",torrentng::upload_scatter=debug"
         if args.handoff_stats:
@@ -618,6 +629,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
     if label in args.scatter:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter[label])
+    if label in args.peer_owner:
+        env["TNG_UPLOAD_PEER_OWNER"] = "1"
     if label in args.next_turn:
         env["TNG_UPLOAD_TURN_WAKE"] = ("batch" if label in args.turn_batch else
                                        "round" if label in args.turn_round else
@@ -714,11 +727,15 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         gauges = (storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
                   if kind == "torrentngd" else {})
+        admissions = None
         drain_stats = handoff_stats = wake_stats = work_stats = scatter_stats = None
         diagnostic = args.drain_stats or args.handoff_stats
         if diagnostic and kind == "torrentngd":
             with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
                 drain_stats = drain_totals(log, peers, size)
+                if args.peer_owner:
+                    log.seek(0)
+                    admissions = owner_admissions(log, label in args.peer_owner, peers, case.get("upload_limit", 0))
                 if args.wake_stats:
                     log.seek(0)
                     wake_stats = wake_totals(log, peers)
@@ -743,6 +760,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
                     window_progress=label in args.window_progress,
                     next_turn=label in args.next_turn, turn_deadline=label in args.turn_deadline,
+                    peer_owner=label in args.peer_owner, owner_admissions=admissions,
                     turn_round=label in args.turn_round, turn_batch=label in args.turn_batch,
                     feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
@@ -918,6 +936,8 @@ def main():
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
                    help="Set a named TorrentNG client's scattered read group size to 0, 2, 4, 8 or 16")
     p.add_argument("--wide", action="append", default=[], help="Allow 16-block groups for a named TorrentNG client")
+    p.add_argument("--peer-owner", action="append", default=[],
+                   help="run eligible capped TCP seed peers on one task per torrent for the named client")
     p.add_argument("--turn-batch", action="append", default=[],
                    help="Fund up to two parked eight-block turns in the same rate-tree pass")
     p.add_argument("--turn-round", action="append", default=[],
@@ -1019,7 +1039,7 @@ def main():
                   + args.demand_prefetch + args.text_reclaim
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch
                   + args.hybrid_nowait + args.one_arena + args.trim_startup + args.lazy_qbit + args.native_api + args.miss_prefetch
-                  + args.share + args.pace + args.wide + args.fair + args.nowait + args.next_turn
+                  + args.share + args.pace + args.wide + args.fair + args.nowait + args.next_turn + args.peer_owner
                   + args.resident + args.recent + args.two_arenas + args.vector + args.verify_chunks)
     if not set(controlled) <= {label for label, kind, _ in args.client if kind == "torrentngd"}:
         p.error("Experimental storage, pacing and allocator settings require a named TorrentNG client")

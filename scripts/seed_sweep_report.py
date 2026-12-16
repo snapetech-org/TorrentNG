@@ -252,6 +252,9 @@ def report(rows, candidate, labels, repeats, cases):
         turn_deadline = row.get("turn_deadline", False)
         turn_round = row.get("turn_round", False)
         turn_batch = row.get("turn_batch", False)
+        peer_owner = row.get("peer_owner", False)
+        if type(peer_owner) is not bool or (peer_owner and identity[1] != "torrentngd"):
+            raise ValueError("Invalid TorrentNG peer owner policy")
         turn_modes = (turn_deadline, turn_round, turn_batch)
         if (type(next_turn) is not bool or any(type(mode) is not bool for mode in turn_modes)
                 or sum(turn_modes) > 1 or (any(turn_modes) and not next_turn)
@@ -269,7 +272,7 @@ def report(rows, candidate, labels, repeats, cases):
         window_progress = row.get("window_progress", False)
         if type(window_progress) is not bool or (window_progress and identity[1] != "torrentngd"):
             raise ValueError("Invalid TorrentNG upload progress policy")
-        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round, turn_batch)
+        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round, turn_batch, peer_owner)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8, 16)
                                     or identity[1] != "torrentngd"):
