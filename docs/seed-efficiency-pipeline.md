@@ -275,6 +275,19 @@ python3 scripts/compare_compact_seed.py target/my-packed-build \
   --output target/wakes --workload capped --tuned --compare-wakes ordinary
 ```
 
+If identical copies give different results, cross the two policies on
+both files. This fixed four-round test uses the tuned longer cap and
+balances launch positions and policy order within each copy. Use a
+daemon built with deadline support. The output keeps the raw records,
+each copy's CPU ratio, and a combined CPU and throughput ratio for
+each round. Each round has equal payload under each policy. Only one
+paired result per round contributes to the medians.
+
+```sh
+python3 scripts/compare_seed_turns.py target/my-packed-build/ordinary \
+  --output target/crossed-wakes
+```
+
 For a custom sweep on the same binary, pass `--next-turn first`
 and `--turn-deadline second` to `native_seed_sweep.py` with two labels.
 Keep every other option identical. Use `--wake-stats` in a separate
