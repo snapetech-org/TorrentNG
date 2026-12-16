@@ -167,10 +167,18 @@ class SweepReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_slow_hit_confirmation_requires_hybrid_reads(self):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row["confirm_slow"] = True
+        with self.assertRaisesRegex(ValueError, "hybrid"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_hybrid_misses_and_startup_options_are_separate_native_treatments(self):
         rows = sample()
         options = dict(hybrid_nowait=True, miss_prefetch=True, one_arena=True, trim_startup=True,
-                       lazy_qbit=True, native_api=True)
+                       lazy_qbit=True, native_api=True, confirm_slow=True)
         for row in rows:
             if row["client"] == "new":
                 row.update(options)

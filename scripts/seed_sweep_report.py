@@ -208,7 +208,10 @@ def report(rows, candidate, labels, repeats, cases):
         native_api = row.get("native_api", False)
         if type(native_api) is not bool or (native_api and identity[1] != "torrentngd"):
             raise ValueError("Invalid native API setup setting")
-        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api)
+        confirm_slow = row.get("confirm_slow", False)
+        if type(confirm_slow) is not bool or (confirm_slow and not row.get("hybrid_nowait")):
+            raise ValueError("Slow hit confirmation requires hybrid scatter reads")
+        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api, confirm_slow)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]

@@ -14,6 +14,7 @@ use crate::open::FileIdentity;
 pub(crate) struct Policy {
     enabled: bool,
     scatter: bool,
+    confirm_slow_hit: bool,
     resident_only: bool,
     recent: bool,
     retained: bool,
@@ -34,7 +35,7 @@ impl Policy {
         let local_scatter = matches!(fs, Some("ext4" | "xfs" | "btrfs"));
         let enabled = !network
             && match setting.as_deref() {
-                Some("hybrid") => local_scatter,
+                Some("hybrid" | "hybrid-confirm") => local_scatter,
                 Some("auto" | "resident" | "recent" | "retained") => eligible,
                 Some("1" | "true" | "yes" | "on") => true,
                 _ => false,
@@ -42,8 +43,12 @@ impl Policy {
         Self {
             enabled,
             scatter: !network
-                && matches!(setting.as_deref(), Some("scatter" | "hybrid"))
+                && matches!(
+                    setting.as_deref(),
+                    Some("scatter" | "hybrid" | "hybrid-confirm")
+                )
                 && local_scatter,
+            confirm_slow_hit: setting.as_deref() == Some("hybrid-confirm"),
             resident_only: matches!(setting.as_deref(), Some("resident" | "recent" | "retained")),
             recent: enabled && matches!(setting.as_deref(), Some("recent" | "retained")),
             retained: enabled && setting.as_deref() == Some("retained"),
@@ -84,11 +89,12 @@ impl Policy {
     }
 
     pub(crate) fn record(&self, hit: bool, elapsed: Duration) {
-        self.sequential_budget.record(hit, elapsed, false);
+        self.sequential_budget.record(hit, elapsed, None);
     }
 
     pub(crate) fn record_scatter(&self, hit: bool, elapsed: Duration) {
-        self.scatter_budget.record(hit, elapsed, true);
+        let first_pause = if self.confirm_slow_hit { 1 } else { 16 };
+        self.scatter_budget.record(hit, elapsed, Some(first_pause));
     }
 }
 
@@ -109,17 +115,21 @@ impl ProbeBudget {
         true
     }
 
-    fn record(&self, hit: bool, elapsed: Duration, scatter: bool) {
+    fn record(&self, hit: bool, elapsed: Duration, first_scatter_pause: Option<u32>) {
         if elapsed >= Duration::from_millis(1) {
-            if scatter && hit {
-                // A complete but slow group can include a scheduling pause.
-                // Give workers the next 16 groups, doubling on consecutive
-                // slow probes. A fast hit restores the short first cooldown.
-                // Cold misses and existing sequential policies keep the long
-                // pause. A slow hit cannot shorten a pending cold cooldown.
+            if let Some(first) = first_scatter_pause.filter(|_| hit) {
+                // A complete but slow cache hit can include a scheduling
+                // pause. The opt-in confirmation policy sends one group to
+                // workers before measuring again. From the second slow hit
+                // both policies use the same exponential cooldown. Never
+                // shorten a pending cold cooldown from another reader.
                 let streak = self.misses.fetch_add(1, Ordering::Relaxed);
-                self.skip
-                    .fetch_max(16u32 << streak.min(6), Ordering::Relaxed);
+                let groups = if streak == 0 {
+                    first
+                } else {
+                    16u32 << streak.min(6)
+                };
+                self.skip.fetch_max(groups, Ordering::Relaxed);
                 return;
             }
             self.skip.store(1024, Ordering::Relaxed);
@@ -393,6 +403,34 @@ mod tests {
             assert!(p.probe_scatter());
             p.record_scatter(true, Duration::from_millis(2));
             assert!(!p.probe_scatter());
+        }
+    }
+
+    #[test]
+    fn one_group_confirmation_only_applies_to_isolated_complete_scatter_hits() {
+        let slow = Duration::from_millis(1);
+        let p = Policy::new(Some("hybrid-confirm"), Some("ext4"), false);
+        assert!(p.probe() && p.probe_scatter());
+        for groups in [1, 32, 64] {
+            p.record_scatter(true, slow);
+            assert!((0..groups).all(|_| !p.probe_scatter()));
+            assert!(p.probe_scatter());
+        }
+        p.record_scatter(true, Duration::ZERO);
+        p.record_scatter(true, slow);
+        assert!(!p.probe_scatter());
+        assert!(p.probe_scatter());
+        p.record_scatter(false, slow);
+        // Another reader completing a slow hit must not erase this miss.
+        p.record_scatter(true, slow);
+        assert!((0..1024).all(|_| !p.probe_scatter()));
+        assert!(p.probe_scatter());
+        p.record(true, slow);
+        assert!((0..1024).all(|_| !p.probe()));
+        assert!(p.probe());
+        for (fs, network) in [(Some("ext4"), true), (Some("tmpfs"), false), (None, false)] {
+            let disabled = Policy::new(Some("hybrid-confirm"), fs, network);
+            assert!(!disabled.probe() && !disabled.probe_scatter());
         }
     }
 
