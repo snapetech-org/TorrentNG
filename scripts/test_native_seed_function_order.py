@@ -691,7 +691,9 @@ class LocalComparisonTests(unittest.TestCase):
                 self.assertEqual({cmd[i+1] for i, arg in enumerate(cmd) if arg == opt},
                                  {"ordinary", "compact"})
             copies = [Path(arg.split(":", 1)[1]) for arg in cmd if "=torrentngd:" in arg]
-            self.assertEqual(len({path.stat().st_ino for path in copies}), 3)
+            self.assertEqual(len(copies), 3)
+            self.assertTrue(copies[0].samefile(copies[2]))
+            self.assertFalse(copies[1].samefile(copies[2]))
             row = dict(client="compact", binary_sha256=self.manifest["sha256"],
                        runtime_overrides={**compare.OVERRIDES, "MALLOC_ARENA_MAX": "2"})
             (args.output / "raw.jsonl").write_text(json.dumps(row))
@@ -701,6 +703,26 @@ class LocalComparisonTests(unittest.TestCase):
                 patch.object(compare.subprocess, "run", side_effect=drift):
             with self.assertRaisesRegex(ValueError, "runtime profile"):
                 compare.compare(args)
+
+    def test_absolute_memory_and_reference_drift_are_separate_checks(self):
+        from argparse import Namespace
+        for baseline, limit in [(False, 10), (True, float("nan")), (True, 0), (True, float("inf"))]:
+            with self.assertRaisesRegex(ValueError, "positive, finite"):
+                compare.compare(Namespace(repeats=4, round_progress=False, baseline=baseline, max_pss_mib=limit))
+        rows = [dict(client="compact", peak_kib=dict(Pss=peak, Rss=14848, Pss_File=6144, Anonymous=4096))
+                for peak in (9216, 11264)]
+        scores = dict(peak_pss_mib=dict(candidate_over=dict(rt=dict(median_ratio=1.09))))
+
+        def check(mib, ratio):
+            return compare.baseline_memory(rows, scores, ["compact"], mib, ratio)["exceeded"]
+
+        self.assertEqual(check(10, 1.09), [])
+        self.assertEqual(check(9.9, None), ["median compact peak PSS"])
+        self.assertEqual(check(None, 1.02), ["paired PSS ratio to rTorrent"])
+        self.assertEqual(len(check(9.9, 1.02)), 2)
+        del rows[1]["peak_kib"]["Anonymous"]
+        with self.assertRaisesRegex(ValueError, "Anonymous"):
+            check(None, None)
 
     def test_check_rtorrent_dependency_before_launch(self):
         from argparse import Namespace

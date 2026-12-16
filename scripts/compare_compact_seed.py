@@ -3,10 +3,12 @@
 import argparse
 from importlib.util import find_spec
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -64,6 +66,27 @@ def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progre
     return options
 
 
+def baseline_memory(rows, metrics, labels, max_mib, max_ratio):
+    """Separate a change in the daemon's footprint from a changing reference."""
+    peaks = {}
+    for label in labels:
+        observations = [row["peak_kib"] for row in rows if row["client"] == label]
+        peaks[label] = {}
+        for field in ("Pss", "Rss", "Anonymous", "Pss_File"):
+            values = [entry.get(field) for entry in observations]
+            if not values or any(type(v) is not int or v < 0 for v in values):
+                raise ValueError(f"Missing or invalid {field} for {label}")
+            peaks[label][field] = median(values) / 1024
+    ratio = metrics["peak_pss_mib"]["candidate_over"]["rt"]["median_ratio"]
+    failures = []
+    if max_mib is not None and peaks["compact"]["Pss"] > max_mib:
+        failures.append("median compact peak PSS")
+    if max_ratio is not None and ratio > max_ratio:
+        failures.append("paired PSS ratio to rTorrent")
+    return dict(median_peaks_mib=peaks, paired_pss_ratio=ratio, max_pss_mib=max_mib,
+                max_pss_ratio=max_ratio, exceeded=failures)
+
+
 def compare(args):
     if not 1 <= args.repeats <= 100:
         raise ValueError("Use 1 to 100 rounds")
@@ -71,6 +94,11 @@ def compare(args):
         raise ValueError("--round-progress needs --tuned and its own wake mode")
     isolate = getattr(args, "isolate_refills", None)
     baseline = getattr(args, "baseline", False)
+    max_mib = getattr(args, "max_pss_mib", None)
+    max_ratio = getattr(args, "max_pss_ratio", None)
+    if any(x is not None and (not baseline or not math.isfinite(x) or x <= 0)
+           for x in (max_mib, max_ratio)):
+        raise ValueError("Use positive, finite PSS limits with --baseline")
     if baseline and (not args.rtorrent or args.repeats % 4 or args.tuned or isolate
                      or args.round_progress or args.compare_wakes or args.turn_deadline):
         raise ValueError("--baseline needs --rtorrent, a multiple of four rounds and no other tuning")
@@ -123,6 +151,10 @@ def compare(args):
         prepared = {}
         for label, source in paths.items():
             slot = "shared" if isolate and label != "rt" else label
+            if baseline and label == "stock":
+                # Both ordinary treatments should see the same executable
+                # page cache. Only one process runs at a time.
+                slot = "ordinary"
             if slot not in prepared:
                 folder = Path(tmp) / slot
                 folder.mkdir()
@@ -162,13 +194,14 @@ def compare(args):
         check_refill_order(rows, list(paths), args.repeats, seed + case)
     result = report(rows, candidate, list(paths), args.repeats, [case])
     result.update(build=manifest, hashes=hashes, client_cpus=client, receiver_cpus=receiver,
-                  workload=args.workload, tuned=args.tuned, turn_deadline=args.turn_deadline,
+                  workload=args.workload, tuned=args.tuned or baseline, turn_deadline=args.turn_deadline,
                   compare_wakes=args.compare_wakes, round_progress=args.round_progress, isolate_refills=isolate,
                   device_counters=args.device_counters,
                   cpu_steal=args.cpu_steal)
     if baseline:
         result.update(profile=PROFILE, runtime_overrides=OVERRIDES,
                       profiles={"compact": PROFILE, "ordinary": PROFILE, "stock": "stock", "rt": "stock"})
+        result["memory"] = baseline_memory(rows, result["cases"][case], paths, max_mib, max_ratio)
         print(f"{PROFILE} uses the packed executable. Ordinary uses the same options. Stock is untuned.")
     summary = out / "results.json"
     summary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
@@ -178,6 +211,8 @@ def compare(args):
                             for k, v in values["candidate_over"].items())
         print(f"{metric:20}  {medians}  {candidate} {changes}")
     print(f"Verified {len(rows)} transfers. Saved {summary}")
+    if baseline and result["memory"]["exceeded"]:
+        raise ValueError("Exceeded " + " and ".join(result["memory"]["exceeded"]))
 
 
 def main():
@@ -200,6 +235,9 @@ def main():
     wake.add_argument("--round-progress", action="store_true",
                       help="try shared refills and windowed progress on both tuned TorrentNG executables")
     parser.add_argument("--tuned", action="store_true", help="apply experimental options to both links")
+    parser.add_argument("--max-pss-mib", type=float, help="upper limit for median compact peak PSS with --baseline")
+    parser.add_argument("--max-pss-ratio", type=float,
+                        help="upper limit for median paired compact/rTorrent PSS with --baseline")
     parser.add_argument("--cpu-steal", action="store_true",
                         help="record VM steal ticks on the daemon CPUs in each raw record")
     parser.add_argument("--device-counters", action="store_true", help="require a matching /proc/diskstats entry")

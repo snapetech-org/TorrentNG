@@ -274,13 +274,23 @@ It sets the nine options in
 Other caller settings remain in effect. Use a clean environment for
 comparisons. The launcher leaves the installed service unchanged.
 
-The benchmark runs four private copies, one at a time, in balanced blocks
+The benchmark runs four clients, one at a time, in balanced blocks
 of four rounds. `compact` and `ordinary` get the same profile. `stock` is
-another copy of the ordinary binary with no tuning. `rt` uses the supplied
+the same private executable file as `ordinary`, with no tuning.
+`rt` uses a private copy of the supplied
 rTorrent. The runner checks the actual overrides against the launcher's
 settings, including one startup request to discard clean executable pages
 for both workloads. The older `--tuned` switch only requests that on
 `warm`. Use `--baseline` alone for this comparison. It requires rTorrent.
+
+To check for regressions on the same host, add `--max-pss-mib 10.64`
+and `--max-pss-ratio 1.02` to the capped command. Choose limits appropriate
+to the workload. The first checks the median sampled peak in MiB.
+The second checks the median of paired ratios to rTorrent. Either
+limit works independently. The command saves the results before
+returning a nonzero status for any exceeded limit. The `memory` section
+includes peak RSS, anonymous memory and file-backed PSS so changes
+in shared pages are visible. Each peak is sampled independently.
 
 ### Isolate code used for the initial import
 
