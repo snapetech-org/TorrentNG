@@ -272,6 +272,8 @@ def trial(args, root):
                                     ("TNG_UPLOAD_PACED_BATCH", args.pace)) if enable}
     if args.scatter is not None:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter)
+    if args.rcvlowat is not None:
+        env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
     if args.refill_wait:
         env["TNG_UPLOAD_REFILL_WAIT"] = "1"
     if args.miss_prefetch:
@@ -378,7 +380,7 @@ def trial(args, root):
                     recent=args.recent, spread_pieces=args.spread_pieces,
                     next_turn=args.next_turn, drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
-                        refill_wait=args.refill_wait,
+                        refill_wait=args.refill_wait, rcvlowat=args.rcvlowat,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads, process=counters, wide=args.wide,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
     finally:
@@ -430,7 +432,9 @@ def main():
     p.add_argument("--handoff", choices=("queue", "wake", "both"))
     p.add_argument("--drain", action="store_true", help="Join ready TCP upload groups")
     p.add_argument("--scatter", type=int, choices=(0, 2, 4, 8))
-    p.add_argument("--refill-wait", action="store_true")
+    receive = p.add_mutually_exclusive_group()
+    receive.add_argument("--rcvlowat", type=int, choices=(4, 8))
+    receive.add_argument("--refill-wait", action="store_true")
     p.add_argument("--miss-prefetch", action="store_true")
     reuse.add_argument("--hybrid-nowait", action="store_true")
     reuse.add_argument("--scatter-nowait", action="store_true", help="Try cached scatter reads inline on Linux")
@@ -455,8 +459,8 @@ def main():
         p.error("Invalid workload size, concurrency, timing or rate")
     if a.spread_pieces and (a.mib < a.peers or a.peers < 2 or a.cancel_every or seed.PIECE % (seed.BLOCK * BURST)):
         p.error("--spread-pieces needs at least two peers, one MiB per peer and no cancellation injection")
-    if a.refill_wait and (a.rtorrent or a.pace or a.fair or a.unpaced or a.wide):
-        p.error("--refill-wait trials require automatic TorrentNG pacing")
+    if (a.refill_wait or a.rcvlowat) and (a.rtorrent or a.pace or a.fair or a.unpaced or a.wide):
+        p.error("Receive batching trials require automatic TorrentNG pacing")
     if a.next_turn and (a.rtorrent or a.pace or a.fair or a.unpaced or a.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
     if a.seed_slots and (a.rtorrent or a.pace or a.fair or a.unpaced):

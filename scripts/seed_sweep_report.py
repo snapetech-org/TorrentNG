@@ -154,7 +154,7 @@ def report(rows, candidate, labels, repeats, cases):
                 or (identity[1] != "torrentngd" and any(identity[2:]))):
             raise ValueError("Invalid experimental treatment")
         if (row.get("diagnostic", False) is not False or row.get("drain_stats") is not None
-                or row.get("handoff_stats") is not None):
+                or row.get("handoff_stats") is not None or row.get("wake_stats") is not None):
             raise ValueError("Upload diagnostics must stay separate from timing comparisons")
         drain, retained = row.get("drain", False), row.get("retained", False)
         if (type(drain) is not bool or type(retained) is not bool
@@ -182,7 +182,11 @@ def report(rows, candidate, labels, repeats, cases):
         if (type(refill_wait) is not bool
                 or (refill_wait and (identity[1] != "torrentngd" or any(identity[3:6])))):
             raise ValueError("Refill trials require automatic TorrentNG pacing")
-        identity += (drain, retained, *modes, handoff, next_turn, refill_wait)
+        threshold = row.get("rcvlowat")
+        if threshold is not None and (type(threshold) is not int or threshold not in (4, 8)
+                                      or identity[1] != "torrentngd" or any(identity[3:6]) or refill_wait):
+            raise ValueError("Invalid TCP receive threshold")
+        identity += (drain, retained, *modes, handoff, next_turn, refill_wait, threshold)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8)
                                     or identity[1] != "torrentngd"):

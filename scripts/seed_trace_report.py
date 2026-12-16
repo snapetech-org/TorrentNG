@@ -93,7 +93,12 @@ def report(rows, labels, repeats, candidate=None):
             if scatter is not None and (identity[0] != "torrentngd" or type(scatter) is not int
                                         or scatter not in (0, 2, 4, 8)):
                 raise ValueError("Invalid trace scatter limit")
-            treatment = (*identity, handoff, scatter)
+            threshold = row.get("rcvlowat")
+            if threshold is not None and (type(threshold) is not int or threshold not in (4, 8)
+                                          or identity[0] != "torrentngd" or any(identity[4:8])
+                                          or row.get("refill_wait", False)):
+                raise ValueError("Invalid TCP receive threshold")
+            treatment = (*identity, handoff, scatter, threshold)
             if (not identity[1] or treatment != identities.setdefault(label, treatment)
                     or any(type(flag) is not bool for flag in identity[2:]) or sum(identity[4:8]) > 1
                     or sum((identity[8], identity[9], row.get("retained", False),

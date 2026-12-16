@@ -208,6 +208,52 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_threshold_is_native_automatic_numeric_and_fixed_across_rounds(self):
+        clients = [("new", "torrentngd", "x"), ("old", "rtorrent", "y")]
+        self.assertEqual(probe.receive_thresholds(["new=8"], clients), {"new": 8})
+        for bad in (["new=1"], ["other=4"], ["old=8"], ["new=4", "new=8"], ["new=04"]):
+            with self.assertRaises(ValueError):
+                probe.receive_thresholds(bad, clients)
+        rows = sample()
+        for r in rows:
+            if r["client"] == "new":
+                r["rcvlowat"] = 4
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        mixed = copy.deepcopy(rows)
+        mixed[0]["rcvlowat"] = 8
+        with self.assertRaises(ValueError):
+            sweep.report(mixed, "new", ["new", "old"], 10, [1])
+        for change in (dict(rcvlowat=4.0), dict(rcvlowat=True), dict(rcvlowat=17), dict(kind="rtorrent"),
+                       dict(refill_wait=True), dict(paced=True), dict(wide=True), dict(wake_stats={})):
+            broken = copy.deepcopy(rows)
+            for row in broken:
+                if row["client"] == "new":
+                    row.update(change)
+            with self.assertRaises(ValueError, msg=change):
+                sweep.report(broken, "new", ["new", "old"], 10, [1])
+
+    def test_receive_and_credit_traces_require_complete_balanced_summaries(self):
+        import json
+        fields = dict(message="upload_wake_summary", receive_wakes=10, receive_polls=20,
+                      grant_requests=3, grant_waits=2, grant_retries=5, grant_deadlines=1,
+                      grant_signals=2, lowat_armed=3, lowat_ready=1, lowat_expired=1,
+                      lowat_interrupted=1, lowat_unsupported=0)
+        def event(**change):
+            return json.dumps(dict(fields=dict(fields, **change), target="torrentng::upload_drain"))
+        row = event()
+        self.assertEqual(probe.wake_totals([row, row], 2)["grant_waits"], 4)
+        text = "torrentng::upload_drain: upload_wake_summary " + " ".join(
+            f"{k}={v}" for k, v in fields.items() if k != "message")
+        self.assertEqual(probe.wake_totals([text], 1), probe.wake_totals([row], 1))
+        for bad in (dict(receive_wakes=-1), dict(grant_waits=4), dict(grant_retries=2),
+                    dict(grant_retries=6), dict(lowat_ready=True), dict(lowat_expired=0),
+                    dict(receive_polls=0), dict(lowat_unsupported=2), dict(message="upload_drain_summary")):
+            with self.assertRaises(ValueError, msg=bad):
+                probe.wake_totals([event(**bad)], 1)
+        for bad in ([], [row, row], [row.replace("upload_drain", "upload_other")]):
+            with self.assertRaises(ValueError):
+                probe.wake_totals(bad, 1)
+
     def test_grouped_and_window_advice_and_refill_wait_remain_separate(self):
         for mode in ("window_prefetch", "merge_prefetch"):
             rows = sample()

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Exercise a busy TCP seed that receives a lone cancel and a shrinking request window."""
+
+import argparse
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+
+import native_seed_cpu_ram_probe as seed
+import native_seed_trace as trace
+from native_seed_sparse import take_response
+from native_seed_sweep import storage_delta, wake_totals
+
+SIZE = 4 * trace.MIB
+ROUNDS = 7
+WINDOW = 32
+SERIAL_START = ROUNDS * WINDOW
+
+
+def receive(sock, deadline, pending, discarded, output):
+    while time.monotonic() < deadline:
+        body = trace.read_message(sock, deadline)
+        if not body or body[0] != 7:
+            continue
+        if len(body) != seed.BLOCK + 9:
+            raise ValueError("Bad response length")
+        piece, offset = struct.unpack_from(">II", body, 1)
+        index = (piece * seed.PIECE + offset) // seed.BLOCK
+        if index in discarded:
+            take_response(body, discarded)
+            continue
+        index = take_response(body, pending)
+        start = index * seed.BLOCK
+        output[start:start + seed.BLOCK] = body[9:]
+        return
+    raise TimeoutError("Peer stalled while shrinking the request window")
+
+
+def exercise(sock, source, deadline):
+    def reference(index):
+        return source[index * seed.BLOCK:(index + 1) * seed.BLOCK]
+
+    output = bytearray(SIZE)
+    cancelled = {}
+    for turn in range(ROUNDS):
+        start = turn * WINDOW
+        pending = {index: reference(index) for index in range(start, start + WINDOW - 1)}
+        # This speculative block isn't needed until the final serial phase.
+        # The other 31 requests must remain live after a short standalone cancel.
+        spare = SERIAL_START + turn
+        sock.sendall(b"".join(trace.request(i) for i in [*pending, spare]))
+        receive(sock, deadline, pending, {}, output)
+        cancelled[spare] = reference(spare)
+        sock.sendall(trace.request(spare, cancel=True))
+        while pending:
+            receive(sock, deadline, pending, cancelled, output)
+
+        # No second request follows the short prefix, even across the timer.
+        single = start + WINDOW - 1
+        wire = trace.request(single)
+        split = (1, 3, 5, 8, 12, 15, 16)[turn]
+        sock.sendall(wire[:split])
+        time.sleep(.005)
+        sock.sendall(wire[split:])
+        receive(sock, deadline, {single: reference(single)}, cancelled, output)
+
+    late = ROUNDS - len(cancelled)
+    latencies = []
+    for index in range(SERIAL_START, SIZE // seed.BLOCK):
+        before = time.monotonic()
+        sock.sendall(trace.request(index))
+        receive(sock, deadline, {index: reference(index)}, {}, output)
+        latencies.append((time.monotonic() - before) * 1000)
+    if output != source:
+        raise ValueError("Payload changed during transition to one outstanding request")
+    sock.shutdown(socket.SHUT_WR)
+    sock.settimeout(3)
+    while sock.recv(4096):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Peer did not close")
+    return dict(verified=True, cancels=ROUNDS, late_replies=late, fragments=ROUNDS,
+                serial=len(latencies), serial_max_ms=max(latencies), half_close=True,
+                sha256=hashlib.sha256(output).hexdigest(), verified_bytes=len(output))
+
+
+def trial(args, root):
+    payload, torrent, ih, digest = seed.make_fixture(root / "fixture", SIZE, args.seed)
+    source = payload.read_bytes()
+    env = {"RUST_LOG": "warn,torrentng::upload_drain=debug",
+           "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid"}
+    if args.rcvlowat is not None:
+        env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
+    item = seed.start_client(("shrink", "torrentngd", str(args.daemon)), root, payload.parent,
+                             torrent, ih, 30, env_overrides=env, client_cpus=args.client_cpus,
+                             upload_limit=16 * trace.MIB)
+    child = item["process"]
+    try:
+        deadline = time.monotonic() + 30
+        # A second registered receiver keeps automatic shared pacing eligible.
+        with closing(trace.connect(item, ih, SIZE // seed.PIECE, 0, deadline)), \
+                closing(trace.connect(item, ih, SIZE // seed.PIECE, 1, deadline)) as peer:
+            result = exercise(peer, source, deadline)
+        storage_delta(item)
+        with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
+            counters = wake_totals(log, 1)
+        if args.rcvlowat is not None and not counters["lowat_armed"]:
+            raise RuntimeError("No receive threshold exercised")
+        if digest != result["sha256"] or child.poll() is not None:
+            raise RuntimeError("Bad hash or unexpected daemon exit")
+        return dict(result, seed=args.seed, rcvlowat=args.rcvlowat, wake_stats=counters,
+                    binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
+    finally:
+        child.terminate()
+        try:
+            child.wait(8)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        finally:
+            item["log"].close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("daemon", type=Path)
+    parser.add_argument("scratch", type=Path)
+    parser.add_argument("--seed", type=int, default=971221)
+    parser.add_argument("--client-cpus", default="1-4")
+    parser.add_argument("--rcvlowat", type=int, choices=(4, 8))
+    options = parser.parse_args()
+    options.daemon = options.daemon.resolve(strict=True)
+    if not 0 <= options.seed < 2**64:
+        parser.error("Seed must be an unsigned 64-bit integer")
+    with tempfile.TemporaryDirectory(dir=options.scratch) as folder:
+        print(json.dumps(trial(options, Path(folder).resolve()), sort_keys=True))

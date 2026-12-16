@@ -159,6 +159,17 @@ def cache_limits(options, clients):
     return result
 
 
+def receive_thresholds(options, clients):
+    labels = {label for label, kind, _ in clients if kind == "torrentngd"}
+    result = {}
+    for option in options:
+        label, sep, count = option.partition("=")
+        if not sep or label not in labels or label in result or count not in ("4", "8"):
+            raise ValueError("Use --rcvlowat LABEL=4 or LABEL=8 once per named TorrentNG client")
+        result[label] = int(count)
+    return result
+
+
 def tcache_counts(options, clients):
     """Only a numeric glibc free-list count may enter the child environment."""
     allowed = {name for name, kind, _ in clients if kind == "torrentngd"}
@@ -226,7 +237,7 @@ def handoff_modes(entries, clients):
 
 
 def upload_events(lines, name):
-    target = "torrentng::upload_" + name
+    target = "torrentng::upload_" + ("drain" if name == "wake" else name)
     message = "upload_" + name + "_summary"
     for line in lines:
         if message not in line:
@@ -264,6 +275,30 @@ def handoff_totals(lines, peers, mode):
             totals[key] += values[key]
     if count != peers:
         raise ValueError("Expected one handoff summary per receiver")
+    return totals
+
+
+def wake_totals(lines, peers):
+    """Keep wake diagnostics separate from payload timings and free-form logs."""
+    fields = ("receive_wakes", "receive_polls", "grant_requests", "grant_waits", "grant_retries",
+              "grant_deadlines", "grant_signals", "lowat_armed", "lowat_ready", "lowat_expired",
+              "lowat_interrupted", "lowat_unsupported")
+    totals = dict.fromkeys(fields, 0)
+    count = 0
+    for v in upload_events(lines, "wake"):
+        if (any(type(v.get(k)) is not int or v[k] < 0 for k in fields)
+                or not 0 < v["grant_requests"] or not v["receive_polls"]
+                or v["grant_requests"] < v["grant_waits"]
+                or v["grant_retries"] > v["grant_waits"] + v["grant_deadlines"] + v["grant_signals"]
+                or v["grant_retries"] < v["grant_deadlines"] + v["grant_signals"]
+                or v["lowat_unsupported"] > 1
+                or v["lowat_armed"] != v["lowat_ready"] + v["lowat_expired"] + v["lowat_interrupted"]):
+            raise ValueError("Inconsistent upload wake counters")
+        for k in fields:
+            totals[k] += v[k]
+        count += 1
+    if count != peers:
+        raise ValueError("Expected one upload wake summary per receiver")
     return totals
 
 
@@ -309,6 +344,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
     handoff = args.handoff.get(label)
     if handoff:
         env["TNG_UPLOAD_HANDOFF"] = handoff
+    if label in args.rcvlowat:
+        env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat[label])
     if label in args.refill_wait:
         env["TNG_UPLOAD_REFILL_WAIT"] = "1"
     if label in args.prefetch:
@@ -435,18 +472,21 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         gauges = (storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
                   if kind == "torrentngd" else {})
-        drain_stats = handoff_stats = None
+        drain_stats = handoff_stats = wake_stats = None
         diagnostic = args.drain_stats or args.handoff_stats
         if diagnostic and kind == "torrentngd":
             with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
                 drain_stats = drain_totals(log, peers, size)
+                if args.wake_stats:
+                    log.seek(0)
+                    wake_stats = wake_totals(log, peers)
                 if args.handoff_stats:
                     log.seek(0)
                     handoff_stats = handoff_totals(log, peers, handoff)
         return dict(client=label, kind=kind, binary_sha256=item["binary_sha256"],
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
                     merge_prefetch=label in args.merge_prefetch, window_prefetch=label in args.window_prefetch,
-                    refill_wait=label in args.refill_wait,
+                    refill_wait=label in args.refill_wait, rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats,
                     next_turn=label in args.next_turn, feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
@@ -552,6 +592,10 @@ def main():
                    help="Merge overlapping hints and read adjacent misses directly into their wire slots")
     p.add_argument("--window-prefetch", action="append", default=[],
                    help="Merge with up to one MiB per missed region in a full eight-block scatter group")
+    p.add_argument("--rcvlowat", action="append", default=[],
+                   help="Linux, use a bounded receive threshold of LABEL=4 or LABEL=8 request frames")
+    p.add_argument("--wake-stats", action="store_true",
+                   help="Diagnostic only, count peer receive wakes and credit retries, implies --drain-stats")
     p.add_argument("--refill-wait", action="append", default=[],
                    help="Collect TCP seed refills between backlogged paced turns for a named client")
     p.add_argument("--feedback-prefetch", action="append", default=[],
@@ -611,6 +655,9 @@ def main():
     try:
         args.handoff = handoff_modes(args.handoff, args.client)
         args.scatter = scatter_limits(args.scatter, args.client)
+        args.rcvlowat = receive_thresholds(args.rcvlowat, args.client)
+        if args.wake_stats:
+            args.drain_stats = True
         args.tcache_count = tcache_counts(args.tcache_count, args.client)
         args.peer_cache_mib = cache_limits(args.peer_cache_mib, args.client)
     except ValueError as error:
@@ -627,6 +674,8 @@ def main():
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
+    if set(args.rcvlowat) & set(args.refill_wait + args.pace + args.fair + args.wide):
+        p.error("--rcvlowat requires automatic pacing without --refill-wait")
     if set(args.refill_wait) & set(args.pace + args.fair + args.wide):
         p.error("--refill-wait trials require automatic pacing")
     if set(args.vector) & set(args.verify_chunks):

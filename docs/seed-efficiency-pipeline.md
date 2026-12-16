@@ -1073,3 +1073,48 @@ reporter for the grouped/individual ratios per client. This measures
 receiver behavior, including the number of requests outstanding. It
 does not change the sender's credit or group size. The comparator
 rejects changes to any other workload field.
+
+### TCP wakeups under an upload cap
+
+Linux seed trials can set `TNG_UPLOAD_RCVLOWAT=4` or `8`. This applies
+only to a complete plaintext TCP v1 seeder with enough queued requests
+and a funded group. The engine checks for known control work and data
+already in the decoder and requires no other outstanding upload reads
+or downloads. Just before writing, it can raise the socket's receive
+low water mark to 68 or 136 bytes. Those are the wire sizes of four
+or eight ordinary Request frames. The option influences readiness.
+It cannot guarantee the size of the next read.
+
+After the write and grant settlement, the decoder can wake early.
+A one millisecond timer bounds the intended collection period. Actual
+time can include write, accounting and scheduler delays. A peer command,
+a decoded message or expiry restores the original threshold. When
+there is no message, the usual decoder poll precedes dispatch. Failure
+to arm disables the trial on that connection. Failure to restore closes
+the peer. An abort drops the owned stream.
+
+Use `--rcvlowat LABEL=4` or `--rcvlowat LABEL=8` for a named TorrentNG
+client in the sweep. The trace and stall probes accept `--rcvlowat 8`
+or `--rcvlowat 4`. Use automatic pacing. The sweep rejects a simultaneous
+`--refill-wait` on this label. When both environment variables are set
+on a complete plaintext seed, the existing timer-only trial takes priority.
+
+Add `--wake-stats` to a separate sweep. It implies `--drain-stats`.
+The receive proxy counts calls to the waker installed by the awaited
+peer decoder. Other task wakeups, opportunistic decoder polls and
+kernel event counts are different quantities. Grant retries include
+the scheduler's immediate second check when registering demand.
+Deadline and notification counts cover subsequent wakeups in the
+rate scheduler. Short-lived cancellations may leave waits unfinished.
+The timing report rejects any records with these diagnostics.
+
+Run the following control with a generated private fixture on two
+local TCP connections. One connection keeps shared pacing eligible.
+The other sends a speculative request, a standalone cancel, fragmented
+requests, a final serial sequence and a half-close. The probe checks
+the returned payload against the fixture. For the unmodified baseline,
+omit the threshold option.
+
+```sh
+python3 scripts/native_seed_refill_control.py "$CANDIDATE" "$DISK_ROOT" --rcvlowat 8
+```
