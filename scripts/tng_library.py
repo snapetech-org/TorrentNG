@@ -55,7 +55,15 @@ def create(source, output, kind, piece_kib, tiers=(), private=False, progress=Tr
     stamps = {p: file_stamp(p) for p in sorted(inventory(source))}
     if not any(s[2] for s in stamps.values()):
         raise ValueError('No nonempty files')
-    entries = [lt.create_file_entry(p.relative_to(source.parent).as_posix(), s[2]) for p, s in stamps.items()]
+    # libtorrent 2.0 takes a file_storage by reference. Keep it alive through
+    # hashing and generation, with the same validated order as the 2.1 list.
+    files = ((p.relative_to(source.parent).as_posix(), s[2]) for p, s in stamps.items())
+    if hasattr(lt, 'create_file_entry'):
+        entries = [lt.create_file_entry(name, size) for name, size in files]
+    else:
+        entries = lt.file_storage()
+        for name, size in files:
+            entries.add_file(name, size)
     flags = {'v1': lt.create_torrent.v1_only, 'hybrid': 0, 'v2': lt.create_torrent.v2_only}[kind]
     torrent = lt.create_torrent(entries, piece_kib * 1024, flags)
     torrent.set_priv(private)
@@ -85,7 +93,7 @@ def create(source, output, kind, piece_kib, tiers=(), private=False, progress=Tr
         staged.write_bytes(data)
         os.link(staged, output)
     hashes = ti.info_hashes()
-    result = {'format': kind, 'files': len(entries), 'piece_bytes': ti.piece_length(), 'private': bool(ti.priv())}
+    result = {'format': kind, 'files': len(stamps), 'piece_bytes': ti.piece_length(), 'private': bool(ti.priv())}
     # Pure v2 uses file-tree paths verbatim in TorrentNG. Other clients
     # may prepend the advisory name, which changes the correct save root.
     result['torrentng_save_path'] = 'source parent'

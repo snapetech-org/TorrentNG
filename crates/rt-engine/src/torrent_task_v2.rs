@@ -8339,6 +8339,44 @@ fn start_v2_upload_reads(
     }
 }
 
+// Some older peers (including libtorrent 2.0.11) request a complete
+// 16 KiB block across the last partial block of each file in a pure v2
+// multifile torrent. Keep the wire extent for cancellation and charging.
+// Only the authenticated prefix is a storage range. Never widen the
+// piece map, allow a gap-only request or read into a neighboring file.
+fn v2_upload_region(
+    map: &V2PieceMap,
+    request: V2UploadRequest,
+    multifile: bool,
+) -> Option<rt_piece_map::V2PieceRegion> {
+    let V2UploadRequest {
+        piece,
+        begin,
+        length,
+    } = request;
+    match map.validate_request(piece, begin, length) {
+        Ok(region) => Some(region),
+        Err(rt_piece_map::PieceMapError::RequestOutOfBounds { piece_len, .. })
+            if multifile
+                && length == rt_peer_wire::message::MAX_BLOCK_SIZE
+                && begin.is_multiple_of(length)
+                && begin < piece_len
+                && u64::from(begin) + u64::from(length) <= map.piece_length =>
+        {
+            map.validate_request(piece, begin, piece_len - begin)
+                .ok()
+                .filter(|region| !region.pad)
+        }
+        Err(_) => None,
+    }
+}
+
+fn padded_v2_tail(content: &[u8], length: u32) -> Bytes {
+    let mut data = vec![0; length as usize];
+    data[..content.len()].copy_from_slice(content);
+    Bytes::from(data)
+}
+
 async fn read_v2_upload_block(
     context: &V2PeerContext,
     state: &Arc<Mutex<V2PeerState>>,
@@ -8350,24 +8388,17 @@ async fn read_v2_upload_block(
         return V2UploadOutcome::RateInterrupted;
     }
     let block_extent = BlockExtent::new(request.piece, request.begin, request.length);
-    if PieceGeometry::validate_served_block(&context.piece_map, block_extent).is_err() {
+    let Some(region) = v2_upload_region(&context.piece_map, request, context.meta.files.len() > 1)
+    else {
         return V2UploadOutcome::Rejected;
-    }
-    let region =
-        match context
-            .piece_map
-            .validate_request(request.piece, request.begin, request.length)
-        {
-            Ok(region) => region,
-            Err(_) => return V2UploadOutcome::Rejected,
-        };
+    };
     if !v2_upload_can_serve_block(context, state, allowed_fast_while_choked) {
         return V2UploadOutcome::Rejected;
     }
     if !region.pad && !context.local_have.read().await.get(request.piece as usize) {
         return V2UploadOutcome::Rejected;
     }
-    let Some(lease) = reserve_v2_upload_bytes(&context.resources, region.length) else {
+    let Some(lease) = reserve_v2_upload_bytes(&context.resources, request.length) else {
         return V2UploadOutcome::Rejected;
     };
     let choke_critical =
@@ -8404,6 +8435,14 @@ async fn read_v2_upload_block(
             )
             .await
         {
+            Ok(data) if data.as_slice().len() != region.length as usize => {
+                return V2UploadOutcome::Failed(anyhow::anyhow!("short v2 upload read"));
+            }
+            Ok(data) if region.length < request.length => {
+                // The storage frame remains charged while copying genuine
+                // bytes into the full, separately leased wire payload.
+                padded_v2_tail(data.as_slice(), request.length)
+            }
             Ok(data) => data.into_bytes(),
             Err(error) => return V2UploadOutcome::Failed(error.into()),
         }
@@ -8423,7 +8462,7 @@ async fn read_v2_upload_block(
         .network_budget
         .acquire_upload(
             context.rate_peer,
-            u64::from(region.length),
+            u64::from(request.length),
             &context.upload_control,
             control_generation,
         )
@@ -10801,6 +10840,60 @@ mod tests {
             assembly.received.len(),
             block_count.div_ceil(u64::BITS as usize)
         );
+    }
+
+    #[test]
+    fn v2_wire_tail_only_pads_the_last_partial_block_of_a_multifile_piece() {
+        const BLOCK: u32 = rt_peer_wire::message::MAX_BLOCK_SIZE;
+        let span = |file_index, name, piece_offset, length, pad| V2FileSpan {
+            file_index,
+            path: rt_path::SafeRelPath::from_name(name, false).unwrap(),
+            piece_offset,
+            length,
+            pad,
+        };
+        let boundary = u64::from(BLOCK) * 2;
+        let map = V2PieceMap::new(
+            boundary,
+            vec![
+                span(0, "first", 0, u64::from(BLOCK) + 3, false),
+                span(1, "second", boundary, 5, false),
+                span(2, "synthetic", boundary * 2, 7, true),
+            ],
+        )
+        .unwrap();
+        let region = |piece, begin, length, multi| {
+            v2_upload_region(
+                &map,
+                V2UploadRequest {
+                    piece,
+                    begin,
+                    length,
+                },
+                multi,
+            )
+        };
+        let part = region(0, BLOCK, BLOCK, true).unwrap();
+        assert_eq!(
+            (part.file_index, part.file_offset, part.length),
+            (0, u64::from(BLOCK), 3)
+        );
+        assert_eq!(part, region(0, BLOCK, 3, true).unwrap());
+        assert_eq!(region(1, 0, BLOCK, true).unwrap().length, 5);
+        let bytes = padded_v2_tail(b"abc", BLOCK);
+        assert_eq!(&bytes[..3], b"abc");
+        assert_eq!(bytes.len(), BLOCK as usize);
+        assert!(bytes[3..].iter().all(|&b| b == 0));
+        assert!(map.validate_request(0, BLOCK, BLOCK).is_err());
+        assert!(region(0, BLOCK, BLOCK, false).is_none());
+        assert!(region(0, BLOCK - 1, BLOCK, true).is_none());
+        assert!(region(0, BLOCK, 4, true).is_none());
+        assert!(region(1, BLOCK, BLOCK, true).is_none());
+        assert!(region(1, 0, BLOCK + 1, true).is_none());
+        assert!(region(1, 0, 0, true).is_none());
+        assert!(region(2, 0, BLOCK, true).is_none());
+        assert!(region(3, 0, BLOCK, true).is_none());
+        assert_eq!(region(1, 1, 2, false).unwrap().length, 2);
     }
 
     #[test]

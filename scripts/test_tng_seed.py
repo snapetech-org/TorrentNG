@@ -148,6 +148,58 @@ class SeedExisting(unittest.TestCase):
                         self.assertEqual(p.read_bytes(), data)
                         self.assertEqual((p.stat().st_ino, p.stat().st_mtime_ns), before[p])
 
+    def test_v2_aligned_tail_replies_keep_exact_file_boundaries(self):
+        import libtorrent as lt
+        import socket
+        import struct
+        from native_seed_cpu_ram_probe import recv_exact
+        from time import monotonic
+
+        # Pin the wire shape independently of the Python binding's picker.
+        with self.session.run(self.binary), socket.socket() as peer, HTTPServer(('127.0.0.1', 0), Tracker) as tracker:
+            peer.settimeout(1)
+            peer.bind(('127.0.0.1', 0))
+            tracker.peers = {self.session.peer: [], peer.getsockname()[1]: []}
+            threading.Thread(target=tracker.serve_forever, daemon=True).start()
+            try:
+                meta, root, files = self.example('v2', tracker.server_port)
+                plan = self.invoke(meta, root)
+                self.invoke(meta, root, plan['review'])
+                wait_for(lambda: tracker.peers[self.session.peer], 'private tracker approval', 10)
+                digest = bytes.fromhex(str(lt.load_torrent_buffer(meta.read_bytes()).ti.info_hashes().v2))[:20]
+                peer.connect(('127.0.0.1', self.session.peer))
+                peer.sendall(b'\x13BitTorrent protocol' + bytes(7) + b'\x04' + digest + os.urandom(20))
+                deadline = monotonic() + 12
+                hello = recv_exact(peer, 68, deadline)
+                self.assertEqual(hello[28:48], digest)
+                self.assertTrue(hello[27] & 4)
+
+                def receive(kinds):
+                    while monotonic() < deadline:
+                        size, = struct.unpack('!I', recv_exact(peer, 4, deadline))
+                        self.assertLessEqual(size, 65536)
+                        if size:
+                            message = recv_exact(peer, size, deadline)
+                            if message[0] in kinds:
+                                return message
+                    self.fail('Missing v2 response')
+
+                peer.sendall(struct.pack('!IBIB', 1, 15, 1, 2))  # Have None and Interested
+                receive({1})  # Unchoke
+                first, second = files.values()
+                for piece, prefix in ((2, first[32768:]), (3, second)):
+                    for size in (16384, len(prefix)):
+                        peer.sendall(struct.pack('!IBIII', 13, 6, piece, 0, size))
+                        self.assertEqual(receive({7, 16}), struct.pack('!BII', 7, piece, 0)
+                                         + prefix.ljust(size, b'\0'))
+                # Arbitrary overruns and requests wholly in the gap remain invalid.
+                for begin, size in ((0, len(second) + 1), (len(second), 1)):
+                    coordinates = struct.pack('!III', 3, begin, size)
+                    peer.sendall(struct.pack('!IB', 13, 6) + coordinates)
+                    self.assertEqual(receive({7, 16}), bytes([16]) + coordinates)
+            finally:
+                tracker.shutdown()
+
     def test_fresh_client_downloads_the_generated_torrents(self):
         import libtorrent as lt
         with self.session.run(self.binary):

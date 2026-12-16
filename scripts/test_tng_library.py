@@ -20,6 +20,8 @@ class LocalLibrary(unittest.TestCase):
                     b.write_bytes(b'y' * 11000)
                     output = root / (kind + '.torrent')
                     result = library.create(source, output, kind, 16, ['https://example.test/secret'], kind=='v2', False)
+                    # Hybrid/v2 padding inserted by the builder is not a source file.
+                    self.assertEqual(result['files'], 2)
                     self.assertNotIn('secret', str(result))
                     self.assertEqual('magnet' in result, kind != 'v2')
                     self.assertEqual(library.examine(output, [root], verify=True)['status'], 'verified')

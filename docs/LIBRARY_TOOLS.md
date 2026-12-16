@@ -1,10 +1,11 @@
 # Create torrents and check existing data
 
-The optional library tools use Python 3.11 and the libtorrent Python bindings
-tested with `libtorrent==2.1.3`. Install in a virtual environment. The native
-daemon runs independently of these bindings. Creation, rehearsal and recovery
-work offline. Only a confirmed **Seed existing files** action asks a running
-local daemon to share data.
+The optional library tools use Python 3.11 or later with libtorrent Python
+bindings. Creation supports the file storage API in Debian 2.0.11 and
+the file entry API in 2.1.3. Install the bindings in a compatible Python
+environment. The native daemon runs independently of these bindings.
+Creation, rehearsal and recovery work offline. Only a confirmed
+**Seed existing files** action asks a running local daemon to share data.
 
 ## Create a torrent
 
@@ -57,6 +58,17 @@ library before retrying. The tool never removes an entry on failure.
 This workflow requires the local desktop configuration. For a remote server,
 add the result paused on that server, recheck the files there and verify the
 results before starting.
+
+### Short v2 files and older receivers
+
+Some libtorrent 2.0 receivers request a full 16 KiB block at the end
+of a short v2 file. For pure v2 torrents containing multiple files,
+TorrentNG reads the available prefix and supplies zeros for the
+remainder of that aligned block. The request must start inside the
+file and end within the nominal piece. A request entirely in the gap
+is rejected. Exact-length requests still return just the file data.
+The added bytes exist only in the reply and count towards the peer's
+memory and upload limits. Neither the file nor its Merkle tree changes.
 
 ## Rehearse without switching clients
 
