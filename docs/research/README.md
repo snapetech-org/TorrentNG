@@ -4,6 +4,14 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
+## December 15 conditional read-ahead
+
+The [follow-up with matched executable placement](seed-reuse-20261215.md)
+compares two copies of the same TorrentNG executable and then runs both
+clients from one ext4 volume. The earlier tmpfs measurements understated
+the memory gap. This study also compares conditional and fixed read-ahead
+for sustained transfers and peers that disconnect early.
+
 ## December 15 repeated comparisons with rTorrent
 
 The [125-transfer study](seed-costs-20261215.md) includes a 12-round

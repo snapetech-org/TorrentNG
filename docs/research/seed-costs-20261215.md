@@ -9,6 +9,13 @@ cost. On a cold file, rTorrent issued much larger reads and finished
 faster. These tests cover tuned Linux executables and one stock
 rTorrent build. They do not justify changing the release defaults.
 
+**Update on executable placement.** The payloads were on ext4 for
+both clients. The TorrentNG executable ran from tmpfs while rTorrent
+ran from ext4. A [same-volume follow-up](seed-reuse-20261215.md)
+measured a larger memory gap. Use its results for comparisons between
+installed executables. This study remains the record of the original
+builds and conditions.
+
 We checked **125 timed transfers carrying 42.4375 GiB** across seven
 series. The [sessions](../../certification/reports/seed-costs-20261215/sessions.csv),
 [client medians](../../certification/reports/seed-costs-20261215/medians.csv)
