@@ -387,6 +387,8 @@ pub(super) async fn read_upload_batch_blocks(
         upload.plane == Plane::V1,
         "only v1 upload reads can be batched"
     );
+    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+    let validate = upload.probe.as_ref().map(|p| p.work.validate.start());
     let first = &specs[0];
     let first_span = first.span.as_ref().expect("batch span checked above");
     let mut total_len = 0usize;
@@ -435,9 +437,15 @@ pub(super) async fn read_upload_batch_blocks(
     for (block, spec) in blocks.iter_mut().zip(specs) {
         *block = spec.request.canonical_block();
     }
-    let read_permits = upload
+    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+    drop(validate);
+    let permits = upload
         .read_admission
-        .acquire_read_batch_owned(&blocks[..specs.len()])
+        .acquire_read_batch_owned(&blocks[..specs.len()]);
+    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+    let permits =
+        crate::upload_probe::work::timed(upload.probe.as_ref().map(|p| &p.work.reserve), permits);
+    let read_permits = permits
         .await
         .map_err(|error| anyhow::anyhow!("global upload read admission failed: {error:?}"))?;
     let lease = reserve_peer_upload_bytes(
@@ -473,16 +481,19 @@ pub(super) async fn read_upload_batch_blocks(
                 _read_permit: read_permits,
             });
         }
-        let (data, missed) = upload
-            .storage
-            .read_peer_scatter_observed(
-                &path,
-                &offsets[..specs.len()],
-                MAX_BLOCK_SIZE as usize,
-                priority,
-                first.reused_regions,
-            )
-            .await?;
+        let scatter = upload.storage.read_peer_scatter_observed(
+            &path,
+            &offsets[..specs.len()],
+            MAX_BLOCK_SIZE as usize,
+            priority,
+            first.reused_regions,
+        );
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let scatter = rt_storage::scheduler::upload_cpu::ScatterCpu::observe(
+            upload.probe.as_ref().map(|p| &p.work.scatter),
+            scatter,
+        );
+        let (data, missed) = scatter.await?;
         anyhow::ensure!(data.len() == total_len, "incomplete packed peer read");
         return Ok(UploadPayloadBatch::Packed {
             file_ordinal: first_span.file_ordinal,

@@ -378,7 +378,14 @@ def scatter_totals(lines, frames):
     return totals
 
 
-def work_totals(lines, peers):
+CREDIT_DETAIL = ("grant_first_ns", "grant_retry_ns")
+READ_DETAIL = ("validate_ns", "reserve_ns", "scatter_admission_ns", "scatter_prepare_ns",
+               "scatter_probe_ns", "scatter_backend_ns")
+WORK_DETAIL = CREDIT_DETAIL + READ_DETAIL + (
+    "grant_first_calls", "grant_retry_calls", "scatter_jobs", "scatter_backend_polls")
+
+
+def work_totals(lines, peers, wakes=None):
     """Per-poll CPU, including instrumentation, never wall time spent waiting."""
     stages = ("receive", "intake", "plan", "credit", "storage", "write")
     fields = ("clock_errors", "driver_polls", "driver_ns", "intake_calls", "plan_calls",
@@ -386,18 +393,42 @@ def work_totals(lines, peers):
     fields += tuple(stage + "_ns" for stage in stages)
     totals = dict.fromkeys(fields, 0)
     count = 0
+    detailed = None
     for row in upload_events(lines, "work"):
+        has_detail = any(k in row for k in WORK_DETAIL)
+        if detailed is None:
+            detailed = has_detail
+            if detailed:
+                fields += WORK_DETAIL
+                totals.update(dict.fromkeys(WORK_DETAIL, 0))
+        if has_detail != detailed:
+            raise ValueError("Mixed upload CPU summary versions")
         if (any(type(row.get(k)) is not int or row[k] < 0 for k in fields)
                 or row["clock_errors"] or not row["driver_ns"]
                 or not all(row[k] for k in ("driver_polls", "intake_calls", "plan_calls",
                                             "credit_polls", "storage_polls", "write_polls"))
                 or sum(row[stage + "_ns"] for stage in stages) > row["driver_ns"]):
             raise ValueError("Inconsistent upload CPU counters")
+        if detailed:
+            if (sum(row[k] for k in CREDIT_DETAIL) > row["credit_ns"]
+                    or sum(row[k] for k in READ_DETAIL) > row["storage_ns"]
+                    or not row["grant_first_calls"]
+                    or row["scatter_jobs"] > row["grant_first_calls"]
+                    or (not row["grant_retry_calls"] and row["grant_retry_ns"])
+                    or (not row["scatter_backend_polls"] and row["scatter_backend_ns"])
+                    or (not row["scatter_jobs"] and (row["scatter_prepare_ns"]
+                                                    or row["scatter_probe_ns"]
+                                                    or row["scatter_backend_polls"]))):
+                raise ValueError("Inconsistent nested upload CPU counters")
         for k in fields:
             totals[k] += row[k]
         count += 1
     if not count or count != peers:
         raise ValueError("Expected one CPU summary per peer from a Linux seed-diagnostics build")
+    if detailed and wakes is not None:
+        if (totals["grant_first_calls"] != wakes["grant_requests"]
+                or totals["grant_retry_calls"] != wakes["grant_retries"]):
+            raise ValueError("Grant counters disagree with wake summaries")
     return totals
 
 
@@ -618,7 +649,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     wake_stats = wake_totals(log, peers)
                 if args.work_stats:
                     log.seek(0)
-                    work_stats = work_totals(log, peers)
+                    work_stats = work_totals(log, peers, wake_stats)
                 if args.scatter_stats:
                     log.seek(0)
                     scatter_stats = scatter_totals(log, drain_stats["frames"])

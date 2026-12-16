@@ -724,12 +724,23 @@ impl MountScheduler {
             checked_file_range_end(path, offset, block_len as u64)?;
         }
         let started = Instant::now();
-        let class = self.acquire(IoClass::PeerRead).await?;
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let meter = upload_cpu::ScatterCpu::current();
+        let class = self.acquire(IoClass::PeerRead);
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let class = upload_cpu::timed(meter.as_ref().map(|m| &m.admission), class);
+        let class = class.await?;
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let reserve = meter.as_ref().map(|m| m.admission.start());
         let mut submission = self.reserve_mount_submission((block_len * offsets.len()) as u64)?;
-        submission.start_device_operation(
-            self.acquire_device_operation_with_priority(IoClass::PeerRead, priority)
-                .await?,
-        );
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        drop(reserve);
+        let operation = self.acquire_device_operation_with_priority(IoClass::PeerRead, priority);
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let operation = upload_cpu::timed(meter.as_ref().map(|m| &m.admission), operation);
+        submission.start_device_operation(operation.await?);
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let prepare = meter.as_ref().map(|m| m.prepare.start());
         let mut positions = [0; MAX_PEER_SCATTER_BLOCKS];
         positions[..offsets.len()].copy_from_slice(offsets);
         let read = Read {
@@ -751,6 +762,10 @@ impl MountScheduler {
             submission,
             started,
         };
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        drop(prepare);
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let _probe_cost = meter.as_ref().map(|m| m.probe.start());
         #[cfg(target_os = "linux")]
         let mut admitted = self.warm_read.probe_scatter();
         #[cfg(target_os = "linux")]
@@ -798,12 +813,15 @@ impl MountScheduler {
             probe::skipped(offsets.len());
             read
         };
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        drop(_probe_cost);
         let job = PreparedReadJob::Scatter(read);
-        match self
+        let backend = self
             .disk_backend
-            .run_reusable(&self.prepared_completions, job)
-            .await
-        {
+            .run_reusable(&self.prepared_completions, job);
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let backend = upload_cpu::timed(meter.as_ref().map(|m| &m.backend), backend);
+        match backend.await {
             Ok(PreadPreparation::Scatter(read, missed)) => Ok((read, missed)),
             Ok(_) => Err(StorageError::Cancelled),
             Err(error) => {

@@ -2268,6 +2268,8 @@ enum ReadPreparation {
 }
 
 mod scatter;
+#[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+pub mod upload_cpu;
 #[cfg(target_os = "linux")]
 pub use scatter::RetainedPeerGroup;
 pub use scatter::MAX_PEER_SCATTER_BLOCKS;

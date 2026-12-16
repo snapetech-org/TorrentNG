@@ -361,6 +361,38 @@ class SweepReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe.work_totals(bad, 1)
 
+    def test_grant_and_scatter_costs_reconcile_by_parent_and_version(self):
+        import json
+        parent = dict(clock_errors=0, driver_ns=100, driver_polls=7, receive_ns=10,
+                      intake_ns=6, plan_ns=8, credit_ns=12, storage_ns=34, write_ns=14,
+                      notifications=3, intake_calls=7, plan_calls=4, credit_polls=9,
+                      storage_polls=5, write_polls=4)
+        detail = dict(grant_first_ns=4, grant_retry_ns=6, validate_ns=3, reserve_ns=2,
+                      scatter_admission_ns=5, scatter_prepare_ns=1, scatter_probe_ns=19,
+                      scatter_backend_ns=4, grant_first_calls=4, grant_retry_calls=5,
+                      scatter_jobs=3, scatter_backend_polls=2)
+
+        def row(data):
+            return json.dumps(dict(fields=dict(parent, message="upload_work_summary", **data),
+                                   target="torrentng::upload_drain"))
+
+        valid = row(detail)
+        both = probe.work_totals([valid, valid], 2, dict(grant_requests=8, grant_retries=10))
+        self.assertEqual(both["scatter_probe_ns"], 38)
+        self.assertEqual(both["grant_retry_calls"], 10)
+        self.assertEqual(probe.work_totals([row({})], 1), parent)
+        for bad in [dict(grant_retry_ns=9), dict(scatter_probe_ns=20), dict(validate_ns=True),
+                    dict(scatter_jobs=5), dict(grant_first_calls=0), dict(grant_retry_calls=0),
+                    dict(scatter_backend_polls=0), dict(scatter_jobs=0), dict(reserve_ns=-1)]:
+            with self.assertRaises(ValueError):
+                probe.work_totals([row({**detail, **bad})], 1)
+        for bad in ([row({}), valid], [valid, row({})], [row(dict(scatter_jobs=1))]):
+            with self.assertRaises(ValueError):
+                probe.work_totals(bad, len(bad))
+        for bad in [dict(grant_requests=3, grant_retries=5), dict(grant_requests=4, grant_retries=6)]:
+            with self.assertRaises(ValueError):
+                probe.work_totals([valid], 1, bad)
+
     def test_receive_and_credit_traces_require_complete_balanced_summaries(self):
         import json
         fields = dict(message="upload_wake_summary", receive_wakes=10, receive_polls=20,

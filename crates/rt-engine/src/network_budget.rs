@@ -1342,6 +1342,14 @@ impl HierarchicalRateService {
                     p.retries.fetch_add(1, Ordering::Relaxed);
                 }
             }
+            #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+            let decision = probe.map(|p| {
+                if waiting.is_some() {
+                    p.work.grant_retry.start()
+                } else {
+                    p.work.grant_first.start()
+                }
+            });
             let now = self.now();
             let (grant, grant_id, wake, granted_bytes, generations) = {
                 let mut tree = self.lock_tree();
@@ -1388,6 +1396,8 @@ impl HierarchicalRateService {
                 (grant, grant_id, wake, bytes, generations)
             };
             self.wake_after_grant(peer_id.torrent, wake);
+            #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+            drop(decision);
             match grant {
                 Grant::Granted => {
                     let grant = RateAdmissionGrant {
