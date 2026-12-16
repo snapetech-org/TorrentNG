@@ -265,7 +265,17 @@ normal admission. A refund, peer change, limit update or cancellation
 can interrupt the wait. The next peer must still obtain a fresh grant
 for its actual requests.
 
-For a paired comparison on the same binary, pass `--next-turn first`
+To isolate the effect on one binary, use two private copies of the
+ordinary or compact link. The example compares both wake strategies
+under the cap. Omit `--tuned` to leave other upload settings at their
+defaults. Add `--rtorrent /usr/bin/rtorrent` for a third control.
+
+```sh
+python3 scripts/compare_compact_seed.py target/my-packed-build \
+  --output target/wakes --workload capped --tuned --compare-wakes ordinary
+```
+
+For a custom sweep on the same binary, pass `--next-turn first`
 and `--turn-deadline second` to `native_seed_sweep.py` with two labels.
 Keep every other option identical. Use `--wake-stats` in a separate
 diagnostic run to count actual retries. A turn notification followed

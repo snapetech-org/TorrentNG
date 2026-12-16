@@ -45,9 +45,9 @@ def client_options(label, exe, case, tuned, turn_deadline=False):
     options = ["--client", f"{label}={kind}:{exe}"]
     if turn_deadline and kind == "torrentngd":
         options.extend(["--turn-deadline", label])
+    elif kind == "torrentngd" and (tuned or label == "selective"):
+        options.extend(["--next-turn", label])
     if tuned and kind == "torrentngd":
-        if not turn_deadline:
-            options.extend(["--next-turn", label])
         for flag in ("--one-arena", "--verify-chunks", "--hybrid-nowait", "--confirm-slow",
                      "--demand-prefetch", "--overlap-refill"):
             options.extend([flag, label])
@@ -62,6 +62,11 @@ def compare(args):
         raise ValueError("Use 1 to 100 rounds")
     paths, manifest = check_build(args.build)
     hashes = {"ordinary": manifest["ordinary_sha256"], "compact": manifest["sha256"]}
+    candidate = "compact"
+    if args.compare_wakes:
+        candidate = "deadline"
+        paths = dict.fromkeys(("selective", candidate), paths[args.compare_wakes])
+        hashes = dict.fromkeys(paths, hashes[args.compare_wakes])
     if args.rtorrent:
         if find_spec("defusedxml") is None:
             raise ValueError("Install defusedxml==0.7.1 to run the optional rTorrent client")
@@ -91,24 +96,28 @@ def compare(args):
             exe, digest = private_executable(source, folder, "4k")
             if digest != hashes[label]:
                 raise ValueError(f"{label} changed while preparing the run")
-            cmd.extend(client_options(label, exe, case, args.tuned, args.turn_deadline))
+            deadline = args.turn_deadline or label == "deadline"
+            cmd.extend(client_options(label, exe, case, args.tuned, deadline))
         subprocess.run(cmd, check=True)
 
     rows = [json.loads(line) for line in raw.read_text().splitlines()]
     for row in rows:
         if row["client"] not in hashes or hashes[row["client"]] != row["binary_sha256"]:
             raise ValueError("Sweep used an unexpected executable")
-    result = report(rows, "compact", list(paths), args.repeats, [case])
+        if args.compare_wakes and row["client"] != "rt":
+            if row.get("next_turn") is not True or row.get("turn_deadline") is not (row["client"] == "deadline"):
+                raise ValueError("Unexpected wake mode in same-link comparison")
+    result = report(rows, candidate, list(paths), args.repeats, [case])
     result.update(build=manifest, hashes=hashes, client_cpus=client, receiver_cpus=receiver,
                   workload=args.workload, tuned=args.tuned, turn_deadline=args.turn_deadline,
-                  device_counters=args.device_counters)
+                  compare_wakes=args.compare_wakes, device_counters=args.device_counters)
     summary = out / "results.json"
     summary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     for metric, values in result["cases"][case].items():
         medians = "  ".join(f"{k} {v:.3f}" for k, v in values["medians"].items())
         changes = "  ".join(f"vs {k} {v['median_ratio'] - 1:+.1%}"
                             for k, v in values["candidate_over"].items())
-        print(f"{metric:20}  {medians}  compact {changes}")
+        print(f"{metric:20}  {medians}  {candidate} {changes}")
     print(f"Verified {len(rows)} transfers. Saved {summary}")
 
 
@@ -119,8 +128,11 @@ def main():
     parser.add_argument("--rtorrent", type=Path, help="path to a local rTorrent executable")
     parser.add_argument("--workload", choices=CASES, default="short")
     parser.add_argument("--repeats", type=int, default=6)
-    parser.add_argument("--turn-deadline", action="store_true",
-                        help="try passing the refill deadline to the next eligible TorrentNG peer")
+    wake = parser.add_mutually_exclusive_group()
+    wake.add_argument("--compare-wakes", choices=("compact", "ordinary"),
+                      help="compare selective and deadline wakeups on one link")
+    wake.add_argument("--turn-deadline", action="store_true",
+                      help="try passing the refill deadline to the next eligible TorrentNG peer")
     parser.add_argument("--tuned", action="store_true", help="apply experimental options to both links")
     parser.add_argument("--device-counters", action="store_true", help="require a matching /proc/diskstats entry")
     args = parser.parse_args()

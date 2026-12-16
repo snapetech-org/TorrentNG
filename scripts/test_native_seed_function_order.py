@@ -633,7 +633,7 @@ class LocalComparisonTests(unittest.TestCase):
 
     def test_check_rtorrent_dependency_before_launch(self):
         from argparse import Namespace
-        args = Namespace(build=self.root, repeats=1, rtorrent=self.root / "rtorrent")
+        args = Namespace(build=self.root, repeats=1, rtorrent=self.root / "rtorrent", compare_wakes=None)
         with patch.object(compare, "find_spec", return_value=None):
             with self.assertRaisesRegex(ValueError, "defusedxml"):
                 compare.compare(args)
@@ -650,6 +650,31 @@ class LocalComparisonTests(unittest.TestCase):
         self.assertEqual(compare.client_options("rt", "exe", 17, True, True),
                          ["--client", "rt=rtorrent:exe"])
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
+    def test_same_link_wake_trial_requires_both_the_hash_and_the_selected_mode(self):
+        from argparse import Namespace
+        args = Namespace(build=self.root, workload="capped", rtorrent=None, tuned=True, repeats=1,
+                         device_counters=False, turn_deadline=False)
+
+        def fake_sweep(cmd, check):
+            self.assertEqual(cmd[cmd.index("--turn-deadline") + 1], "deadline")
+            self.assertEqual(cmd[cmd.index("--next-turn") + 1], "selective")
+            copies = [Path(opt.split(":", 1)[1]) for opt in cmd if "=torrentngd:" in opt]
+            self.assertEqual(len(set(copies)), 2)
+            key = "sha256" if args.compare_wakes == "compact" else "ordinary_sha256"
+            self.assertEqual({sha256(cp) for cp in copies}, {self.manifest[key]})
+            bad = dict(client="selective", binary_sha256=sha256(copies[0]),
+                       next_turn=True, turn_deadline=True)
+            (args.output / "raw.jsonl").write_text(json.dumps(bad))
+
+        with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
+                patch.object(compare.subprocess, "run", side_effect=fake_sweep):
+            for link in ("ordinary", "compact"):
+                args.compare_wakes = link
+                args.output = self.root / ("trial-" + link)
+                with self.assertRaisesRegex(ValueError, "Unexpected wake mode"):
+                    compare.compare(args)
+
     def test_apply_tuning_to_both_links_and_only_them(self):
         for label in ("compact", "ordinary"):
             for case in (12, 14, 17):
@@ -664,7 +689,7 @@ class LocalComparisonTests(unittest.TestCase):
     def test_reject_changed_copy_or_row_and_keep_failed_run(self):
         from argparse import Namespace
         args = Namespace(build=self.root, workload="short", rtorrent=None, tuned=False,
-                         repeats=1, output=self.root / "trial", device_counters=False, turn_deadline=False)
+                         repeats=1, output=self.root / "trial", device_counters=False, turn_deadline=False, compare_wakes=None)
         def fake_sweep(cmd, check):
             for label in ("compact", "ordinary"):
                 arg = next(s for s in cmd if s.startswith(label + "="))
