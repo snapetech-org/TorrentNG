@@ -64,6 +64,8 @@ def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progre
 def compare(args):
     if not 1 <= args.repeats <= 100:
         raise ValueError("Use 1 to 100 rounds")
+    if args.round_progress and (not args.tuned or args.turn_deadline or args.compare_wakes):
+        raise ValueError("--round-progress needs --tuned and its own wake mode")
     paths, manifest = check_build(args.build)
     hashes = {"ordinary": manifest["ordinary_sha256"], "compact": manifest["sha256"]}
     candidate = "compact"
@@ -103,20 +105,26 @@ def compare(args):
             if digest != hashes[label]:
                 raise ValueError(f"{label} changed while preparing the run")
             deadline = args.turn_deadline or label == "deadline"
-            cmd.extend(client_options(label, exe, case, args.tuned, deadline))
+            cmd.extend(client_options(label, exe, case, args.tuned, deadline,
+                                      round_progress=args.round_progress and label != "rt"))
         subprocess.run(cmd, check=True)
 
     rows = [json.loads(line) for line in raw.read_text().splitlines()]
     for row in rows:
         if row["client"] not in hashes or hashes[row["client"]] != row["binary_sha256"]:
             raise ValueError("Sweep used an unexpected executable")
-        if args.compare_wakes and row["client"] != "rt":
-            if row.get("next_turn") is not True or row.get("turn_deadline") is not (row["client"] == "deadline"):
-                raise ValueError("Unexpected wake mode in same-link comparison")
+        native = row["client"] != "rt"
+        combined = native and args.round_progress
+        deadline = native and (args.turn_deadline or row["client"] == "deadline")
+        selective = native and (args.tuned or deadline or row["client"] == "selective")
+        if (row.get("turn_round", False) is not combined or row.get("window_progress", False) is not combined
+                or row.get("turn_deadline", False) is not deadline or row.get("next_turn", False) is not selective):
+            raise ValueError("Unexpected wake mode or progress policy in compact comparison")
     result = report(rows, candidate, list(paths), args.repeats, [case])
     result.update(build=manifest, hashes=hashes, client_cpus=client, receiver_cpus=receiver,
                   workload=args.workload, tuned=args.tuned, turn_deadline=args.turn_deadline,
-                  compare_wakes=args.compare_wakes, device_counters=args.device_counters,
+                  compare_wakes=args.compare_wakes, round_progress=args.round_progress,
+                  device_counters=args.device_counters,
                   cpu_steal=args.cpu_steal)
     summary = out / "results.json"
     summary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
@@ -140,6 +148,8 @@ def main():
                       help="compare selective and deadline wakeups on one link")
     wake.add_argument("--turn-deadline", action="store_true",
                       help="try passing the refill deadline to the next eligible TorrentNG peer")
+    wake.add_argument("--round-progress", action="store_true",
+                      help="try shared refills and windowed progress on both tuned TorrentNG executables")
     parser.add_argument("--tuned", action="store_true", help="apply experimental options to both links")
     parser.add_argument("--cpu-steal", action="store_true",
                         help="record VM steal ticks on the daemon CPUs in each raw record")

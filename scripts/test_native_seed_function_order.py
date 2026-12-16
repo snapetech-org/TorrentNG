@@ -633,7 +633,7 @@ class LocalComparisonTests(unittest.TestCase):
 
     def test_check_rtorrent_dependency_before_launch(self):
         from argparse import Namespace
-        args = Namespace(build=self.root, repeats=1, rtorrent=self.root / "rtorrent", compare_wakes=None)
+        args = Namespace(build=self.root, round_progress=False, repeats=1, rtorrent=self.root / "rtorrent", compare_wakes=None)
         with patch.object(compare, "find_spec", return_value=None):
             with self.assertRaisesRegex(ValueError, "defusedxml"):
                 compare.compare(args)
@@ -663,7 +663,7 @@ class LocalComparisonTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
     def test_same_link_wake_trial_requires_both_the_hash_and_the_selected_mode(self):
         from argparse import Namespace
-        args = Namespace(build=self.root, workload="capped", rtorrent=None, tuned=True, repeats=1,
+        args = Namespace(build=self.root, round_progress=False, workload="capped", rtorrent=None, tuned=True, repeats=1,
                          device_counters=False, turn_deadline=False, cpu_steal=True)
 
         def fake_sweep(cmd, check):
@@ -686,6 +686,29 @@ class LocalComparisonTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unexpected wake mode"):
                     compare.compare(args)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
+    def test_combined_progress_requires_matching_records_for_both_binaries(self):
+        from argparse import Namespace
+        args = Namespace(build=self.root, workload="capped", rtorrent=None, tuned=False, repeats=1,
+                         device_counters=False, turn_deadline=False, compare_wakes=None, cpu_steal=False,
+                         round_progress=True, output=self.root / "combined")
+        with self.assertRaisesRegex(ValueError, "needs --tuned"):
+            compare.compare(args)
+        args.tuned = True
+
+        def fake_sweep(cmd, check):
+            for flag in ("--turn-round", "--window-progress"):
+                self.assertEqual(sorted(cmd[i+1] for i, x in enumerate(cmd) if x == flag), ["compact", "ordinary"])
+            self.assertNotIn("--next-turn", cmd)
+            row = dict(client="compact", binary_sha256=self.manifest["sha256"],
+                       next_turn=True, turn_round=True, window_progress=False)
+            (args.output / "raw.jsonl").write_text(json.dumps(row))
+
+        with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
+                patch.object(compare.subprocess, "run", side_effect=fake_sweep):
+            with self.assertRaisesRegex(ValueError, "progress policy"):
+                compare.compare(args)
+
     def test_apply_tuning_to_both_links_and_only_them(self):
         for label in ("compact", "ordinary"):
             for case in (12, 14, 17):
@@ -699,7 +722,7 @@ class LocalComparisonTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
     def test_reject_changed_copy_or_row_and_keep_failed_run(self):
         from argparse import Namespace
-        args = Namespace(build=self.root, workload="short", rtorrent=None, tuned=False,
+        args = Namespace(build=self.root, round_progress=False, workload="short", rtorrent=None, tuned=False,
                          repeats=1, output=self.root / "trial", device_counters=False, turn_deadline=False,
                          compare_wakes=None, cpu_steal=False)
         def fake_sweep(cmd, check):

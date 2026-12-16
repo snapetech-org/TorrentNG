@@ -297,7 +297,51 @@ by an uninterrupted deadline counts as one timer retry. The Linux
 and repeated grant decisions, request validation, global read
 reservation, scatter admission, preparation, cache probing and
 polling the worker backend. These are nested inside credit and storage
-totals. The worker's own CPU is measured separately by `--thread-costs`.
+totals. On Linux the diagnostic build also measures three smaller
+operations. The time spent recording a cache hit or miss is inside
+`scatter_probe_ns`. The completing poll is inside `scatter_backend_ns`.
+The disk thread measures `scatter_worker_ns` from entry to exit of its
+synchronous scatter read. This excludes queue delay and runs outside
+the peer driver's CPU budget. An abandoned job can finish after the
+peer summary. Use `--thread-costs` to see the whole disk thread,
+including other work. Keep all instrumented transfers out of scoring.
+
+### Test shared refills and upload progress
+
+The following trials are off by default. Use a daemon built with the
+corresponding switches. The sweep records the requested environment
+and digest, so an older daemon that ignores a switch is unsuitable.
+
+- `--turn-round LABEL` selects `TNG_UPLOAD_TURN_WAKE=round`. Under automatic pacing, a grant can pass the next full-size waiter a later funding time when at least two peers are parked. Up to three turns share a refill. The hint adds at most 31.25 ms to the single-turn deadline and leaves funded work alone. The handoff still requires at most four registered peers, per-peer fairness, cancellation and both rate checks. This changes when to wake, with no advance reservation of tokens or payload.
+- `--window-progress LABEL` selects `TNG_UPLOAD_PROGRESS=window`. Complete plaintext v1 TCP seeds can report at 1 MiB or 200 ms per peer. Incomplete, encrypted and other connections retain 64 KiB or 25 ms. A time limit keeps the original threshold. Ratio and idle limits require immediate accounting. Each send updates the pending counter, and the task drains pending bytes on limit changes and disconnects. A scheduled reporting deadline can still be delayed by a busy runtime.
+
+For the combined comparison, run the same four rounds on each of two
+private copies. Every control uses selective wakeups with normal
+progress. Both candidate switches must be present together. Each
+policy sees both launch orders on each copy.
+
+```sh
+python3 scripts/compare_seed_turns.py target/my-packed-build/torrentngd \
+  --round-progress --device-counters --output target/crossed-refills
+```
+
+For a head-to-head comparison with the two links and a local
+rTorrent control, run the following in a fresh output directory.
+
+```sh
+python3 scripts/compare_compact_seed.py target/my-packed-build \
+  --rtorrent /usr/bin/rtorrent --workload capped --tuned --round-progress \
+  --output target/refill-comparison --repeats 6
+```
+
+To isolate the changes, use four client labels in
+`scripts/native_seed_sweep.py`. Pass `--next-turn base --next-turn window`,
+`--turn-round round --turn-round both` and
+`--window-progress window --window-progress both` with otherwise
+identical tuning. The live refill, stall and trace scripts take
+`--turn-round` and `--window-progress` without labels. Use a fixed
+request seed and compare worst-peer p99 as well as rate, CPU per GiB
+and sampled peak proportional memory.
 
 ### PGO and code placement
 
