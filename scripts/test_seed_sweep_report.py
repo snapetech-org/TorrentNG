@@ -167,7 +167,8 @@ class SweepReport(unittest.TestCase):
         sweep.report(rows, "new", ["old", "new"], 10, [1])
         for change in (dict(prefetch=True), dict(prefetch=1), dict(drain=False), dict(retained=False), dict(resident=True),
                        dict(recent=True), dict(nowait=True), dict(kind="rtorrent"),
-                       dict(drain=1), dict(retained="1"), dict(drain_stats={}), dict(work_stats={}), dict(diagnostic=True)):
+                       dict(drain=1), dict(retained="1"), dict(drain_stats={}), dict(work_stats={}),
+                       dict(scatter_stats={}), dict(allocation_requests={}), dict(diagnostic=True)):
             broken = copy.deepcopy(rows)
             broken[0].update(change)
             with self.assertRaises(ValueError):
@@ -264,6 +265,40 @@ class SweepReport(unittest.TestCase):
                     row.update(change)
             with self.assertRaises(ValueError, msg=change):
                 sweep.report(broken, "new", ["new", "old"], 10, [1])
+
+    def test_scatter_samples_separate_clock_time_switches_and_budget_skips(self):
+        import json
+        base = dict(sequence=1, blocks=16, ordinary=1, admitted=1, hit=1, clock_errors=0,
+                    cpu_ns=79_000, elapsed_ns=1_000_000, voluntary=0, involuntary=1)
+
+        def sample(**change):
+            return json.dumps(dict(fields=dict(base, message="upload_scatter_summary", **change),
+                                   target="torrentng::upload_scatter"))
+
+        text = "torrentng::upload_scatter: upload_scatter_summary " + " ".join(
+            f"{key}={value}" for key, value in base.items())
+        skipped = sample(sequence=3, ordinary=0, admitted=0, hit=0, cpu_ns=0, elapsed_ns=0, involuntary=0)
+        # Two polling threads can log their sequence numbers in reverse order.
+        result = probe.scatter_totals([sample(sequence=2, hit=0, blocks=2), text, skipped,
+                                       sample(sequence=4, ordinary=0, admitted=0, hit=0),
+                                       sample(sequence=5, cpu_ns=1_010_000, involuntary=0)], 66)
+        self.assertEqual(result["attempts"], 4)
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual((result["denied"], result["retry"]), (1, 1))
+        self.assertEqual((result["hit_blocks"], result["miss_blocks"]), (32, 2))
+        self.assertEqual((result["slow_hits"], result["slow_misses"]), (2, 1))
+        self.assertEqual((result["slow_cpu_ge_1ms"], result["slow_preempted"]), (1, 1))
+        self.assertEqual(result["slow_cpu_ns"], 1_089_000)
+        for bad in (dict(clock_errors=1), dict(hit=True), dict(elapsed_ns=0), dict(blocks=17),
+                    dict(blocks=1), dict(cpu_ns=-1), dict(admitted=0), dict(sequence=0)):
+            with self.assertRaises(ValueError, msg=bad):
+                probe.scatter_totals([sample(**bad)], 16)
+        for rows in ([], [text, text], [sample(sequence=2)], [sample(), skipped],
+                     [sample(ordinary=0, admitted=0, hit=0, cpu_ns=0, elapsed_ns=0, involuntary=0)]):
+            with self.assertRaises(ValueError):
+                probe.scatter_totals(rows, 64)
+        with self.assertRaises(ValueError):
+            probe.scatter_totals([text], 15)
 
     def test_work_summaries_are_complete_disjoint_and_diagnostic_only(self):
         import json

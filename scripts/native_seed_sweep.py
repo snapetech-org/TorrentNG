@@ -278,6 +278,61 @@ def handoff_totals(lines, peers, mode):
     return totals
 
 
+def scatter_totals(lines, frames):
+    """Synchronous Linux scatter attempts, including misses and budget skips."""
+    fields = ("blocks", "sequence", "ordinary", "admitted", "hit", "clock_errors",
+              "elapsed_ns", "cpu_ns", "voluntary", "involuntary")
+    totals = dict.fromkeys(("groups", "blocks", "skipped", "attempts", "retry", "denied",
+                            "hits", "hit_blocks", "misses", "miss_blocks", "elapsed_ns", "cpu_ns",
+                            "voluntary", "involuntary", "slow_hits", "slow_cpu_ge_1ms",
+                            "slow_switched", "slow_preempted", "slow_elapsed_ns", "slow_cpu_ns",
+                            "slow_misses", "max_elapsed_ns", "max_cpu_ns"), 0)
+    seen = set()
+    for row in upload_events(lines, "scatter"):
+        if (any(type(row.get(k)) is not int or row[k] < 0 for k in fields)
+                or row["clock_errors"] or not 2 <= row["blocks"] <= 16
+                or not row["sequence"] or row["sequence"] in seen
+                or not row["hit"] <= row["admitted"] <= 1
+                or not row["ordinary"] <= row["admitted"]
+                or not row["elapsed_ns"] and any(row[k] for k in
+                                                ("admitted", "cpu_ns", "voluntary", "involuntary"))):
+            raise ValueError("Inconsistent scatter sample")
+        seen.add(row["sequence"])
+        totals["groups"] += 1
+        totals["blocks"] += row["blocks"]
+        if totals["blocks"] > frames:
+            raise ValueError("More scatter blocks than payload frames")
+        if not row["elapsed_ns"]:
+            totals["skipped"] += 1
+            continue
+        totals["attempts"] += 1
+        totals["retry"] += 1 - row["ordinary"]
+        for k in ("elapsed_ns", "cpu_ns", "voluntary", "involuntary"):
+            totals[k] += row[k]
+        for k in ("elapsed_ns", "cpu_ns"):
+            totals["max_" + k] = max(totals["max_" + k], row[k])
+        slow = row["elapsed_ns"] >= 1_000_000
+        if not row["admitted"]:
+            totals["denied"] += 1
+        elif not row["hit"]:
+            totals["misses"] += 1
+            totals["miss_blocks"] += row["blocks"]
+            totals["slow_misses"] += slow
+        else:
+            totals["hits"] += 1
+            totals["hit_blocks"] += row["blocks"]
+            if slow:
+                totals["slow_hits"] += 1
+                totals["slow_cpu_ge_1ms"] += row["cpu_ns"] >= 1_000_000
+                totals["slow_switched"] += bool(row["voluntary"] or row["involuntary"])
+                totals["slow_preempted"] += bool(row["involuntary"])
+                totals["slow_elapsed_ns"] += row["elapsed_ns"]
+                totals["slow_cpu_ns"] += row["cpu_ns"]
+    if not seen or max(seen) != len(seen) or not totals["attempts"]:
+        raise ValueError("Expected consecutive Linux scatter samples from a seed-diagnostics build")
+    return totals
+
+
 def work_totals(lines, peers):
     """Per-poll CPU, including instrumentation, never wall time spent waiting."""
     stages = ("receive", "intake", "plan", "credit", "storage", "write")
@@ -399,6 +454,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "retained"
     if (args.drain_stats or args.handoff_stats) and kind == "torrentngd":
         env["RUST_LOG"] = "warn,torrentng::upload_drain=debug"
+        if args.scatter_stats:
+            env["RUST_LOG"] += ",torrentng::upload_scatter=debug"
         if args.handoff_stats:
             env["RUST_LOG"] += ",torrentng::upload_handoff=debug"
     if label in args.vector:
@@ -506,7 +563,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         gauges = (storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
                   if kind == "torrentngd" else {})
-        drain_stats = handoff_stats = wake_stats = work_stats = None
+        drain_stats = handoff_stats = wake_stats = work_stats = scatter_stats = None
         diagnostic = args.drain_stats or args.handoff_stats
         if diagnostic and kind == "torrentngd":
             with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
@@ -517,6 +574,9 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                 if args.work_stats:
                     log.seek(0)
                     work_stats = work_totals(log, peers)
+                if args.scatter_stats:
+                    log.seek(0)
+                    scatter_stats = scatter_totals(log, drain_stats["frames"])
                 if args.handoff_stats:
                     log.seek(0)
                     handoff_stats = handoff_totals(log, peers, handoff)
@@ -537,6 +597,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     drain=label in args.drain, retained=label in args.retained,
                     handoff=handoff, handoff_stats=handoff_stats, scatter_nowait=label in args.scatter_nowait,
                     drain_stats=drain_stats, diagnostic=diagnostic, pages_before=pages,
+                    scatter_stats=scatter_stats,
                     storage_after=gauges, peer_cache_mib=args.peer_cache_mib.get(label),
                     scatter=args.scatter.get(label), two_arenas=label in args.two_arenas,
                     vector=label in args.vector, verify_chunks=label in args.verify_chunks,
@@ -646,6 +707,8 @@ def main():
                    help="Merge with up to one MiB per missed region in a full eight-block scatter group")
     p.add_argument("--rcvlowat", action="append", default=[],
                    help="Linux, use a bounded receive threshold of LABEL=4, LABEL=8 or LABEL=16 request frames")
+    p.add_argument("--scatter-stats", action="store_true",
+                   help="Sample Linux cache-only scatter reads with seed-diagnostics, implies --work-stats")
     p.add_argument("--work-stats", action="store_true",
                    help="Collect thread CPU by upload stage on Linux with seed-diagnostics, implies --wake-stats")
     p.add_argument("--wake-stats", action="store_true",
@@ -714,6 +777,8 @@ def main():
         args.handoff = handoff_modes(args.handoff, args.client)
         args.scatter = scatter_limits(args.scatter, args.client)
         args.rcvlowat = receive_thresholds(args.rcvlowat, args.client)
+        if args.scatter_stats:
+            args.work_stats = True
         if args.work_stats:
             args.wake_stats = True
         if args.wake_stats:
@@ -750,6 +815,8 @@ def main():
         p.error("Choose only one scattered prefetch mode per client")
     if set(args.one_arena) & set(args.two_arenas):
         p.error("Choose one arena count per client")
+    if args.scatter_stats and labels != set(args.scatter_nowait + args.hybrid_nowait):
+        p.error("--scatter-stats requires --scatter-nowait or --hybrid-nowait on every client")
     if set(args.confirm_slow) - set(args.hybrid_nowait):
         p.error("--confirm-slow requires --hybrid-nowait on the same client")
     if any(args.scatter.get(label) in (0, 2, 4) for label in args.reuse_prefetch + args.demand_prefetch):

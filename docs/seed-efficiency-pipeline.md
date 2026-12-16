@@ -1132,3 +1132,32 @@ omit the threshold option.
 ```sh
 python3 scripts/native_seed_refill_control.py "$CANDIDATE" "$DISK_ROOT" --rcvlowat 8
 ```
+
+## Distinguishing slow scatter reads from scheduler delays
+
+On Linux, build with `--features torrentngd/seed-diagnostics` and add
+`--scatter-stats` to a separate `native_seed_sweep.py` run. Give every
+client label either `--scatter-nowait` or `--hybrid-nowait`. Use a
+random workload with actual scatter groups. The flag implies
+`--work-stats`, `--wake-stats` and `--drain-stats`. Use an ordinary
+release with the same workload and all four flags omitted for scoring.
+
+For each synchronous probe the daemon reads the calling thread's CPU
+clock and context switch counters around the existing wall timer.
+The CPU interval is slightly wider. It can exceed elapsed time on a
+short call. Neither interval spans an await. Logging happens afterwards
+and can affect the next group. Per-thread CPU includes kernel time.
+A switch within the sampled interval is evidence of an interruption.
+It cannot establish what caused the delay. The totals exclude work
+that subsequently runs on a disk worker.
+
+In `scatter_stats`, `skipped` counts groups sent directly to workers.
+`retry` counts feedback attempts during a pause and `denied` counts
+those without permission to probe. A miss after admission uses the
+normal worker fallback. Among complete hits lasting at least 1 ms,
+`slow_cpu_ge_1ms` counts those also consuming at least 1 ms of thread
+CPU, `slow_switched` counts those spanning any context switch and
+`slow_preempted` counts those spanning an involuntary switch. These
+counts can overlap. Single and contiguous reads do not enter this
+sample. Check covered blocks against delivered frames. The reporter
+rejects rows containing probe data or allocation counters.

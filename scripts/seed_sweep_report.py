@@ -191,7 +191,8 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Invalid experimental treatment")
         if (row.get("diagnostic", False) is not False or row.get("drain_stats") is not None
                 or row.get("handoff_stats") is not None or row.get("wake_stats") is not None
-                or row.get("work_stats") is not None):
+                or row.get("work_stats") is not None or row.get("scatter_stats") is not None
+                or row.get("allocation_requests") is not None):
             raise ValueError("Upload diagnostics must stay separate from timing comparisons")
         drain, retained = row.get("drain", False), row.get("retained", False)
         if (type(drain) is not bool or type(retained) is not bool

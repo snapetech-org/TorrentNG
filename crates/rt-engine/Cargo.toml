@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-seed-diagnostics = []
+seed-diagnostics = ["rt-storage/seed-diagnostics"]
 seed-mmap = ["rt-storage/seed-mmap"]
 
 [dependencies]

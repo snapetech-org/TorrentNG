@@ -176,3 +176,17 @@ frames/Bytes remain valid and unmap on their later final drop, including after
 cancellation. Scope guards cover normal completion, errors, pause/shutdown and
 unwind; nested or concurrent rechecks share the same aggregate two-map limit.
 Memory-governor I/O leases still follow each existing read/hash operation.
+
+### Linux scatter timing
+
+With `seed-diagnostics` and the `torrentng::upload_scatter` debug target
+enabled, the scheduler samples the polling thread around the synchronous
+cache-only read. Safe Rust has no standard API for Linux per-thread
+context switches or its thread CPU clock. The small unsafe calls to
+`getrusage(RUSAGE_THREAD)` and `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`
+write only to stack storage owned by the caller. No pointer escapes.
+A failed call or counter reversal invalidates the diagnostic. It never
+changes admission, retry policy or data returned. The test
+`a_thread_sample_is_local_and_rejects_invalid_clocks` covers a live
+sample and a backwards clock. The sweep tests also reject errors,
+gaps and repeated group numbers.

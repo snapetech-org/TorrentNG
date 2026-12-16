@@ -3,6 +3,9 @@
 //! Linux read-around advice can populate adjacent kernel cache pages.
 use super::*;
 
+#[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+mod probe;
+
 // Full-width storage is opt-in. Automatic grouping and read-ahead budgets
 // stay at their original bounds, including for a shortened funded turn.
 pub const MAX_PEER_SCATTER_BLOCKS: usize = 16;
@@ -743,12 +746,22 @@ impl MountScheduler {
         {
             let mut read = read;
             let ordinary = admitted;
+            #[cfg(feature = "seed-diagnostics")]
+            let sample = probe::Sample::start();
             let probe_start = Instant::now();
             let result = read.try_nowait(&self.peer_read_cache_epoch, &mut admitted);
-            // A retry can neither clear nor extend another file's backoff.
-            if ordinary {
-                self.warm_read
-                    .record_scatter(result.is_some(), probe_start.elapsed());
+            if ordinary || cfg!(feature = "seed-diagnostics") {
+                let elapsed = probe_start.elapsed();
+                #[cfg(feature = "seed-diagnostics")]
+                let cost = sample.map(probe::Sample::finish);
+                // A retry can neither clear nor extend another file's backoff.
+                if ordinary {
+                    self.warm_read.record_scatter(result.is_some(), elapsed);
+                }
+                #[cfg(feature = "seed-diagnostics")]
+                if let Some(cost) = cost {
+                    cost.emit(offsets.len(), ordinary, admitted, result.is_some(), elapsed);
+                }
             }
             if let Some(result) = result {
                 self.counters
@@ -763,6 +776,8 @@ impl MountScheduler {
             }
             read
         } else {
+            #[cfg(feature = "seed-diagnostics")]
+            probe::skipped(offsets.len());
             read
         };
         let job = PreparedReadJob::Scatter(read);
