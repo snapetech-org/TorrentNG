@@ -309,11 +309,9 @@ impl HandleCache {
             return None;
         }
         let mut inner = self.inner.try_lock().ok()?;
-        if !Arc::ptr_eq(&inner.map.get(path)?.handle, &handle) {
+        if !self.finish_lookup(&mut inner, path, &handle, true) {
             return None;
         }
-        self.refresh_locked(&mut inner, path);
-        self.counters.hits.fetch_add(1, Ordering::Relaxed);
         Some(LeasedFileHandle::new(handle))
     }
 
@@ -439,21 +437,8 @@ impl HandleCache {
                 let still_same_path =
                     identity_matches_path(&path, existing_identity).unwrap_or(false);
                 let mut inner = self.lock_inner();
-                let is_current = inner
-                    .map
-                    .get(path.as_path())
-                    .is_some_and(|entry| Arc::ptr_eq(&entry.handle, &existing));
-                if !is_current {
-                    continue;
-                }
-                if still_same_path {
-                    self.refresh_locked(&mut inner, &path);
-                    self.counters.hits.fetch_add(1, Ordering::Relaxed);
+                if self.finish_lookup(&mut inner, &path, &existing, still_same_path) {
                     return Ok(existing);
-                }
-                if let Some(entry) = inner.map.remove(path.as_path()) {
-                    inner.lru.remove(&entry.tick);
-                    self.counters.evictions.fetch_add(1, Ordering::Relaxed);
                 }
                 continue;
             }
@@ -530,43 +515,46 @@ impl HandleCache {
         // slow stat on a network mount must not serialize unrelated paths.
         let still_same_path = identity_matches_path(path, identity).unwrap_or(false);
         let mut inner = self.lock_inner();
-        if !inner
-            .map
-            .get(path)
-            .is_some_and(|entry| Arc::ptr_eq(&entry.handle, &file))
-        {
-            return None;
-        }
-        if !still_same_path {
-            if let Some(entry) = inner.map.remove(path) {
-                inner.lru.remove(&entry.tick);
-                self.counters.evictions.fetch_add(1, Ordering::Relaxed);
-            }
-            return None;
-        }
-        self.refresh_locked(&mut inner, path);
-        self.counters.hits.fetch_add(1, Ordering::Relaxed);
-        Some(file)
+        self.finish_lookup(&mut inner, path, &file, still_same_path)
+            .then_some(file)
     }
 
-    fn refresh_locked(&self, inner: &mut Inner, path: &Path) {
-        let Some(key) = inner
-            .map
-            .get_key_value(path)
-            .map(|(key, _)| Arc::clone(key))
-        else {
-            return;
-        };
-        let new_tick = inner.next_tick;
+    // A pathname check runs outside the lock. Revalidate the descriptor and
+    // update recency through one lookup on re-entry. A racing replacement
+    // must neither inherit a hit nor be evicted by the old check.
+    fn finish_lookup(
+        &self,
+        inner: &mut Inner,
+        path: &Path,
+        file: &Arc<LeasedFile>,
+        still_same_path: bool,
+    ) -> bool {
         let Some(entry) = inner.map.get_mut(path) else {
-            return;
+            return false;
         };
-        let old_tick = entry.tick;
-        entry.tick = new_tick;
+        if !Arc::ptr_eq(&entry.handle, file) {
+            return false;
+        }
+        if !still_same_path {
+            inner.lru.remove(&entry.tick);
+            inner.map.remove(path);
+            self.counters.evictions.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
         entry.last_used = Instant::now();
-        inner.next_tick += 1;
-        inner.lru.remove(&old_tick);
-        inner.lru.insert(new_tick, key);
+        // Repeated reads of the newest file only refresh its idle deadline.
+        // When switching files, move the existing shared key between ticks.
+        if entry.tick.checked_add(1) != Some(inner.next_tick) {
+            let key = inner
+                .lru
+                .remove(&entry.tick)
+                .expect("catalog entry has an LRU key");
+            entry.tick = inner.next_tick;
+            inner.next_tick += 1;
+            inner.lru.insert(entry.tick, key);
+        }
+        self.counters.hits.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// Reads may reuse a read+write descriptor; write requests only accept a
@@ -782,6 +770,81 @@ mod tests {
         assert!(Arc::ptr_eq(&h1.file, &h2.file));
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.descriptors.active(), 1);
+    }
+
+    #[test]
+    fn repeated_hits_refresh_idle_time_without_reordering_the_newest_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_file(dir.path(), "hot", b"data");
+        let (key, _) = HandleCache::cache_key(&path, false).unwrap();
+        let cache = HandleCache::new(3, Duration::ZERO);
+        let hot = cache.get_or_open(&path, false, false).unwrap();
+        let now = Instant::now();
+        let next = {
+            let mut inner = cache.lock_inner();
+            // Simulate an older deadline without a timing-sensitive sleep.
+            inner.map.get_mut(key.as_path()).unwrap().last_used = now - Duration::from_millis(1);
+            inner.next_tick
+        };
+        for _ in 0..8 {
+            let current = cache.get_or_open(&path, false, false).unwrap();
+            assert!(Arc::ptr_eq(&hot.file, &current.file));
+        }
+        let inner = cache.lock_inner();
+        let entry = &inner.map[key.as_path()];
+        assert!(entry.last_used >= now);
+        assert_eq!(inner.next_tick, next);
+        assert_eq!(inner.lru.len(), 1);
+        assert_eq!(inner.lru[&entry.tick].as_ref(), key.as_path());
+        assert_eq!(cache.counters.hits.load(Ordering::Relaxed), 8);
+    }
+
+    #[test]
+    fn refresh_moves_the_existing_key_and_preserves_the_actual_eviction_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = tmp_file(dir.path(), "a", b"a");
+        let b = tmp_file(dir.path(), "b", b"b");
+        let c = tmp_file(dir.path(), "c", b"c");
+        let cache = HandleCache::new(2, Duration::ZERO);
+        cache.get_or_open(&a, false, false).unwrap();
+        cache.get_or_open(&b, false, false).unwrap();
+        let first = Arc::clone(cache.lock_inner().lru.first_key_value().unwrap().1);
+        cache.get_or_open(&a, false, false).unwrap();
+        assert!(Arc::ptr_eq(
+            &first,
+            cache.lock_inner().lru.last_key_value().unwrap().1
+        ));
+        cache.get_or_open(&c, false, false).unwrap();
+        let order = cache
+            .lock_inner()
+            .lru
+            .values()
+            .map(|p| p.file_name().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(order, ["a", "c"]);
+    }
+
+    #[test]
+    fn stale_lookup_cannot_refresh_or_remove_a_replacement_after_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_file(dir.path(), "data", b"old");
+        let (key, _) = HandleCache::cache_key(&path, false).unwrap();
+        let cache = HandleCache::new(3, Duration::ZERO);
+        let old = cache.get_or_open(&path, false, false).unwrap();
+        let new = cache.get_or_open(&path, true, false).unwrap();
+        assert!(!Arc::ptr_eq(&old.file, &new.file));
+        let mut inner = cache.lock_inner();
+        let last_used = inner.map[key.as_path()].last_used;
+        let evictions = cache.counters.evictions.load(Ordering::Relaxed);
+        for valid in [true, false] {
+            assert!(!cache.finish_lookup(&mut inner, &key, &old.file, valid));
+            let entry = &inner.map[key.as_path()];
+            assert!(Arc::ptr_eq(&entry.handle, &new.file));
+            assert_eq!(entry.last_used, last_used);
+            assert_eq!(inner.lru.len(), 1);
+            assert_eq!(cache.counters.evictions.load(Ordering::Relaxed), evictions);
+            assert_eq!(cache.counters.hits.load(Ordering::Relaxed), 0);
+        }
     }
 
     #[test]
