@@ -47,6 +47,15 @@ settings, and raw evidence. [Full research report](seed-handoff-20261215.md) ·
 
 ## December transfer measurements
 
+The [receive and storage comparison](seed-receive-20261215.md) isolates
+socket wakeups from rate-limit retries. On a four-peer, 256 MiB transfer
+with one 16 MiB/s limit, the two experimental options together saved
+12.6% CPU per GiB against the same-build control in the median pair
+(5/6). Relative to rTorrent, CPU was 25.8% higher and peak PSS was
+10.1% higher. Worst-peer p99 was 84.9% lower (6/6). Two variants beat
+stock on median CPU in a short test. Neither won a CPU comparison
+in the longer repeat. The options remain off by default.
+
 The [request grouping and sparse peer comparison](seed-refills-20261215.md)
 isolated a 28.9% CPU saving from hybrid reads on a warm 512 MiB file.
 This experimental build used 42.1% less CPU than rTorrent in six

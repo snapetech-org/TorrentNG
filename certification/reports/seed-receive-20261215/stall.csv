@@ -1,0 +1,9 @@
+lowat_armed,series,hybrid,rcvlowat,miss,scatter,handoff,scatter_nowait,drain,limit,seed,queue_before,queue_after,healthy_payload_s,paused_s,first_ms,healthy_total_s,pairs,refill_waits
+113,stall,True,8,False,,,False,False,16,971213,3866624,3866624,0.900906,1.594207,1.836984,0.934813,0,113
+0,stall,True,8,False,,,False,False,0,971213,3801088,3801088,0.274942,0.950807,1.488337,0.297196,0,0
+123,stall,True,8,False,,,False,True,16,971213,3866624,3866624,0.900863,1.590817,2.087463,0.932696,123,123
+0,stall,True,8,False,,,False,True,0,971213,3801088,3801088,0.274784,0.951743,1.253025,0.297361,0,0
+57,stall16,True,8,False,16,,False,False,16,991213,3866624,3866624,0.903802,1.589101,1.161392,0.933887,0,57
+0,stall16,True,8,False,16,,False,False,0,991213,3801088,3801088,0.289362,0.964007,1.114317,0.310594,0,0
+57,stall16,True,8,False,16,,False,True,16,991213,3866624,3866624,0.90207,1.577037,1.404438,0.923452,251,57
+0,stall16,True,8,False,16,,False,True,0,991213,3801088,3801088,0.275359,0.95016,1.619666,0.296678,0,0

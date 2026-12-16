@@ -1,0 +1,11 @@
+series,client,hybrid,rcvlowat,miss,scatter,handoff,scatter_nowait,drain,cancels,late_replies,join_ms,lag_ms,torrent_limit,caps,delivered_mib_s,max_peer_p99_ms
+edge,eight,True,8,False,,,False,False,192,0,0,0,False,,,300.958008
+edge,eight,True,8,False,,,False,False,0,0,0,500,False,,,268.595609
+edge,eight,True,8,False,,,False,False,0,0,0,0,False,16/4/16,22.0/4.0/16.086,758.133148
+edge,eight,True,8,False,,,False,False,0,0,0,0,True,16/4/16,18.312/4.0/16.0,723.424357
+edge,eight,True,8,False,,,False,False,0,0,350,0,False,,,226.276717
+edge16,combo,True,8,False,16,,False,False,192,0,0,0,False,,,282.845589
+edge16,combo,True,8,False,16,,False,False,0,0,0,500,False,,,273.010849
+edge16,combo,True,8,False,16,,False,False,0,0,0,0,False,16/4/16,21.5/4.0/15.938,754.179502
+edge16,combo,True,8,False,16,,False,False,0,0,0,0,True,16/4/16,17.062/4.0/15.984,694.130145
+edge16,combo,True,8,False,16,,False,False,0,0,350,0,False,,,211.658323
