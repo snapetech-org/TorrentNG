@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerStorageRoots {
     roots: Vec<PathBuf>,
+    aliases: Vec<(PathBuf, PathBuf)>,
 }
 
 impl ServerStorageRoots {
@@ -10,6 +11,7 @@ impl ServerStorageRoots {
         paths: impl IntoIterator<Item = PathBuf>,
     ) -> Result<Self, StorageAuthorityError> {
         let mut roots = Vec::new();
+        let mut aliases = Vec::new();
         for path in paths {
             let canonical = std::fs::canonicalize(&path).map_err(|source| {
                 StorageAuthorityError::InvalidRoot {
@@ -17,6 +19,15 @@ impl ServerStorageRoots {
                     source: source.to_string(),
                 }
             })?;
+            let absolute = std::path::absolute(&path).map_err(|source| {
+                StorageAuthorityError::InvalidRoot {
+                    path,
+                    source: source.to_string(),
+                }
+            })?;
+            if absolute != canonical {
+                aliases.push((absolute, canonical.clone()));
+            }
             if !roots.iter().any(|existing| existing == &canonical) {
                 roots.push(canonical);
             }
@@ -24,7 +35,7 @@ impl ServerStorageRoots {
         if roots.is_empty() {
             return Err(StorageAuthorityError::NoConfiguredRoots);
         }
-        Ok(Self { roots })
+        Ok(Self { roots, aliases })
     }
 
     pub fn roots(&self) -> &[PathBuf] {
@@ -37,11 +48,9 @@ impl ServerStorageRoots {
 
     /// Authorize a path for storage operations.
     ///
-    /// The final path is allowed not to exist yet, but its nearest existing
-    /// ancestor must resolve beneath one of the configured canonical roots.
-    /// This closes the obvious absolute-path escape and symlink-at-admission
-    /// cases. The actual file operation still needs race-resistant, descriptor
-    /// relative enforcement before this can be treated as a complete sandbox.
+    /// Begin at a configured root and check every existing component before
+    /// descending farther. Missing descendants are allowed. File operations
+    /// still need race-resistant, descriptor-relative enforcement.
     pub fn authorize_path(&self, path: &Path) -> Result<(), StorageAuthorityError> {
         if !path.is_absolute() {
             return Err(StorageAuthorityError::InvalidPath {
@@ -59,33 +68,59 @@ impl ServerStorageRoots {
             });
         }
 
-        let mut existing = path;
-        while !existing.exists() {
-            existing = existing
-                .parent()
-                .ok_or_else(|| StorageAuthorityError::InvalidPath {
-                    path: path.to_path_buf(),
-                    reason: "path has no existing ancestor".to_owned(),
-                })?;
-        }
-        let canonical_existing = std::fs::canonicalize(existing).map_err(|source| {
-            StorageAuthorityError::InvalidPath {
-                path: path.to_path_buf(),
-                reason: format!("canonicalizing existing ancestor: {source}"),
-            }
-        })?;
-        if self
+        let (prefix, root, relative) = self
             .roots
             .iter()
-            .any(|root| canonical_existing == *root || canonical_existing.starts_with(root))
-        {
-            Ok(())
-        } else {
-            Err(StorageAuthorityError::OutsideRoots {
-                path: path.to_path_buf(),
-                canonical_ancestor: canonical_existing,
+            .map(|root| (root, root))
+            .chain(self.aliases.iter().map(|(alias, root)| (alias, root)))
+            .filter_map(|(prefix, root)| {
+                path.strip_prefix(prefix)
+                    .ok()
+                    .map(|relative| (prefix, root, relative))
             })
+            .min_by_key(|(_, _, relative)| relative.components().count())
+            .ok_or_else(|| StorageAuthorityError::OutsideRoots {
+                path: path.to_path_buf(),
+                canonical_ancestor: path.to_path_buf(),
+            })?;
+        let mut existing =
+            std::fs::canonicalize(prefix).map_err(|error| StorageAuthorityError::InvalidPath {
+                path: path.to_path_buf(),
+                reason: format!("canonicalizing configured root: {error}"),
+            })?;
+        if existing != *root {
+            return Err(StorageAuthorityError::OutsideRoots {
+                path: path.to_path_buf(),
+                canonical_ancestor: existing,
+            });
         }
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return Err(StorageAuthorityError::InvalidPath {
+                    path: path.to_path_buf(),
+                    reason: "path must contain only normal components beneath its root".to_owned(),
+                });
+            };
+            match std::fs::canonicalize(existing.join(name)) {
+                Ok(canonical) if self.roots.iter().any(|root| canonical.starts_with(root)) => {
+                    existing = canonical;
+                }
+                Ok(canonical) => {
+                    return Err(StorageAuthorityError::OutsideRoots {
+                        path: path.to_path_buf(),
+                        canonical_ancestor: canonical,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => {
+                    return Err(StorageAuthorityError::InvalidPath {
+                        path: path.to_path_buf(),
+                        reason: format!("canonicalizing path component: {error}"),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -197,6 +232,30 @@ mod tests {
         ));
         assert!(matches!(
             roots.authorize_path(outside.path()),
+            Err(StorageAuthorityError::OutsideRoots { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_alias_is_accepted_only_while_it_resolves_to_its_root() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("root");
+        let outside = fixture.path().join("outside");
+        let alias = fixture.path().join("alias");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        symlink(&root, &alias).unwrap();
+
+        let authority = ServerStorageRoots::from_configured_paths([alias.clone()]).unwrap();
+        authority.authorize_path(&root.join("new")).unwrap();
+        authority.authorize_path(&alias.join("new")).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        symlink(&outside, &alias).unwrap();
+        assert!(matches!(
+            authority.authorize_path(&alias.join("new")),
             Err(StorageAuthorityError::OutsideRoots { .. })
         ));
     }
