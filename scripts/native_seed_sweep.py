@@ -205,7 +205,7 @@ def prepare_pages(path, policy):
         elif policy == "warm-file-pages":
             while payload.read(MIB):
                 pass
-        else:
+        elif policy != "observe-file-pages":
             raise ValueError("Unknown file cache policy")
         # A private mapping permits from_buffer without dirtying the file.
         # Do not touch or retain the mapping across a measurement.

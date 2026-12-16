@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import native_seed_recheck as probe
@@ -47,6 +48,46 @@ class RecheckProbeTests(unittest.TestCase):
             source.chmod(0o600)
             with self.assertRaises(ValueError):
                 probe.private_executable(source, directory, "4k")
+
+    def test_restart_cycle_uses_one_private_inode_and_fresh_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "daemon"
+            source.write_bytes(b"executable")
+            source.chmod(0o700)
+            sha = hashlib.sha256(source.read_bytes()).hexdigest()
+            calls = []
+
+            def check_pages(path, policy):
+                self.assertNotEqual(path.stat().st_ino, source.stat().st_ino)
+                calls.append((policy, path.stat().st_ino))
+                return dict(total=1, resident=int(policy == "observe-file-pages"))
+
+            with mock.patch.object(probe.sweep, "prepare_pages", side_effect=check_pages), \
+                    mock.patch.object(probe, "measure", side_effect=lambda *a: dict(binary_sha256=sha)) as launch:
+                rows = probe.executable_cycle(SimpleNamespace(prepare_executable=None),
+                                              ("old", "rtorrent", source), root, None, None, None, None)
+            self.assertEqual([row["executable_preparation"] for row in rows], ["copied", "cold", "restart"])
+            self.assertEqual([mode for mode, _ in calls], ["observe-file-pages", "drop-file-pages",
+                                                           "observe-file-pages"])
+            self.assertEqual(len({inode for _, inode in calls}), 1)
+            self.assertEqual(len({c.args[2] for c in launch.call_args_list}), 3)
+            self.assertEqual({Path(c.args[1][2]) for c in launch.call_args_list}, {root / "executable" / "daemon"})
+
+    def test_restart_cycle_refuses_partial_eviction_or_changed_binary(self):
+        for mismatch in (False, True):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "daemon"
+                source.write_bytes(b"executable")
+                source.chmod(0o700)
+                sha = hashlib.sha256(source.read_bytes()).hexdigest()
+                with mock.patch.object(probe.sweep, "prepare_pages", return_value=dict(total=2, resident=2)), \
+                        mock.patch.object(probe, "measure", return_value=dict(binary_sha256="other" if mismatch else sha)) as launch:
+                    with self.assertRaisesRegex(RuntimeError, "differs" if mismatch else "residency"):
+                        probe.executable_cycle(SimpleNamespace(prepare_executable=None),
+                                               ("old", "rtorrent", source), root, None, None, None, None)
+                self.assertEqual(launch.call_count, 1)
 
     def test_previous_seed_state_cannot_acknowledge_a_queued_recheck(self):
         ready = {"hash": "AABB", "state": "uploading", "progress": 1.0}

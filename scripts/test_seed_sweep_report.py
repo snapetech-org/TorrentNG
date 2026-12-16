@@ -117,7 +117,9 @@ class SweepReport(unittest.TestCase):
             expected = b"private" * 65537
             path.write_bytes(expected)
             cold = probe.prepare_pages(path, "drop-file-pages")
+            self.assertEqual(probe.prepare_pages(path, "observe-file-pages"), cold)
             warm = probe.prepare_pages(path, "warm-file-pages")
+            self.assertEqual(probe.prepare_pages(path, "observe-file-pages"), warm)
             self.assertEqual(warm["total"], (len(expected) - 1) // warm["page_size"] + 1)
             self.assertEqual(warm["resident"], warm["total"])
             self.assertLessEqual(cold["resident"], cold["total"])

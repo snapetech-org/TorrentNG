@@ -4,6 +4,10 @@
 Run each arm in a fresh process. Use --rechecks 0 for a startup, ready and
 post-transfer memory comparison that can include rTorrent. Process clocks
 include the local recheck command and status polling, never fixture creation.
+
+--executable-cycle starts three fresh processes on the same private executable.
+It verifies file cache residency after copying, after dropping that copy's
+pages, and after the prior run. Shared library caches are left untouched.
 """
 import argparse
 import hashlib
@@ -176,6 +180,36 @@ def measure(args, client, folder, fixture, torrent, ih, digest):
             item["log"].close()
 
 
+def executable_cycle(args, client, folder, fixture, torrent, ih, digest):
+    """Hold executable placement fixed, vary its page cache, isolate session state."""
+    if args.prepare_executable:
+        raise ValueError("Cannot combine per-run copies with an executable cycle")
+    name, kind, source = client
+    private = folder / "executable"
+    private.mkdir()
+    binary, expected = private_executable(source, private, "1m")
+    identity = binary.stat()
+    rows = []
+    for stage in ("copied", "cold", "restart"):
+        work = folder / stage
+        work.mkdir()
+        # Only the private copy is ever evicted. Do not hash it between
+        # eviction and launch. start_client hashes after the ready snapshot.
+        policy = "drop-file-pages" if stage == "cold" else "observe-file-pages"
+        pages = sweep.prepare_pages(binary, policy)
+        if pages["resident"] != (0 if stage == "cold" else pages["total"]):
+            raise RuntimeError(f"Unexpected executable residency before {stage}: {pages}")
+        row = measure(args, (name, kind, str(binary)), work, fixture, torrent, ih, digest)
+        if not os.path.samestat(identity, binary.stat()):
+            raise RuntimeError("Executable changed during the restart cycle")
+        if row["binary_sha256"] != expected:
+            raise RuntimeError("Restarted daemon differs from the input")
+        row.update(executable_preparation=stage, executable_pages_before=pages,
+                   executable_inode=identity.st_ino)
+        rows.append(row)
+    return rows
+
+
 def validate(clients, vector, rechecks, two_arenas=(), verify_chunks=(), one_arena=(), text_reclaim=()):
     names = {name for name, _, _ in clients}
     tng = {name for name, kind, _ in clients if kind == "torrentngd"}
@@ -203,7 +237,10 @@ def main():
                    help="Set MALLOC_ARENA_MAX=1 for a named TorrentNG client on glibc")
     p.add_argument("--text-reclaim", action="append", default=[],
                    help="Release clean executable pages once after daemon setup")
-    p.add_argument("--prepare-executable", choices=PREPARATIONS,
+    copies = p.add_mutually_exclusive_group()
+    copies.add_argument("--executable-cycle", action="store_true",
+                        help="Compare copied, confirmed cold and restarted launches of one private binary")
+    copies.add_argument("--prepare-executable", choices=PREPARATIONS,
                    help="Use private copies on the output volume with 4 KiB or 1 MiB writes, "
                         "or 1 MiB writes followed by cache drop and reload of each copy")
     p.add_argument("--client-cpus")
@@ -229,9 +266,11 @@ def main():
             for position, index in enumerate(order, 1):
                 print(pair, position, args.client[index][0], flush=True)
                 with tempfile.TemporaryDirectory(dir=work) as directory:
-                    row = measure(args, args.client[index], Path(directory), fixture, torrent, ih, digest)
-                row.update(round=pair, position=position)
-                print(json.dumps(row, sort_keys=True), file=output, flush=True)
+                    params = (args, args.client[index], Path(directory), fixture, torrent, ih, digest)
+                    rows = executable_cycle(*params) if args.executable_cycle else [measure(*params)]
+                for row in rows:
+                    row.update(round=pair, position=position)
+                    print(json.dumps(row, sort_keys=True), file=output, flush=True)
 
 
 if __name__ == "__main__":
