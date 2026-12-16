@@ -17,7 +17,7 @@ import time
 
 import native_seed_cpu_ram_probe as seed
 from seed_efficiency_tools import balanced_orders
-from seed_sweep_report import check_limit_pair
+from seed_sweep_report import check_burst_pair, check_limit_pair
 
 MIB = 1 << 20
 
@@ -407,11 +407,12 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
             result = seed.leecher(item["peer_port"], ih, size, folder / "receiver", digest,
                 args.timeout, sample, register_peer=register, rate=rate, window=case["window"],
                 request_pattern=case["pattern"], request_seed=request_seed, request_timings=args.request_timings,
-                read_checkpoint=args.read_checkpoint_mib * MIB)
+                read_checkpoint=args.read_checkpoint_mib * MIB, request_burst=case.get("request_burst", 1))
         else:
             result = seed.concurrent_leechers(peers, item["peer_port"], ih, size, folder,
                 digest, args.timeout, sample, register, rate, case["window"], case["pattern"], request_seed,
-                request_timings=args.request_timings, same_order=case.get("same_order", False))
+                request_timings=args.request_timings, same_order=case.get("same_order", False),
+                request_burst=case.get("request_burst", 1))
         device = None
         if args.device_counters:
             end = device_sample(folder / label / "download/payload.bin")
@@ -516,7 +517,7 @@ def crossover_orders(count, repeats, seed):
 
 
 def run_order(indices, client_count, repeats, seed):
-    """Rotate all client/limit combinations, preserving per-case positions."""
+    """Rotate all client/workload combinations, preserving per-case positions."""
     entries = [(index, k) for index in indices for k in range(client_count)]
     plan = crossover_orders if len(indices) > 1 else balanced_orders
     for pair, order in enumerate(plan(len(entries), repeats, seed + indices[0]), 1):
@@ -600,7 +601,10 @@ def main():
     p.add_argument("--seed", type=int, default=20261215)
     p.add_argument("--timeout", type=int, default=90)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--interleave-limits", action="store_true",
+    interleave = p.add_mutually_exclusive_group()
+    interleave.add_argument("--interleave-bursts", action="store_true",
+                            help="Rotate matched individual and grouped receiver requests on one fixture")
+    interleave.add_argument("--interleave-limits", action="store_true",
                    help="Rotate two otherwise identical upload-limit cases in every round on one fixture")
     p.add_argument("--case", type=int, action="append", help="1-based validation workload index")
     args = p.parse_args()
@@ -658,12 +662,14 @@ def main():
         p.error("Read checkpoints require OS counters, one receiver and a positive size below the payload")
     if any(cases[i - 1].get("cache") for i in indices) and not args.os_counters:
         p.error("Use --os-counters to measure storage reads after cache preparation")
-    if args.interleave_limits:
+    paired = args.interleave_limits or args.interleave_bursts
+    if paired:
+        validate = check_limit_pair if args.interleave_limits else check_burst_pair
         try:
-            check_limit_pair([cases[i - 1] for i in indices])
+            validate([cases[i - 1] for i in indices])
         except ValueError as error:
             p.error(str(error))
-    schedules = [indices] if args.interleave_limits else [[i] for i in indices]
+    schedules = [indices] if paired else [[i] for i in indices]
     with args.output.open("x", encoding="utf8") as output:
         for schedule in schedules:
             size = cases[schedule[0] - 1]["mib"] * MIB
@@ -682,7 +688,7 @@ def main():
                     row.update(case=index, workload=case, round=pair, position=position,
                                seed=args.seed, client_cpus=args.client_cpus, vary_requests=args.vary_requests,
                                request_seed=request_seed)
-                    if args.interleave_limits:
+                    if paired:
                         row["interleaved_position"] = slot
                     print(json.dumps(row, sort_keys=True), file=output, flush=True)
 

@@ -90,11 +90,21 @@ def check_limit_pair(specs):
         raise ValueError("Only the upload limit may differ between the selected cases")
 
 
-def compare_limits(config, groups, labels, cases, repeats):
-    check_limit_pair([config[k][1] for k in cases])
+def check_burst_pair(specs):
+    if len(specs) != 2:
+        raise ValueError("Choose exactly two receiver burst cases")
+    first, second = (dict(spec) for spec in specs)
+    values = (first.pop("request_burst", 1), second.pop("request_burst", 1))
+    window = first.get("window")
+    if (first != second or any(type(v) is not int for v in values) or set(values) != {1, 8}
+            or type(window) is not int or window < 8):
+        raise ValueError("Only the receiver request burst may differ, with sizes 1 and 8")
+
+
+def compare_workloads(config, groups, labels, cases, repeats):
     a, b = cases
     if config[a][0] != config[b][0] or config[a][2:] != config[b][2:]:
-        raise ValueError("Interleaved limits require identical fixtures and probes")
+        raise ValueError("Interleaved cases require identical fixtures and probes")
     ratios = {}
     for label in labels:
         ratios[label] = {}
@@ -122,7 +132,7 @@ def report(rows, candidate, labels, repeats, cases):
         if interleaved is None:
             interleaved = indexed
         if interleaved != indexed:
-            raise ValueError("Missing limit comparison position")
+            raise ValueError("Missing interleaved comparison position")
         if indexed:
             width = len(labels) * len(cases)
             slot = row["interleaved_position"]
@@ -192,6 +202,11 @@ def report(rows, candidate, labels, repeats, cases):
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]
+        if "request_burst" in spec:
+            burst, window_size = spec["request_burst"], spec.get("window")
+            if (type(burst) is not int or burst not in (1, 8) or type(window_size) is not int
+                    or window_size < burst):
+                raise ValueError("Invalid receiver request burst")
         counters = row.get("process")
         if counters is not None:
             validate_counters(counters)
@@ -275,7 +290,12 @@ def report(rows, candidate, labels, repeats, cases):
         result[case] = by_metric
     output = dict(candidate=candidate, rounds=repeats, family=family, cases=result)
     if interleaved:
-        output["limit_comparison"] = compare_limits(config, groups, labels, cases, repeats)
+        specs = [config[k][1] for k in cases]
+        grouped = len({spec.get("request_burst", 1) for spec in specs}) > 1
+        validate = check_burst_pair if grouped else check_limit_pair
+        validate(specs)
+        key = "burst_comparison" if grouped else "limit_comparison"
+        output[key] = compare_workloads(config, groups, labels, cases, repeats)
     return output
 
 

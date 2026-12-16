@@ -1055,3 +1055,21 @@ Sender read bytes and device counters bracket the handshake through
 byte consumed. Device counts include other processes. The observation
 window can miss later activity. Keep these partial samples separate
 from completed full-file transfers and throughput comparisons.
+
+### Receiver refill cadence
+
+Cases 14 and 16 both use four peers requesting 16 MiB apiece in
+random order under one 16 MiB/s upload limit. Both allow 32 requests
+in flight. Case 14 sends replacements individually. Case 16 waits
+for eight free slots and sends eight requests in a single socket
+write. The final group may be smaller. Latency starts at submission,
+so it excludes the time a peer waits to form a group.
+
+Pass `--case 16 --case 14 --interleave-bursts --vary-requests` to
+`native_seed_sweep.py`. Use four repeats for two clients to cover
+every position. The same fixture and block order apply to both
+clients and schedules within a round. Pass `--cases 16 14` to the
+reporter for the grouped/individual ratios per client. This measures
+receiver behavior, including the number of requests outstanding. It
+does not change the sender's credit or group size. The comparator
+rejects changes to any other workload field.

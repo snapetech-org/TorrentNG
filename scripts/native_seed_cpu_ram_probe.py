@@ -244,11 +244,29 @@ continue
     script_path.write_text(script)
 
 
+def send_request_group(sock, order, size, outstanding, timed):
+    """Submit one complete group, timestamped at the socket boundary."""
+    requests = bytearray()
+    fields = []
+    for block in order:
+        absolute = block * BLOCK
+        piece, offset = divmod(absolute, PIECE)
+        length = min(BLOCK, size - absolute)
+        requests.extend(struct.pack(">IBIII", 13, 6, piece, offset, length))
+        fields.append(((piece, offset), absolute, length))
+    sent = time.monotonic() if timed else None
+    sock.sendall(requests)
+    for key, absolute, length in fields:
+        outstanding[key] = (absolute, length, sent)
+
+
 def leecher(port, ih, size, target, expected, timeout, sample_process,
             diagnostic_callback=None, register_peer=None, peer_state_callback=None,
             cpu_profile_callback=None, *, rate=RATE, window=WINDOW,
             request_pattern="sequential", request_seed=0, peer_number=None, request_timings=False,
-            read_checkpoint=0):
+            read_checkpoint=0, request_burst=1):
+    if type(request_burst) is not int or request_burst not in (1, 8) or request_burst > window:
+        raise ValueError("Invalid receiver request burst")
     started, deadline = time.monotonic(), time.monotonic() + timeout
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     with sock:
@@ -303,6 +321,14 @@ def leecher(port, ih, size, target, expected, timeout, sample_process,
                         f"available_pieces={len(available)}/{pieces}; server_message_ids={server_messages[:32]}")
                 if unchoked and full_bitfield:
                     while len(outstanding) < window and next_block < blocks:
+                        if request_burst > 1:
+                            count = min(request_burst, blocks - next_block)
+                            if len(outstanding) + count > window:
+                                break
+                            send_request_group(sock, block_order[next_block:next_block + count],
+                                               size, outstanding, request_timings)
+                            next_block += count
+                            continue
                         absolute = block_order[next_block] * BLOCK
                         piece, offset = divmod(absolute, PIECE)
                         length = min(BLOCK, size - absolute)
@@ -392,12 +418,13 @@ def request_latency(durations, blocks):
 
 
 def concurrent_leechers(count, port, ih, size, directory, digest, timeout, sample, register, rate,
-                        window, pattern, seed, *, request_timings=False, same_order=False):
+                        window, pattern, seed, *, request_timings=False, same_order=False, request_burst=1):
     with concurrent.futures.ThreadPoolExecutor(max_workers=count) as workers:
         results = list(workers.map(lambda index: leecher(
             port, ih, size, directory / f"downloaded-{index}.bin", digest, timeout, sample,
             register_peer=register, rate=rate, window=window, request_pattern=pattern,
-            request_seed=seed if same_order else seed + index, peer_number=index, request_timings=request_timings), range(count)))
+            request_seed=seed if same_order else seed + index, peer_number=index,
+            request_timings=request_timings, request_burst=request_burst), range(count)))
     first = min(results, key=lambda result: result["first_payload_sample"]["monotonic"])
     last = max(results, key=lambda result: result["payload_complete_sample"]["monotonic"])
     combined = dict(first)

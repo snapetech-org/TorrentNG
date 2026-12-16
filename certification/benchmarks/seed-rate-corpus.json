@@ -25,6 +25,7 @@
     {"mib": 512, "mib_per_second": 1024, "peers": 1, "window": 64, "pattern": "random", "cache": "warm-file-pages"},
     {"mib": 96, "mib_per_second": 1024, "peers": 1, "window": 64, "pattern": "random", "cache": "warm-file-pages"},
     {"mib": 16, "mib_per_second": 64, "peers": 4, "window": 32, "pattern": "random", "upload_limit": 16777216, "cache": "warm-file-pages"},
-    {"mib": 128, "mib_per_second": 1024, "peers": 1, "window": 64, "pattern": "sequential", "cache": "warm-file-pages"}
+    {"mib": 128, "mib_per_second": 1024, "peers": 1, "window": 64, "pattern": "sequential", "cache": "warm-file-pages"},
+    {"mib": 16, "mib_per_second": 64, "peers": 4, "window": 32, "pattern": "random", "upload_limit": 16777216, "cache": "warm-file-pages", "request_burst": 8}
   ]
 }

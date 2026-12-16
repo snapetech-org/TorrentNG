@@ -45,6 +45,25 @@ def decode(data):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_grouped_requests_keep_wire_offsets_and_the_short_final_block(self):
+        import struct
+        sock = Mock()
+        outstanding = {}
+        blocks = probe.PIECE // probe.BLOCK
+        probe.send_request_group(sock, [blocks, 0, blocks - 1], probe.PIECE + 19, outstanding, True)
+        sock.sendall.assert_called_once()
+        wire = sock.sendall.call_args.args[0]
+        self.assertEqual(list(struct.iter_unpack(">IBIII", wire)), [
+            (13, 6, 1, 0, 19), (13, 6, 0, 0, probe.BLOCK),
+            (13, 6, 0, probe.PIECE - probe.BLOCK, probe.BLOCK)])
+        self.assertEqual(outstanding[1, 0][:2], (probe.PIECE, 19))
+        self.assertEqual(len({stamp for _, _, stamp in outstanding.values()}), 1)
+        self.assertIsNotNone(outstanding[1, 0][2])
+        sock.sendall.side_effect = OSError("closed")
+        with self.assertRaises(OSError):
+            probe.send_request_group(sock, [4], probe.PIECE, outstanding, False)
+        self.assertEqual(len(outstanding), 3)
+
     def test_concurrent_peer_ids_are_unique_and_exactly_twenty_wire_bytes(self):
         identities = {probe.peer_identity(index) for index in range(32)}
         self.assertEqual(len(identities), 32)

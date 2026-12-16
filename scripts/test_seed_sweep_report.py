@@ -403,6 +403,40 @@ class SweepReport(unittest.TestCase):
         orders = probe.balanced_orders(3, 4, 6)
         self.assertEqual([i[3] for i in plain], sum(orders, []))
 
+    def test_capped_receiver_cases_use_the_same_warm_fixture(self):
+        import json
+        corpus = json.loads((Path(__file__).resolve().parents[1] /
+                             "certification/benchmarks/seed-rate-corpus.json").read_text())
+        cases = corpus["validation"] + corpus["scatter_validation"] + corpus["drain_validation"]
+        sweep.check_burst_pair([cases[15], cases[13]])
+        self.assertEqual(cases[15]["cache"], "warm-file-pages")
+        self.assertEqual(cases[15]["request_burst"], 8)
+
+    def test_interleaved_bursts_change_only_the_request_schedule(self):
+        rows = []
+        for case, pair, pos, client, slot in probe.run_order([16, 14], 2, 4, 42):
+            r = sample()[client]
+            r.update(case=case, round=pair, position=pos, interleaved_position=slot)
+            r["workload"].update(window=32, upload_limit=16 << 20)
+            if case == 16:
+                r["workload"]["request_burst"] = 8
+                r["cpu_s_gib"] /= 2
+                r["cpu_ns"] //= 2
+            rows.append(r)
+        out = sweep.report(rows, "new", ["new", "old"], 4, [16, 14])
+        self.assertNotIn("limit_comparison", out)
+        self.assertEqual(out["burst_comparison"]["clients"]["new"]["cpu_s_gib"]["median_ratio"], .5)
+        for extra in ({"upload_limit": 0}, {"window": 31}, {"request_burst": 1},
+                      {"request_burst": 9}, {"request_burst": True}):
+            broken = copy.deepcopy(rows)
+            for r in broken:
+                if r["case"] == 16:
+                    r["workload"].update(extra)
+            with self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["new", "old"], 4, [16, 14])
+        with self.assertRaises(ValueError):
+            sweep.check_burst_pair([dict(window=4), dict(window=4, request_burst=8)])
+
     def test_interleaved_limits_share_a_fixture_and_keep_pairs_together(self):
         rows = []
         for case, pair, pos, client, slot in probe.run_order([1, 5], 2, 4, 42):
