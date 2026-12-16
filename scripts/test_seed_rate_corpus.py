@@ -21,6 +21,15 @@ class Training(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     seed_toolchain()
 
+    def test_long_cap_changes_only_the_file_size_and_stays_out_of_training(self):
+        path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"
+        corpus = json.loads(path.read_text())
+        cases = corpus["validation"] + corpus["scatter_validation"] + corpus["drain_validation"]
+        short, long = cases[13], cases[16]
+        self.assertEqual((short["mib"], short["peers"], short["upload_limit"]), (16, 4, 16 * 1048576))
+        self.assertEqual(long, dict(short, mib=64))
+        self.assertNotIn(pgo.workload_args(long), [pgo.workload_args(row) for row in corpus["training"]])
+
     def test_workload_shapes_are_disjoint_and_probe_compatible(self):
         path = Path(__file__).resolve().parents[1] / "certification/benchmarks/seed-rate-corpus.json"
         corpus = json.loads(path.read_text())

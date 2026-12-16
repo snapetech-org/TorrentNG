@@ -1073,6 +1073,12 @@ for eight free slots and sends eight requests in a single socket
 write. The final group may be smaller. Latency starts at submission,
 so it excludes the time a peer waits to form a group.
 
+Case 17 keeps case 14's cap, warm pages, window and individual refills
+but raises the file size to 64 MiB per receiver. Use it separately
+with `--case 17 --vary-requests` to check whether a result persists
+over 256 MiB of payload. Report the handshake-inclusive and payload
+windows for each client. The longer run still includes startup.
+
 Pass `--case 16 --case 14 --interleave-bursts --vary-requests` to
 `native_seed_sweep.py`. Use four repeats for two clients to cover
 every position. The same fixture and block order apply to both
