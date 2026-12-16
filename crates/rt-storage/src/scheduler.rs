@@ -7582,6 +7582,8 @@ mod tests {
         #[cfg(target_os = "linux")]
         let scheduler = {
             let mut scheduler = scheduler;
+            scheduler.disk_backend =
+                Arc::new(SelectedDiskBackend::select(BackendRequest::Pread, 1));
             scheduler.warm_read = Arc::new(crate::warm_read::Policy::new(Some("0"), None, false));
             scheduler
         };
