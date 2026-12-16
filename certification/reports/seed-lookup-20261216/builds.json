@@ -1,0 +1,63 @@
+{
+  "allocator": "system",
+  "compact": {
+    "format": "torrentng-compact-seed-v1",
+    "link": "ordered-relr",
+    "ordinary_sha256": "d6b71bb10f8569e1eb9e2cb21bc360a390f36deba7617d4e31f2811780b7157a",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+    "scope": "Local experiment",
+    "sha256": "831996f0935064e36ed9dbecea3e40c5f4894fc6e93740808ef7ccc478c9ea61",
+    "source_commit": "c6b02cb4e7f1a859d5d885310ab8f7a473271f91",
+    "version": "torrentngd 0.1.0-dev",
+    "workspace_digest": "722f48a3c74d5975c93151461d2ab3403f3c57c2c55b19d05cd6fbe5d69c7994"
+  },
+  "compact_build": "scripts/build_compact_seed.py --bolt llvm-bolt-19 --merge-fdata merge-fdata-19 --pack-relocations --client-cpus 1-4",
+  "daemon_cpus": "1-4",
+  "diag_only": "--features torrentngd/seed-diagnostics",
+  "filesystem": "ext4",
+  "flags": "CXXFLAGS=-O2 -g0, CFLAGS=-O2 -g0, --disable-static --disable-debug, --with-xmlrpc-tinyxml2 (client only)",
+  "gxx": "Debian 14.2.0-19",
+  "harness_cpus": "5-8",
+  "layout": {
+    "defined_text": 38944,
+    "format": "torrentng-layout-comparison-v1",
+    "loader_abi": "GLIBC_ABI_DT_RELR",
+    "matched": 7707,
+    "ordered-relr_sha256": "831996f0935064e36ed9dbecea3e40c5f4894fc6e93740808ef7ccc478c9ea61",
+    "ordered_sha256": "4addaf4f5358f0fd8f8ff02389cd65984dbc67381acd83604bb3751d9e1fc935",
+    "ordinary-relr_sha256": "f270b819eb70e8b6b0ee23f1d2a321c618ce63e7aa0c8c9d6a165a5eec22e1f4",
+    "ordinary_sha256": "d6b71bb10f8569e1eb9e2cb21bc360a390f36deba7617d4e31f2811780b7157a",
+    "planner_commit": null,
+    "planner_order_sha256": "c4504384af6593af50742c3b69ed8e736790bc0b43a8b3b95c8ff5305667d657",
+    "ranked": 7707,
+    "required_planner_sha256": "4c3075992640452e3d71e064ac9f51049b7bca1c6e4b670ce7509c914b1ff701",
+    "scope": "Exploratory same-object comparison only",
+    "selected_sha256": "c4504384af6593af50742c3b69ed8e736790bc0b43a8b3b95c8ff5305667d657"
+  },
+  "linux": "6.18.64 x86_64",
+  "revision": {
+    "base": "e6e3eb318462ad5f53e0b56fcdbcafa56483be3c",
+    "catalog": "c6b02cb4e7f1a859d5d885310ab8f7a473271f91",
+    "diag": "cf3490183967d1743dc26324756b104755822e9c",
+    "libtorrent": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+    "ordinary": "c6b02cb4e7f1a859d5d885310ab8f7a473271f91",
+    "packed": "c6b02cb4e7f1a859d5d885310ab8f7a473271f91",
+    "probe_changed": "c6b02cb4e7f1a859d5d885310ab8f7a473271f91",
+    "probe_old": "cf3490183967d1743dc26324756b104755822e9c",
+    "rt": "0c23d278a7838402d4cec9689bf71e051332be67"
+  },
+  "rtorrent": "rakshasa/rtorrent v0.16.28, rakshasa/libtorrent v0.16.28",
+  "rustc": "1.100.0 (0ef1bc386 2026-11-09)",
+  "sha256": {
+    "base": "1449a690ee04385fae2a3139b74932353b4a4ef21cc1fa957657e2da679682a1",
+    "catalog": "d6b71bb10f8569e1eb9e2cb21bc360a390f36deba7617d4e31f2811780b7157a",
+    "diag": "02aac2cb574d979d097821f0db2c5baebc74be7787c9a666379a652ed69fda41",
+    "libtorrent": "992c95456600105213e5b19ffec079311fcb1b2de4faed943a4e98db4507a9d7",
+    "ordinary": "d6b71bb10f8569e1eb9e2cb21bc360a390f36deba7617d4e31f2811780b7157a",
+    "packed": "831996f0935064e36ed9dbecea3e40c5f4894fc6e93740808ef7ccc478c9ea61",
+    "probe_changed": "85eb7319de4906b84b16d3a944cfb276daa352fcd32c4d8e3485643d63612538",
+    "probe_old": "9fdb521c6f866442c154bca72315760c0253c00a716a9b07a2da0d4c7e82d815",
+    "rt": "edfcb0d1956dbfeed9f98711e5e70543a5b7a03d0db4ef6acc7419f9ca0ad875"
+  },
+  "torrentng": "cargo build --locked --offline --release -p torrentngd --bin torrentngd"
+}

@@ -4,6 +4,16 @@ This index separates measured results from hypotheses and keeps the exact
 build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration has established CPU and RAM parity with rTorrent.
 
+## December 16 file-handle lookup and compact Linux comparison
+
+The [146-session study](seed-lookup-20261216.md) splits cache-only
+read CPU into five stages and measures a simpler file-handle lookup.
+It also compares the revised daemon with its compact build and
+rTorrent. Under the longer four-peer cap the compact build reduced
+peak PSS 39.8% against the ordinary link and came within 1.2% of
+rTorrent, but used 68.9% more CPU than rTorrent. Two 512 MiB
+single-peer comparisons show why the layout stays opt-in.
+
 ## December 16 upload allocations and executable layout
 
 The [162-session study](seed-blocks-20261216.md) finds that carrying
