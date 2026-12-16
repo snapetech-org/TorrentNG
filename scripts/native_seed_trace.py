@@ -276,6 +276,8 @@ def trial(args, root):
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
     if args.refill_wait:
         env["TNG_UPLOAD_REFILL_WAIT"] = "1"
+    if args.window_progress:
+        env["TNG_UPLOAD_PROGRESS"] = "window"
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
     if args.miss_prefetch:
@@ -382,7 +384,7 @@ def trial(args, root):
                     recent=args.recent, spread_pieces=args.spread_pieces,
                     next_turn=args.next_turn, turn_deadline=args.turn_deadline, drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
-                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, rcvlowat=args.rcvlowat,
+                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, window_progress=args.window_progress, rcvlowat=args.rcvlowat,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads, process=counters, wide=args.wide,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
     finally:
@@ -402,6 +404,8 @@ def trial(args, root):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--window-progress", action="store_true",
+                        help="Batch seed progress at 1 MiB or 200 ms per peer")
     p.add_argument("daemon", type=Path)
     p.add_argument("scratch", type=Path)
     p.add_argument("--label", help="Client label for comparing interleaved live rounds")

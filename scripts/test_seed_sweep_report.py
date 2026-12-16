@@ -241,6 +241,23 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_window_progress_is_native_boolean_and_fixed_across_rounds(self):
+        rows = sample()
+        for r in rows:
+            if r["client"] == "new":
+                r["window_progress"] = True
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for patch in (dict(window_progress=1), dict(kind="rtorrent")):
+            broken = copy.deepcopy(rows)
+            for r in broken:
+                if r["client"] == "new":
+                    r.update(patch)
+            with self.assertRaisesRegex(ValueError, "upload progress policy"):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+        del next(r for r in rows if r["client"] == "new")["window_progress"]
+        with self.assertRaisesRegex(ValueError, "Client changed"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_turn_deadline_requires_a_stable_selective_native_waiter(self):
         rows = sample()
         for r in rows:

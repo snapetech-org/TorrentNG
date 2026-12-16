@@ -115,6 +115,8 @@ def trial(args, root):
     source = payload.read_bytes()
     env = {"RUST_LOG": "warn,torrentng::upload_drain=debug",
            "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid"}
+    if args.window_progress:
+        env["TNG_UPLOAD_PROGRESS"] = "window"
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
     if args.scatter is not None:
@@ -153,7 +155,7 @@ def trial(args, root):
         if digest != result["sha256"] or child.poll() is not None:
             raise RuntimeError("Bad hash or unexpected daemon exit")
         return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
-                    scatter=args.scatter, overlap_refill=args.overlap_refill, refill_waits=waits,
+                    scatter=args.scatter, overlap_refill=args.overlap_refill, window_progress=args.window_progress, refill_waits=waits,
                     next_turn=args.next_turn, turn_deadline=args.turn_deadline, rcvlowat=args.rcvlowat, wake_stats=counters,
                     binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
     finally:
@@ -169,6 +171,8 @@ def trial(args, root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--window-progress", action="store_true",
+                        help="Batch seed progress at 1 MiB or 200 ms per peer")
     parser.add_argument("daemon", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--seed", type=int, default=971221)

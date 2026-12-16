@@ -246,7 +246,10 @@ def report(rows, candidate, labels, repeats, cases):
         if threshold is not None and (type(threshold) is not int or threshold not in (4, 8, 16)
                                       or identity[1] != "torrentngd" or any(identity[3:6]) or refill_wait):
             raise ValueError("Invalid TCP receive threshold")
-        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold)
+        window_progress = row.get("window_progress", False)
+        if type(window_progress) is not bool or (window_progress and identity[1] != "torrentngd"):
+            raise ValueError("Invalid TorrentNG upload progress policy")
+        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8, 16)
                                     or identity[1] != "torrentngd"):

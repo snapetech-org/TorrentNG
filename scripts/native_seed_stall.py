@@ -46,6 +46,8 @@ def trial(root, args):
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
     if args.refill_wait:
         env["TNG_UPLOAD_REFILL_WAIT"] = "1"
+    if args.window_progress:
+        env["TNG_UPLOAD_PROGRESS"] = "window"
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
     if args.demand_prefetch:
@@ -107,7 +109,7 @@ def trial(root, args):
             result = dict(drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
                         next_turn=args.next_turn, turn_deadline=args.turn_deadline, demand_prefetch=args.demand_prefetch,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
-                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, rcvlowat=args.rcvlowat, limit=args.limit, seed=args.seed, verified=True,
+                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, window_progress=args.window_progress, rcvlowat=args.rcvlowat, limit=args.limit, seed=args.seed, verified=True,
                         fixture_sha256=digest, binary_sha256=daemon["binary_sha256"], per_receiver=size,
                         queue_before=before, queue_after=after, healthy_s=fast["payload_elapsed_seconds"],
                         healthy_p99_ms=fast["request_p99_ms"], paused_s=paused,
@@ -135,6 +137,8 @@ def trial(root, args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--window-progress", action="store_true",
+                        help="Batch seed progress at 1 MiB or 200 ms per peer")
     parser.add_argument("daemon", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--limit", type=int, choices=[0, 16], default=16)

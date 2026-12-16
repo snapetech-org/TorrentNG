@@ -78,6 +78,7 @@ mod peer_transfer;
 mod read_ahead;
 #[path = "torrent_task/threshold.rs"]
 mod threshold;
+mod upload_deadline;
 #[path = "torrent_task/upload_pipeline.rs"]
 mod upload_pipeline;
 #[cfg(test)]
@@ -126,6 +127,8 @@ const METADATA_PIECE_SIZE: usize = 16 * 1024;
 const PEER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const UTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const UPLOAD_ACCOUNTING_BATCH_BYTES: u64 = 64 * 1024;
+const UPLOAD_PROGRESS_WINDOW_BYTES: u64 = 1024 * 1024;
+const UPLOAD_PROGRESS_WINDOW_DELAY: Duration = Duration::from_millis(200);
 const UPLOAD_ACCOUNTING_MAX_DELAY: Duration = Duration::from_millis(25);
 const MAX_READY_UPLOAD_INTAKE_MESSAGES: usize = 8;
 // A pipelined receiver can refill one 16 KiB request at a time. Ready-only
@@ -5286,6 +5289,18 @@ impl TorrentTask {
         self.apply_torrent_limits(&limits).await
     }
 
+    fn upload_accounting_batch_bytes(&self) -> u64 {
+        if self.seed_ratio_limit.is_some() || self.seed_idle_limit.is_some() {
+            1
+        } else if !self.seed_clock.has_limit()
+            && std::env::var("TNG_UPLOAD_PROGRESS").as_deref() == Ok("window")
+        {
+            UPLOAD_PROGRESS_WINDOW_BYTES
+        } else {
+            UPLOAD_ACCOUNTING_BATCH_BYTES
+        }
+    }
+
     async fn apply_torrent_limits(&mut self, limits: &EngineTorrentLimits) -> Result<(), String> {
         // Validate and install the complete file policy before changing any
         // other in-memory limit. This keeps a malformed durable file-policy
@@ -5305,12 +5320,7 @@ impl TorrentTask {
             .and_then(|minutes| u64::try_from(minutes).ok())
             .filter(|minutes| *minutes > 0)
             .map(|minutes| Duration::from_secs(minutes.saturating_mul(60)));
-        let upload_accounting_batch_bytes =
-            if self.seed_ratio_limit.is_some() || self.seed_idle_limit.is_some() {
-                1
-            } else {
-                UPLOAD_ACCOUNTING_BATCH_BYTES
-            };
+        let upload_accounting_batch_bytes = self.upload_accounting_batch_bytes();
         for peer in self.active_peers.values() {
             peer.upload_accounting
                 .batch_bytes
@@ -9333,6 +9343,17 @@ where
             plain_upload,
             || upload.have_pieces.count_ones() == upload.have_pieces.len(),
         );
+        // The task can tighten the threshold live. Never widen progress
+        // reporting for incomplete torrents or other wire protocols.
+        let progress_ceiling = if plain_upload
+            && upload.upload_accounting.batch_bytes.load(Ordering::Relaxed)
+                == UPLOAD_PROGRESS_WINDOW_BYTES
+            && upload.have_pieces.count_ones() == upload.have_pieces.len()
+        {
+            UPLOAD_PROGRESS_WINDOW_BYTES
+        } else {
+            UPLOAD_ACCOUNTING_BATCH_BYTES
+        };
         let collect_refills = refill_mode != threshold::Refill::Immediate;
         let overlap_refills = refill_mode == threshold::Refill::Overlap;
         let mut threshold =
@@ -9351,16 +9372,16 @@ where
                 MAX_READY_UPLOAD_INTAKE_MESSAGES
             };
         let mut upload_coalescing_expired = false;
-        let upload_coalescing_flush = sleep(UPLOAD_READ_COALESCE_MAX_DELAY);
-        tokio::pin!(upload_coalescing_flush);
+        let coalescing_slot = std::pin::pin!(None);
+        let mut upload_coalescing_flush = upload_deadline::Deadline(coalescing_slot);
         let mut deferred_peer_message: Option<anyhow::Result<Option<Message>>> = None;
         // Protocol obligations are process-owned by generation-safe connection
         // identity. The socket loop retains the only writer and upload-read futures.
         let mut upload_request_drops = 0u64;
         let mut download_generation = 0u64;
         let mut upload_accounting_batch = UploadAccountingBatch::default();
-        let upload_accounting_flush = sleep(UPLOAD_ACCOUNTING_MAX_DELAY);
-        tokio::pin!(upload_accounting_flush);
+        let accounting_slot = std::pin::pin!(None);
+        let mut upload_accounting_flush = upload_deadline::Deadline(accounting_slot);
 
         // Preserve the existing indentation of the large select body.
         #[rustfmt::skip]
@@ -9382,6 +9403,13 @@ where
                 || upload.plane != Plane::V1
                 || upload_intake_messages >= upload_pipeline_width
                 || upload_coalescing_expired);
+        let waiting_for_intake = refill_waiting || (upload_dispatch_pending && !upload_coalescing_expired);
+        if !waiting_for_intake {
+            upload_coalescing_flush.cancel();
+        }
+        if upload_accounting_batch.is_empty() {
+            upload_accounting_flush.cancel();
+        }
         tokio::select! {
             cmd = peer_cmd_rx.recv() => {
                 let Some(cmd) = cmd else {
@@ -9957,7 +9985,7 @@ where
                             upload_dispatch_pending = true;
                             upload_intake_messages = requests.len() - first;
                             upload_coalescing_expired = false;
-                            upload_coalescing_flush.as_mut().reset(
+                            upload_coalescing_flush.arm(
                                 TokioInstant::now() + UPLOAD_READ_COALESCE_MAX_DELAY,
                             );
                         }
@@ -10393,7 +10421,7 @@ where
                         drain.record_refill();
                         refill_waiting = true;
                         upload_intake_messages = 0;
-                        upload_coalescing_flush.as_mut().reset(
+                        upload_coalescing_flush.arm(
                             TokioInstant::now() + refill_mode.delay(),
                         );
                     }
@@ -10406,13 +10434,15 @@ where
                     if sent_bytes != 0 {
                         atomic_saturating_add(&upload.upload_accounting.pending_uploaded_bytes, sent_bytes);
                         let first = upload_accounting_batch.is_empty();
-                        upload_event_due = upload_accounting_batch.add(
-                            sent_bytes, upload.upload_accounting.batch_bytes.load(Ordering::Relaxed),
-                        );
+                        let batch_bytes = upload.upload_accounting.batch_bytes.load(Ordering::Relaxed).min(progress_ceiling);
+                        upload_event_due = upload_accounting_batch.add(sent_bytes, batch_bytes);
                         if first && !upload_event_due {
-                            upload_accounting_flush.as_mut().reset(
-                                TokioInstant::now() + UPLOAD_ACCOUNTING_MAX_DELAY,
-                            );
+                            let delay = if batch_bytes == UPLOAD_PROGRESS_WINDOW_BYTES {
+                                UPLOAD_PROGRESS_WINDOW_DELAY
+                            } else {
+                                UPLOAD_ACCOUNTING_MAX_DELAY
+                            };
+                            upload_accounting_flush.arm(TokioInstant::now() + delay);
                         }
                     }
                     #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
@@ -10477,8 +10507,8 @@ where
                     None,
                 )?;
             }
-            _ = upload_coalescing_flush.as_mut(),
-                if refill_waiting || (upload_dispatch_pending && !upload_coalescing_expired) => {
+            _ = upload_coalescing_flush.wait(),
+                if waiting_for_intake => {
                 threshold.restore(&peer_io, threshold::Resume::Deadline, probe)?;
                 // Poll the decoder before dispatch. A cancel or disconnect
                 // that arrived during the pause must precede new reads.
@@ -10511,7 +10541,7 @@ where
                     break;
                 }
             }
-            _ = upload_accounting_flush.as_mut(), if !upload_accounting_batch.is_empty() => {
+            _ = upload_accounting_flush.wait(), if !upload_accounting_batch.is_empty() => {
                 #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
                 if let Some(p) = probe {
                     p.work.notifications.fetch_add(1, Ordering::Relaxed);
@@ -13604,6 +13634,18 @@ mod tests {
         assert!(!batch.add(16 * 1024, UPLOAD_ACCOUNTING_BATCH_BYTES));
         let mut seed_limited_batch = UploadAccountingBatch::default();
         assert!(seed_limited_batch.add(1, 1));
+    }
+
+    #[test]
+    fn upload_progress_window_yields_to_tighter_live_limits() {
+        let mut batch = UploadAccountingBatch::default();
+        for _ in 0..3 {
+            assert!(!batch.add(256 * 1024, UPLOAD_PROGRESS_WINDOW_BYTES));
+        }
+        assert!(batch.add(256 * 1024, UPLOAD_PROGRESS_WINDOW_BYTES));
+        batch.clear();
+        assert!(!batch.add(16 * 1024, UPLOAD_PROGRESS_WINDOW_BYTES));
+        assert!(batch.add(1, 1));
     }
 
     #[test]

@@ -376,12 +376,7 @@ impl TorrentTask {
             ));
         let peer_has = PieceBitmap::new(self.meta.pieces.len());
         let pending_have = PieceBitmap::new(self.meta.pieces.len());
-        let upload_accounting_batch_bytes =
-            if self.seed_ratio_limit.is_some() || self.seed_idle_limit.is_some() {
-                1
-            } else {
-                UPLOAD_ACCOUNTING_BATCH_BYTES
-            };
+        let upload_accounting_batch_bytes = self.upload_accounting_batch_bytes();
         self.active_peers.insert(
             addr,
             PeerHandle {

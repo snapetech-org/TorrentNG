@@ -536,6 +536,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat[label])
     if label in args.refill_wait:
         env["TNG_UPLOAD_REFILL_WAIT"] = "1"
+    if label in args.window_progress:
+        env["TNG_UPLOAD_PROGRESS"] = "window"
     if label in args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
     if label in args.prefetch:
@@ -700,6 +702,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     reuse_prefetch=label in args.reuse_prefetch,
                     refill_wait=label in args.refill_wait, overlap_refill=label in args.overlap_refill,
                     rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
+                    window_progress=label in args.window_progress,
                     next_turn=label in args.next_turn, turn_deadline=label in args.turn_deadline,
                     feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
@@ -827,6 +830,8 @@ def main():
                    help="Collect thread CPU by upload stage on Linux with seed-diagnostics, implies --wake-stats")
     p.add_argument("--wake-stats", action="store_true",
                    help="Diagnostic only, count peer receive wakes and credit retries, implies --drain-stats")
+    p.add_argument("--window-progress", action="append", default=[],
+                   help="TorrentNG label to batch seed progress at 1 MiB or 200 ms per peer")
     p.add_argument("--overlap-refill", action="append", default=[],
                    help="Keep the paced read live while receiving refills in batches for this client")
     p.add_argument("--refill-wait", action="append", default=[],
@@ -945,7 +950,7 @@ def main():
     if set(args.feedback_prefetch) - set(args.hybrid_nowait + args.scatter_nowait):
         p.error("--feedback-prefetch requires --scatter-nowait or --hybrid-nowait on the same client")
     controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
-                  + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait + args.overlap_refill
+                  + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait + args.overlap_refill + args.window_progress
                   + args.demand_prefetch + args.text_reclaim
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch
                   + args.hybrid_nowait + args.one_arena + args.trim_startup + args.lazy_qbit + args.native_api + args.miss_prefetch

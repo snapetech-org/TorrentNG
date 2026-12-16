@@ -29,6 +29,9 @@ impl SeedClock {
             .and_then(|n| u64::try_from(n).ok())
             .map(|n| Duration::from_secs(n.saturating_mul(60)));
     }
+    pub(crate) fn has_limit(&self) -> bool {
+        self.limit.is_some()
+    }
     fn total(&self, start: Option<Instant>) -> Duration {
         self.prior
             .saturating_add(start.map(|s| s.elapsed()).unwrap_or_default())
