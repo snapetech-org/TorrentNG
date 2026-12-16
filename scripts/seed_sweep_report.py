@@ -202,7 +202,10 @@ def report(rows, candidate, labels, repeats, cases):
         tcache = row.get("tcache_count")
         if tcache is not None and (type(tcache) is not int or not 0 <= tcache <= 7 or identity[1] != "torrentngd"):
             raise ValueError("Invalid glibc per-thread cache count")
-        identity += (scatter, *allocator, cache, tcache)
+        lazy_qbit = row.get("lazy_qbit", False)
+        if type(lazy_qbit) is not bool or (lazy_qbit and identity[1] != "torrentngd"):
+            raise ValueError("Invalid deferred qBittorrent route setting")
+        identity += (scatter, *allocator, cache, tcache, lazy_qbit)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]

@@ -233,6 +233,44 @@ fn apply_daemon_guards(app: Router, auth: DaemonAuthGate, limiter: Arc<Semaphore
     )
 }
 
+/// Keep a single guarded compatibility router for both qBit prefixes. In
+/// deferred mode the first matching request builds it once, without I/O.
+/// Select before routing so the original URI, MatchedPath and ConnectInfo
+/// are available to the same layers in either mode.
+fn daemon_routes(
+    core: Router,
+    build_qbit: impl FnOnce() -> Router + Send + Sync + 'static,
+    static_dir: PathBuf,
+    auth: DaemonAuthGate,
+    limiter: Arc<Semaphore>,
+    lazy: bool,
+) -> impl Fn(&str) -> Router + Clone {
+    let guard = move |app: Router| {
+        let files = ServeDir::new(&static_dir)
+            .not_found_service(ServeFile::new(static_dir.join("index.html")));
+        apply_daemon_guards(
+            app.fallback_service(files),
+            auth.clone(),
+            Arc::clone(&limiter),
+        )
+    };
+    let (core, deferred) = if lazy {
+        let core = guard(core);
+        let qbit = std::sync::LazyLock::new(move || guard(build_qbit()));
+        (core, Some(Arc::new(qbit)))
+    } else {
+        (guard(core.merge(build_qbit())), None)
+    };
+    move |path| {
+        if let Some(qbit) = &deferred {
+            if path.starts_with("/api/v2/") || path.starts_with("/api/qb/v2/") {
+                return std::sync::LazyLock::force(qbit).clone();
+            }
+        }
+        core.clone()
+    }
+}
+
 fn install_panic_payload_redacting_hook() {
     use std::io::Write as _;
 
@@ -573,7 +611,6 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     );
     qbit_state.egress_policy = rt_engine::OutboundEgressPolicy::from_config(&config.tracker);
     qbit_state.shutdown = Some(Arc::clone(&shutdown_notify));
-    let qbit_router = rt_api_qbit::router::build_qbit_router(qbit_state);
 
     #[cfg(feature = "compat-transmission")]
     let transmission_router = {
@@ -609,7 +646,6 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     #[cfg(not(feature = "compat-deluge"))]
     let deluge_router = None;
 
-    // Merge into a single axum app
     let static_dir = static_dir();
     let static_index = static_dir.join("index.html");
     if static_index.exists() {
@@ -628,21 +664,24 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
         );
     }
 
-    let app = merge_compatibility_routers(
-        torrentng_api_router.merge(qbit_router),
-        transmission_router,
-        deluge_router,
-    )
-    .fallback_service(ServeDir::new(&static_dir).not_found_service(ServeFile::new(&static_index)));
-    let app = apply_daemon_guards(
-        app,
+    let core =
+        merge_compatibility_routers(torrentng_api_router, transmission_router, deluge_router);
+    let select = daemon_routes(
+        core,
+        move || rt_api_qbit::router::build_qbit_router(qbit_state),
+        static_dir,
         DaemonAuthGate {
             grants,
             api_tokens: Arc::new(config.auth.api_tokens.clone()),
             local_webui_session_token: local_webui_session_token.map(Arc::from),
         },
         Arc::new(Semaphore::new(MAX_CONCURRENT_DAEMON_REQUESTS)),
+        std::env::var("TNG_DAEMON_LAZY_QBIT").as_deref() == Ok("1"),
     );
+    let app = tower::service_fn(move |request: Request<Body>| {
+        let mut router = select(request.uri().path());
+        tower::Service::call(&mut router, request)
+    });
     // One optional reclaim at the end of route construction. Never trim
     // on a request, a transfer or a timer. Other allocators are untouched.
     #[cfg(all(target_os = "linux", target_env = "gnu", feature = "system-allocator"))]
@@ -727,7 +766,7 @@ async fn torrentngd_main(tokio_worker_threads: usize) -> anyhow::Result<()> {
     let mut serve = Box::pin(async move {
         axum::serve(
             listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
+            axum::ServiceExt::into_make_service_with_connect_info::<SocketAddr>(app),
         )
         .with_graceful_shutdown(async move {
             let _ = shutdown_started_rx.await;
@@ -1473,6 +1512,94 @@ mod tests {
             "/ws",
         ] {
             assert!(!daemon_public_path(path), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn qbit_routes_share_guards_and_build_once_across_aliases() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for lazy in [true, false] {
+            let limiter = Arc::new(tokio::sync::Semaphore::new(1));
+            let builds = Arc::new(AtomicUsize::new(0));
+            let track = Arc::clone(&builds);
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("index.html"), "index").unwrap();
+            let select = super::daemon_routes(
+                Router::new().route("/api/v1/local", get(|| async { "local" })),
+                move || {
+                    track.fetch_add(1, Ordering::SeqCst);
+                    rt_api_qbit::router::build_qbit_router(super::QbitState::new())
+                },
+                dir.path().to_owned(),
+                DaemonAuthGate {
+                    grants: Arc::default(),
+                    api_tokens: Arc::new(vec!["test-token".into()]),
+                    local_webui_session_token: None,
+                },
+                Arc::clone(&limiter),
+                lazy,
+            );
+            let request = |path: &str, auth: bool| {
+                let mut r = Request::get(path);
+                if auth {
+                    r = r.header(header::AUTHORIZATION, "Bearer test-token");
+                }
+                select(path).oneshot(r.body(Body::empty()).unwrap())
+            };
+            assert_eq!(
+                request("/api/v1/local", true).await.unwrap().status(),
+                StatusCode::OK
+            );
+            for path in ["/api/v20/status", "/api/qb/v2x/status", "/missing"] {
+                assert_eq!(
+                    request(path, true).await.unwrap().status(),
+                    StatusCode::NOT_FOUND
+                );
+            }
+            assert_eq!(builds.load(Ordering::SeqCst), usize::from(!lazy));
+            let aliases = ["/api/v2/app/version", "/api/qb/v2/app/version"];
+            std::thread::scope(|scope| {
+                for path in aliases {
+                    let f = &select;
+                    scope.spawn(move || f(path));
+                }
+            });
+            for path in aliases {
+                let response = request(path, false).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert!(response.headers().contains_key("x-request-id"));
+                let permit = limiter.acquire().await.unwrap();
+                assert_eq!(
+                    request(path, false).await.unwrap().status(),
+                    StatusCode::SERVICE_UNAVAILABLE
+                );
+                drop(permit);
+                let bad_method = Request::delete(path).body(Body::empty()).unwrap();
+                assert_eq!(
+                    select(path).oneshot(bad_method).await.unwrap().status(),
+                    StatusCode::METHOD_NOT_ALLOWED
+                );
+            }
+            for prefix in ["/api/v2", "/api/qb/v2"] {
+                let private = format!("{prefix}/torrents/info");
+                assert_eq!(
+                    request(&private, false).await.unwrap().status(),
+                    StatusCode::UNAUTHORIZED
+                );
+                assert_eq!(
+                    request(&private, true).await.unwrap().status(),
+                    StatusCode::OK
+                );
+                let missing = request(&format!("{prefix}/unknown"), true).await.unwrap();
+                assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+                assert_eq!(
+                    axum::body::to_bytes(missing.into_body(), 128)
+                        .await
+                        .unwrap(),
+                    "index"
+                );
+            }
+            assert_eq!(builds.load(Ordering::SeqCst), 1);
         }
     }
 
