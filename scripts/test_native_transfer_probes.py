@@ -183,6 +183,24 @@ class TransferProbes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown candidate"):
             live.report(rows, ["old", "new"], 2, candidate="missing")
 
+    def test_steal_counters_only_use_requested_cpus_and_ignore_guest_ticks(self):
+        records = ["cpu 10 20 30 40 50 60 70 80 90 100", "cpu0 1 2 3 4 5 6 7 500",
+                   "cpu1 1 2 3 4 5 6 7 0 99 10", "cpu11 8 7 6 5 4 3 2 17", "ctxt 48"]
+        self.assertEqual(sweep.steal_counters({1, 11}, records), {1: 0, 11: 17})
+        delta = sweep.steal_delta((80, {1: 0, 11: 17}), (300, {1: 0, 11: 19}))
+        self.assertEqual(delta["ticks_by_cpu"], {1: 0, 11: 2})
+        self.assertEqual(delta["elapsed_ns"], 220)
+        self.assertGreater(delta["ticks_per_second"], 0)
+
+    def test_steal_samples_reject_incomplete_or_changing_cpu_sets(self):
+        row = "cpu2 1 2 3 4 5 6 7 9"
+        for lines in ([], [row, row], [row[:-2]], [row[:-1] + "-1"], [row.replace("cpu2", "cpu3")]):
+            with self.assertRaises(ValueError):
+                sweep.steal_counters({2}, lines)
+        for end in ((7, {2: 1}), (9, {2: 0}), (9, {3: 1}), (9, {2: 1, 3: 1})):
+            with self.assertRaises(ValueError):
+                sweep.steal_delta((7, {2: 1}), end)
+
     def test_thread_delta_excludes_reused_ids_and_keeps_signed_residual(self):
         def task(cpu):
             return dict(cpu_ns=cpu, runqueue_ns=cpu, voluntary=cpu, involuntary=0)

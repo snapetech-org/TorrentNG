@@ -85,6 +85,8 @@ def compare(args):
            "--client-cpus", client, "--case", str(case), "--repeats", str(args.repeats),
            "--seed", str(1610600 + case), "--os-counters", "--thread-costs",
            "--request-timings", "--vary-requests"]
+    if args.cpu_steal:
+        cmd.append("--cpu-steal")
     if args.device_counters:
         cmd.append("--device-counters")
     if case == CASES["warm"]:
@@ -110,7 +112,8 @@ def compare(args):
     result = report(rows, candidate, list(paths), args.repeats, [case])
     result.update(build=manifest, hashes=hashes, client_cpus=client, receiver_cpus=receiver,
                   workload=args.workload, tuned=args.tuned, turn_deadline=args.turn_deadline,
-                  compare_wakes=args.compare_wakes, device_counters=args.device_counters)
+                  compare_wakes=args.compare_wakes, device_counters=args.device_counters,
+                  cpu_steal=args.cpu_steal)
     summary = out / "results.json"
     summary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     for metric, values in result["cases"][case].items():
@@ -134,6 +137,8 @@ def main():
     wake.add_argument("--turn-deadline", action="store_true",
                       help="try passing the refill deadline to the next eligible TorrentNG peer")
     parser.add_argument("--tuned", action="store_true", help="apply experimental options to both links")
+    parser.add_argument("--cpu-steal", action="store_true",
+                        help="record VM steal ticks on the daemon CPUs in each raw record")
     parser.add_argument("--device-counters", action="store_true", help="require a matching /proc/diskstats entry")
     args = parser.parse_args()
     if sys.platform != "linux" or not shutil.which("taskset"):

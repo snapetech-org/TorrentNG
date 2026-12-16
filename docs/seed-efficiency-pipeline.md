@@ -885,6 +885,17 @@ on that device. Weighted I/O milliseconds divided by elapsed milliseconds
 estimate average requests in flight, including writes. Do not use these
 device totals as per-daemon attribution.
 
+On a Linux VM, add `--cpu-steal` to the sweep or compact comparison
+to capture steal ticks for the daemon's effective CPU set from
+`/proc/stat` before the transfer and after receiver verification.
+The raw `cpu_steal` record includes ticks per CPU, ticks per second
+and elapsed nanoseconds. Divide the sum by the tick frequency, elapsed
+seconds and CPU count for the fraction of available CPU time withheld
+by the hypervisor. Zero may also mean the host exposes no steal time.
+Use these readings alongside the process and thread counters. They
+cannot attribute a delay to an individual process, correct CPU scores
+or justify dropping slow rounds.
+
 ### Measuring memory with several active torrents
 
 For a Linux comparison of executable layout and allocator settings, run

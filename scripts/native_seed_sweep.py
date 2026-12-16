@@ -64,6 +64,40 @@ def device_sample(path):
         return device_counters((os.major(number), os.minor(number)), rows)
 
 
+def steal_counters(cpus, records):
+    """Linux guest steal ticks per CPU on the daemon's effective affinity."""
+    found = {}
+    for row in records:
+        fields = row.split()
+        if not fields or not re.fullmatch(r"cpu[0-9]+", fields[0]):
+            continue
+        cpu = int(fields[0][3:])
+        if cpu not in cpus:
+            continue
+        if cpu in found or len(fields) < 9 or not fields[8].isdecimal():
+            raise ValueError("Invalid steal counter in /proc/stat")
+        found[cpu] = int(fields[8])
+    if not cpus or found.keys() != set(cpus):
+        raise ValueError("Missing daemon CPU in /proc/stat")
+    return found
+
+
+def steal_sample(pid):
+    with Path("/proc/stat").open() as records:
+        values = steal_counters(os.sched_getaffinity(pid), records)
+    return time.monotonic_ns(), values
+
+
+def steal_delta(before, after):
+    start, left = before
+    end, right = after
+    if end <= start or not left:
+        raise ValueError("Invalid CPU steal interval")
+    ticks = process_delta(left, right)
+    return dict(elapsed_ns=end - start, ticks_per_second=os.sysconf("SC_CLK_TCK"),
+                ticks_by_cpu=ticks)
+
+
 def thread_class(name):
     # Do not persist arbitrary thread names or task IDs.
     if name.startswith("tng-disk-"):
@@ -607,6 +641,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         if args.device_counters:
             device_start = device_sample(folder / label / "download/payload.bin")
             device_time = time.monotonic()
+        if args.cpu_steal:
+            steal_start = steal_sample(pid)
         if peers == 1:
             result = seed.leecher(item["peer_port"], ih, size, folder / "receiver", digest,
                 args.timeout, sample, register_peer=register, rate=rate, window=case["window"],
@@ -617,6 +653,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                 digest, args.timeout, sample, register, rate, case["window"], case["pattern"], request_seed,
                 request_timings=args.request_timings, same_order=case.get("same_order", False),
                 request_burst=case.get("request_burst", 1))
+        steal = steal_delta(steal_start, steal_sample(pid)) if args.cpu_steal else None
         device = None
         if args.device_counters:
             end = device_sample(folder / label / "download/payload.bin")
@@ -681,7 +718,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     wide=label in args.wide, shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
                     nowait=label in args.nowait, resident=label in args.resident, recent=label in args.recent,
                     bytes=result["bytes"], verified=True, fixture_sha256=digest,
-                    full_cpu_ns=full_cpu_ns, full_s=full_elapsed, device=device,
+                    full_cpu_ns=full_cpu_ns, full_s=full_elapsed, device=device, cpu_steal=steal,
                     read_checkpoint_mib=args.read_checkpoint_mib,
                     checkpoint_read_bytes=(result["checkpoint_sample"]["counters"]["read_bytes"]
                                            - start["counters"]["read_bytes"] if args.read_checkpoint_mib else None),
@@ -817,6 +854,8 @@ def main():
     p.add_argument("--client-cpus")
     p.add_argument("--request-timings", action="store_true",
                    help="Collect each peer's request-to-full-response p99, including receiver pacing")
+    p.add_argument("--cpu-steal", action="store_true",
+                   help="Record VM steal ticks over the client CPU set around transfer and verification")
     p.add_argument("--device-counters", action="store_true",
                    help="Bracket transfer and receiver verification with filesystem device totals on Linux")
     p.add_argument("--os-counters", action="store_true",

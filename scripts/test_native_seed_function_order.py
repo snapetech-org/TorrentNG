@@ -654,9 +654,10 @@ class LocalComparisonTests(unittest.TestCase):
     def test_same_link_wake_trial_requires_both_the_hash_and_the_selected_mode(self):
         from argparse import Namespace
         args = Namespace(build=self.root, workload="capped", rtorrent=None, tuned=True, repeats=1,
-                         device_counters=False, turn_deadline=False)
+                         device_counters=False, turn_deadline=False, cpu_steal=True)
 
         def fake_sweep(cmd, check):
+            self.assertEqual(cmd.count("--cpu-steal"), 1)
             self.assertEqual(cmd[cmd.index("--turn-deadline") + 1], "deadline")
             self.assertEqual(cmd[cmd.index("--next-turn") + 1], "selective")
             copies = [Path(opt.split(":", 1)[1]) for opt in cmd if "=torrentngd:" in opt]
@@ -689,7 +690,8 @@ class LocalComparisonTests(unittest.TestCase):
     def test_reject_changed_copy_or_row_and_keep_failed_run(self):
         from argparse import Namespace
         args = Namespace(build=self.root, workload="short", rtorrent=None, tuned=False,
-                         repeats=1, output=self.root / "trial", device_counters=False, turn_deadline=False, compare_wakes=None)
+                         repeats=1, output=self.root / "trial", device_counters=False, turn_deadline=False,
+                         compare_wakes=None, cpu_steal=False)
         def fake_sweep(cmd, check):
             for label in ("compact", "ordinary"):
                 arg = next(s for s in cmd if s.startswith(label + "="))
