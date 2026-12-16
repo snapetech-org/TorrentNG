@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use crate::transfer::coords::{ConnectionId, TorrentKey};
 use crate::transfer::rate::{Grant, RatePeerId, RateTree, UploadPacing, CHANGE_ONLY_WAKE};
 use crate::transfer::shared_upload::SharedUploadService;
-use crate::transfer::upload_scheduler::UploadReadLimits;
+use crate::transfer::upload_scheduler::{UploadReadLimits, UPLOAD_GROUP_BLOCKS};
 
 /// Base per-peer share of the aggregate request budget.
 const SOURCE_REQUESTS_PER_PEER_SLOT: usize = 128;
@@ -1041,6 +1041,9 @@ struct TurnDeadline {
     policy: u64,
     blocks: usize,
     until: u64,
+    // Storage can split a wide rate turn at the regular scatter width.
+    // Use the same debited bucket snapshot for both funding times.
+    regular_until: u64,
 }
 
 #[derive(Default)]
@@ -1063,14 +1066,22 @@ impl TurnSignal {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()?;
-        // A short request or partially funded prefix can run earlier.
-        // Never make either wait for an entire automatic turn.
-        (hint.policy == policy
-            && lengths
-                .get(..hint.blocks)?
-                .iter()
-                .all(|&len| len == rt_piece_picker::MAX_BLOCK_SIZE))
-        .then_some(hint.until)
+        if hint.policy != policy {
+            return None;
+        }
+        // A full regular group can run earlier than a wide turn. Short
+        // tails and mixed lengths still retry the tree immediately.
+        let (blocks, until) =
+            if lengths.len() == UPLOAD_GROUP_BLOCKS && hint.blocks > UPLOAD_GROUP_BLOCKS {
+                (UPLOAD_GROUP_BLOCKS, hint.regular_until)
+            } else {
+                (hint.blocks, hint.until)
+            };
+        lengths
+            .get(..blocks)?
+            .iter()
+            .all(|&len| len == rt_piece_picker::MAX_BLOCK_SIZE)
+            .then_some(until)
     }
 }
 
@@ -1174,13 +1185,22 @@ impl HierarchicalRateService {
         }
         if self.turn_signals.is_some() && pacing == UploadPacing::Auto {
             if let Some((demand, blocks)) = tree.next_parked_turn(peer) {
-                let hint = self.turn_deadline.map(|timing| TurnDeadline {
-                    policy: self.changed.generation(),
-                    blocks,
-                    until: match timing {
+                let hint = self.turn_deadline.map(|timing| {
+                    let funded_at = |blocks| match timing {
                         TurnTiming::Single => tree.next_turn_funded_at(peer.torrent, blocks),
                         TurnTiming::Round => tree.next_round_funded_at(peer.torrent, blocks),
-                    },
+                    };
+                    let until = funded_at(blocks);
+                    TurnDeadline {
+                        policy: self.changed.generation(),
+                        blocks,
+                        until,
+                        regular_until: if blocks > UPLOAD_GROUP_BLOCKS {
+                            funded_at(UPLOAD_GROUP_BLOCKS)
+                        } else {
+                            until
+                        },
+                    }
                 });
                 return GrantWake::Next(demand, hint);
             }
@@ -1726,6 +1746,7 @@ mod tests {
                 policy: 3,
                 blocks: 8,
                 until: 42,
+                regular_until: 42,
             })
         };
         signal.send(hint());
@@ -1741,9 +1762,41 @@ mod tests {
         assert_eq!(signal.take_deadline(3, &partial), None);
     }
 
+    #[test]
+    fn wide_hint_accepts_only_complete_regular_or_wide_turns() {
+        let signal = TurnSignal::default();
+        let read = |lengths: &[u32], policy| {
+            signal.send(Some(TurnDeadline {
+                blocks: 16,
+                policy: 3,
+                until: 41,
+                regular_until: 17,
+            }));
+            let first = signal.take_deadline(policy, lengths);
+            assert_eq!(signal.take_deadline(3, &[16384; 8]), None);
+            first
+        };
+        assert_eq!(read(&[16384; 16], 3), Some(41));
+        assert_eq!(read(&[16384; 8], 3), Some(17));
+        assert_eq!(read(&[16384; 8], 4), None);
+        for count in [0, 1, 7, 9, 15] {
+            assert_eq!(read(&[16384; 16][..count], 3), None);
+        }
+        let mut mixed = [16384; 8];
+        mixed[3] = 8192;
+        assert_eq!(read(&mixed, 3), None);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn funding_handoff_skips_one_retry_but_never_grants_or_delays_interrupts() {
+        for width in [UPLOAD_GROUP_BLOCKS, 2 * UPLOAD_GROUP_BLOCKS] {
+            check_funding_handoff(width).await;
+        }
+    }
+
+    async fn check_funding_handoff(width: usize) {
         use crate::upload_probe::UploadProbe;
+        let batch = &([16384; 16])[..width];
         for timing in [TurnTiming::Single, TurnTiming::Round] {
             for event in ["deadline", "cancel", "unlimit", "refund", "remove"] {
                 let mut budget = GlobalNetworkBudget::new(4, None, None);
@@ -1775,14 +1828,14 @@ mod tests {
                 let mut first = Box::pin(budget.acquire_upload_batch(a, &[16384; 16], &cancel, 0));
                 let mut next = Box::pin(budget.acquire_upload_batch_observed(
                     b,
-                    &[16384; 16],
+                    batch,
                     &cancel,
                     0,
                     Some(&probe),
                 ));
                 assert!(futures::poll!(&mut first).is_pending());
                 assert!(futures::poll!(&mut next).is_pending());
-                let mut last = Box::pin(budget.acquire_upload_batch(c, &[16384; 16], &cancel, 0));
+                let mut last = Box::pin(budget.acquire_upload_batch(c, batch, &cancel, 0));
                 if timing == TurnTiming::Round {
                     assert!(futures::poll!(&mut last).is_pending());
                 }
@@ -1799,7 +1852,8 @@ mod tests {
                     "unlimit" => budget.set_upload_limit(None),
                     "remove" => budget.upload_tree.remove_peer(b),
                     "deadline" => {
-                        tokio::time::advance(Duration::from_millis(12)).await;
+                        // Check just before one turn's worth of credit accrues.
+                        tokio::time::advance(Duration::from_millis(width as u64 * 3 / 4)).await;
                         assert!(futures::poll!(&mut next).is_pending());
                     }
                     _ => {}
@@ -1815,14 +1869,20 @@ mod tests {
                     let expected = if event == "unlimit" && timing == TurnTiming::Round {
                         16384
                     } else {
-                        1 << 18
+                        width as u64 * 16384
                     };
                     assert_eq!(result.unwrap().unwrap().bytes(), expected, "{event}");
                     assert_eq!(probe.retries.load(Ordering::Relaxed), 1);
                 }
                 if event == "deadline" {
-                    let lower = if timing == TurnTiming::Round { 29 } else { 14 };
-                    assert!(now.elapsed() >= Duration::from_millis(lower));
+                    let turns = if timing == TurnTiming::Round { 2 } else { 1 };
+                    let due = Duration::from_nanos(width as u64 * turns * 1_000_000_000 / 1024);
+                    // The first timer and this timer each round to Tokio ticks.
+                    assert!(
+                        now.elapsed().abs_diff(due) < Duration::from_millis(3),
+                        "width {width} waited {:?}, expected {due:?}",
+                        now.elapsed()
+                    );
                     assert_eq!(probe.deadlines.load(Ordering::Relaxed), 1);
                 } else {
                     assert_eq!(now.elapsed(), Duration::ZERO, "{event}");

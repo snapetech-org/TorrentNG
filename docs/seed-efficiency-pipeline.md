@@ -397,9 +397,12 @@ deadline support. Older daemons ignore the setting.
 
 In a small, automatically paced swarm, a grant can pass the earliest
 time that the two rate buckets could fund another complete group to
-the next waiting peer. The hint holds no credit or file handle. Short
-groups, ambiguous waiters, a changed policy and expired deadlines use
-normal admission. A refund, peer change, limit update or cancellation
+the next waiting peer. The hint holds no credit or file handle. Both
+`deadline` and `round` account for storage splitting a wide 16-block
+turn into eight full blocks. The scheduler calculates both funding
+times from the same remaining credit. Short tails, mixed block sizes,
+ambiguous waiters, a changed policy and expired deadlines use normal
+admission. A refund, peer change, limit update or cancellation
 can interrupt the wait. The next peer must still obtain a fresh grant
 for its actual requests.
 
