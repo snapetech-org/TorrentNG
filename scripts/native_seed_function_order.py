@@ -96,11 +96,25 @@ def train(pgo_profile, repo, output, target, corpus, bolt, merge_fdata, client_c
     return order
 
 
+def instrumentation_driver(bolt_path):
+    """Use the installed LLVM tree when a versioned symlink hides its runtime."""
+    driver = Path(bolt_path)
+    if driver.is_symlink():
+        actual = driver.resolve()
+        runtime = Path("lib/libbolt_rt_instr.a")
+        # BOLT finds the runtime relative to argv[0]. Leave wrappers and
+        # working installations alone, including tools in separate packages.
+        if (actual.name == "llvm-bolt" and (actual.parent.parent / runtime).is_file()
+                and not (driver.absolute().parent.parent / runtime).is_file()):
+            return str(actual)
+    return bolt_path
+
+
 def collect_profile(run, binary, output, workloads, bolt_path, merge_path, client_cpus, bolt_args=(), probe_args=()):
     raw = output / "raw"
     raw.mkdir()
     instrumented = output / "torrentngd.instrumented"
-    run([bolt_path, binary, *bolt_args, "-instrument", "-o", instrumented,
+    run([instrumentation_driver(bolt_path), binary, *bolt_args, "-instrument", "-o", instrumented,
          "-instrumentation-file=" + str(raw / "profile.fdata"),
          "-instrumentation-file-append-pid", "-instrumentation-binpath=" + str(instrumented)])
     for index, workload in enumerate(workloads):

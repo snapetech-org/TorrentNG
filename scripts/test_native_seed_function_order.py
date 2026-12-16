@@ -55,6 +55,25 @@ class FunctionOrderTests(unittest.TestCase):
                 patch.object(layout, "command", return_value=symbols):
             return layout.validate(self.order, self.root, self.root / "pgo.profdata", build_manifest, features, optimization_level)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux layout tooling")
+    def test_versioned_driver_finds_its_own_instrumentation_runtime(self):
+        prefix = self.root / "llvm-19"
+        target = prefix / "bin/llvm-bolt"
+        alias = self.root / "bin/llvm-bolt-19"
+        for path in (target, alias):
+            path.parent.mkdir(parents=True)
+        target.touch()
+        alias.symlink_to(Path("../llvm-19/bin/llvm-bolt"))
+        self.assertEqual(layout.instrumentation_driver(str(alias)), str(alias))
+        library = prefix / "lib/libbolt_rt_instr.a"
+        library.parent.mkdir()
+        library.touch()
+        self.assertEqual(layout.instrumentation_driver(str(alias)), str(target.resolve()))
+        self.assertEqual(layout.instrumentation_driver(str(self.bolt)), str(self.bolt))
+        (self.root / "lib").mkdir()
+        (self.root / "lib/libbolt_rt_instr.a").touch()
+        self.assertEqual(layout.instrumentation_driver(str(alias)), str(alias))
+
     def test_exploratory_pair_filters_only_exact_defined_text_symbols(self):
         self.generate()
         names, info = pair.select(self.order, "0001 T warm\n0002 D hot\n0005 t hot_extra")
