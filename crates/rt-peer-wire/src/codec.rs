@@ -143,7 +143,8 @@ impl PeerCodec {
             return 0;
         }
         let mut used = 0;
-        for frame in src.chunks_exact(REQUEST_BYTES).take(limit) {
+        let (frames, _) = src.as_chunks::<REQUEST_BYTES>();
+        for frame in frames.iter().take(limit) {
             if !frame.starts_with(&[0, 0, 0, 13, 6]) {
                 break;
             }
