@@ -554,6 +554,59 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
+    #[tokio::test]
+    async fn independently_mounted_aliases_share_one_multipart_limit() {
+        use super::{qbit_router_factory, QbitMount, MAX_QBIT_LARGE_BODY_REQUESTS};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::Poll;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = rt_config::Config::default();
+        config.daemon.session_dir = temp.path().join("session");
+        config.storage.download_dir = temp.path().join("downloads");
+        config.network.listen_port = 0;
+        config.dht.enabled = false;
+        let registry = Arc::new(tokio::sync::RwLock::new(rt_session::SessionRegistry::new()));
+        let engine = rt_engine::Engine::start(Arc::new(config), Arc::clone(&registry))
+            .await
+            .unwrap();
+        let factory = qbit_router_factory(AppState::with_engine(registry, engine.clone()));
+        let primary = factory(QbitMount::Standard);
+        let alias = factory.clone()(QbitMount::Prefixed);
+
+        // A pending stream holds its permit without consuming memory. Observe
+        // the first body poll directly so this test needs no timeout or sleep.
+        let post = |router: axum::Router, uri: &str| {
+            let started = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&started);
+            let stream = futures::stream::poll_fn(move |_| {
+                flag.store(true, Ordering::SeqCst);
+                Poll::<Option<Result<axum::body::Bytes, std::io::Error>>>::Pending
+            });
+            let req = Request::post(uri)
+                .header("content-type", "multipart/form-data; boundary=limit")
+                .body(Body::from_stream(stream))
+                .unwrap();
+            (Box::pin(router.oneshot(req)), started)
+        };
+        let mut active = Vec::new();
+        for _ in 0..MAX_QBIT_LARGE_BODY_REQUESTS {
+            let (mut call, started) = post(primary.clone(), "/api/v2/torrents/add");
+            assert!(futures::poll!(&mut call).is_pending());
+            assert!(started.load(Ordering::SeqCst));
+            active.push(call);
+        }
+        let (mut waiting, started) = post(alias, "/api/qb/v2/torrents/add");
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert!(!started.load(Ordering::SeqCst));
+        drop(active.pop().unwrap());
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert!(started.load(Ordering::SeqCst));
+        drop(waiting);
+        drop(active);
+        engine.shutdown().await;
+    }
+
     #[test]
     fn qbit_public_auth_paths_are_exact() {
         for path in [
