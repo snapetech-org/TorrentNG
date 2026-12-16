@@ -57,7 +57,7 @@ class SchedulingComparison(unittest.TestCase):
                     turns.summarize(bad, "same", round_progress=True)
 
     def test_rejects_systematic_treatment_changes_and_order_bias(self):
-        for mutation in (dict(window_progress=True), dict(turn_round=True),
+        for mutation in (dict(window_progress=True), dict(turn_round=True), dict(turn_batch=True),
                          dict(turn_deadline=True), dict(text_reclaim=True), dict(binary_sha256="wrong"),
                          dict(overlap_refill=False), dict(next_turn=False)):
             rows = trial_rows("same")

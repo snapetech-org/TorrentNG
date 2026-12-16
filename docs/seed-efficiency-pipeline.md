@@ -359,10 +359,13 @@ python3 scripts/compare_compact_seed.py target/my-packed-build --baseline \
 ```
 
 Here `selective` and `reference` use `next`. The memory checks apply
-to `compact`, which uses `round` or, with `--candidate-wake deadline`,
-a single refill deadline. Use a current build that implements the
-selected timing at the requested width. The runner checks the binary
-hash and process settings. It cannot detect a daemon ignoring a flag.
+to `compact`. Use `--candidate-wake round` for a shared refill,
+`--candidate-wake deadline` for a single refill deadline or
+`--candidate-wake batch --group-blocks 8` for immediate admission of
+eligible followers. The runner checks the binary hash and process
+settings. It cannot detect a daemon ignoring a flag. In a separate
+`--wake-stats` run, check that `grant_followers` is positive for a
+busy capped batch trial. Older daemons omit this counter.
 The `runtime_by_client` field records each launch profile. Compare both
 paired CPU ratios and `aggregate_cpu_s_gib`, which divides total payload
 CPU by total delivered GiB and includes costly outliers. Repeat with
@@ -501,6 +504,7 @@ corresponding switches. The sweep records the requested environment
 and digest, so an older daemon that ignores a switch is unsuitable.
 
 - `--turn-round LABEL` selects `TNG_UPLOAD_TURN_WAKE=round`. Under automatic pacing, a grant can pass the next full-size waiter a later funding time when at least two peers are parked. Up to three turns share a refill. The hint adds at most 31.25 ms to the single-turn deadline and leaves funded work alone. The handoff still requires at most four registered peers, per-peer fairness, cancellation and both rate checks. This changes when to wake, with no advance reservation of tokens or payload.
+- `--turn-batch LABEL` selects `TNG_UPLOAD_TURN_WAKE=batch`. It shares the refill deadline above. Once a full eight-block grant succeeds, the scheduler may fund up to two more requests under the same rate-tree lock. Each must be the next eligible parked owner of exactly eight full blocks. Outstanding timers, mixed ownership or a short request stop this pass. Each peer keeps its own reservation. Cancellation before collection returns unused credit. Peer removal invalidates that reservation. This mode changes no defaults. The stall, trace and refill controls accept `--turn-batch` without a label.
 - `--window-progress LABEL` selects `TNG_UPLOAD_PROGRESS=window`. Complete plaintext v1 TCP seeds can report at 1 MiB or 200 ms per peer. Incomplete, encrypted and other connections retain 64 KiB or 25 ms. A time limit keeps the original threshold. Ratio and idle limits require immediate accounting. Each send updates the pending counter, and the task drains pending bytes on limit changes and disconnects. A scheduled reporting deadline can still be delayed by a busy runtime.
 
 For the combined comparison, run the same four rounds on each of two

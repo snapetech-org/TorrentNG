@@ -41,14 +41,18 @@ def check_refill_order(rows, labels, repeats, seed):
 
 
 def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progress=False,
-                   turn_round=False, window_progress=False, group_blocks=16):
+                   turn_round=False, window_progress=False, group_blocks=16, turn_batch=False):
     kind = "rtorrent" if label == "rt" else "torrentngd"
     options = ["--client", f"{label}={kind}:{exe}"]
     turn_round = turn_round or round_progress
     window_progress = window_progress or round_progress
     if (turn_round or window_progress) and (kind != "torrentngd" or turn_deadline or not tuned):
         raise ValueError("Round and progress trials require tuned TorrentNG without a single-turn deadline")
-    if turn_round:
+    if turn_batch:
+        if not tuned or kind != "torrentngd" or turn_round or turn_deadline or group_blocks != 8:
+            raise ValueError("Batch trials require a tuned eight-block TorrentNG control")
+        options.extend(["--turn-batch", label])
+    elif turn_round:
         options.extend(["--turn-round", label])
     elif turn_deadline and kind == "torrentngd":
         options.extend(["--turn-deadline", label])
@@ -123,8 +127,10 @@ def compare(args):
     max_ratio = getattr(args, "max_pss_ratio", None)
     reference = getattr(args, "reference_build", None)
     wake = getattr(args, "candidate_wake", None)
-    if wake is not None and (reference is None or wake not in ("round", "deadline")):
-        raise ValueError("--candidate-wake needs --reference-build and either round or deadline")
+    if wake is not None and (reference is None or wake not in ("round", "deadline", "batch")):
+        raise ValueError("--candidate-wake needs --reference-build and round, deadline or batch")
+    if wake == "batch" and group_blocks != 8:
+        raise ValueError("--candidate-wake batch requires --group-blocks 8")
     max_build_ratio = getattr(args, "max_build_ratio", None)
     if reference is not None and not baseline:
         raise ValueError("--reference-build requires --baseline")
@@ -220,6 +226,7 @@ def compare(args):
             tuned = args.tuned or (baseline and label in profiled_labels)
             cmd.extend(client_options(label, exe, case, tuned, deadline,
                                       round_progress=args.round_progress and label != "rt",
+                                      turn_batch=label == "compact" and wake == "batch",
                                       turn_round=label in ("round", "pack") or (label == "compact" and wake == "round"),
                                       window_progress=label in ("window", "pack"), group_blocks=group_blocks))
             if baseline and tuned and case != CASES["warm"]:
@@ -243,6 +250,7 @@ def compare(args):
         selective = native and (profiled or args.tuned or deadline or row["client"] == "selective")
         shared = combined or row["client"] in ("round", "pack") or candidate_wake == "round"
         if (row.get("turn_round", False) is not shared
+                or row.get("turn_batch", False) is not (candidate_wake == "batch")
                 or row.get("window_progress", False) is not (combined or row["client"] in ("window", "pack"))
                 or row.get("turn_deadline", False) is not deadline or row.get("next_turn", False) is not selective):
             raise ValueError("Unexpected wake mode or progress policy in compact comparison")
@@ -306,7 +314,7 @@ def main():
     parser.add_argument("--group-blocks", type=int, choices=(8, 16), help="storage and receive group size for --baseline")
     parser.add_argument("--reference-build", type=Path,
                         help="replace the stock arm with a saved packed build on the same --baseline profile")
-    parser.add_argument("--candidate-wake", choices=("round", "deadline"),
+    parser.add_argument("--candidate-wake", choices=("round", "deadline", "batch"),
                         help="with --baseline and --reference-build, replace ordinary with a selective "
                              "control on the same packed file and change only compact's wake mode")
     parser.add_argument("--max-build-ratio", type=float,

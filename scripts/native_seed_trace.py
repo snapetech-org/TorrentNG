@@ -295,7 +295,8 @@ def trial(args, root):
     if args.seed_slots:
         env["TNG_UPLOAD_SEED_SLOTS"] = "auto"
     if args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = "round" if args.turn_round else ("deadline" if args.turn_deadline else "next")
+        env["TNG_UPLOAD_TURN_WAKE"] = ("batch" if args.turn_batch else "round" if args.turn_round
+                                       else "deadline" if args.turn_deadline else "next")
     if args.recent:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "recent"
     if args.resident:
@@ -382,7 +383,7 @@ def trial(args, root):
                     seed_slots=args.seed_slots, share=args.share, paced=args.pace, fair=args.fair, unpaced=args.unpaced, resident=args.resident,
                     cancel_every=args.cancel_every, peers=rows,
                     recent=args.recent, spread_pieces=args.spread_pieces,
-                    next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
+                    next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch, drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
                         refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, window_progress=args.window_progress, rcvlowat=args.rcvlowat,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads, process=counters, wide=args.wide,
@@ -431,6 +432,8 @@ def main():
     p.add_argument("--seed-slots", action="store_true",
                    help="Allow up to eight seed slots when the shared limit funds them")
     turns = p.add_mutually_exclusive_group()
+    turns.add_argument("--turn-batch", action="store_true",
+                       help="Fund eligible parked eight-block requests in the same pass")
     turns.add_argument("--turn-round", action="store_true",
                        help="Allow up to three parked upload turns to share one refill")
     turns.add_argument("--turn-deadline", action="store_true",
@@ -464,7 +467,7 @@ def main():
     pacing.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
     p.add_argument("--timeout", type=int, default=60)
     a = p.parse_args()
-    a.next_turn |= a.turn_deadline or a.turn_round
+    a.next_turn |= a.turn_deadline or a.turn_round or a.turn_batch
     if a.rcvlowat and a.refill_wait:
         p.error("A TCP threshold conflicts with --refill-wait")
     if a.label is not None and not re.fullmatch(r"[a-zA-Z0-9_-]+", a.label):

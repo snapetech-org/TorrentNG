@@ -493,6 +493,17 @@ def wake_totals(lines, peers):
     totals = dict.fromkeys(fields, 0)
     count = 0
     for v in upload_events(lines, "wake"):
+        # Earlier daemons omit this field. Do not imply a measured zero.
+        if "grant_followers" in v:
+            if not count:
+                totals["grant_followers"] = 0
+            if ("grant_followers" not in totals or type(v["grant_followers"]) is not int
+                    or type(v.get("grant_requests")) is not int
+                    or not 0 <= v["grant_followers"] <= 2 * v["grant_requests"]):
+                raise ValueError("Inconsistent batched upload grant counters")
+            totals["grant_followers"] += v["grant_followers"]
+        elif "grant_followers" in totals:
+            raise ValueError("Missing batched upload grant counters")
         if (any(type(v.get(k)) is not int or v[k] < 0 for k in fields)
                 or not 0 < v["grant_requests"] or not v["receive_polls"]
                 or v["grant_requests"] < v["grant_waits"]
@@ -608,7 +619,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
     if label in args.scatter:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter[label])
     if label in args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = ("round" if label in args.turn_round else
+        env["TNG_UPLOAD_TURN_WAKE"] = ("batch" if label in args.turn_batch else
+                                       "round" if label in args.turn_round else
                                        "deadline" if label in args.turn_deadline else "next")
     if label in args.pace:
         env["TNG_UPLOAD_PACED_BATCH"] = "1"
@@ -729,7 +741,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
                     window_progress=label in args.window_progress,
                     next_turn=label in args.next_turn, turn_deadline=label in args.turn_deadline,
-                    turn_round=label in args.turn_round,
+                    turn_round=label in args.turn_round, turn_batch=label in args.turn_batch,
                     feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
@@ -901,6 +913,8 @@ def main():
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
                    help="Set a named TorrentNG client's scattered read group size to 0, 2, 4, 8 or 16")
     p.add_argument("--wide", action="append", default=[], help="Allow 16-block groups for a named TorrentNG client")
+    p.add_argument("--turn-batch", action="append", default=[],
+                   help="Fund up to two parked eight-block turns in the same rate-tree pass")
     p.add_argument("--turn-round", action="append", default=[],
                    help="TorrentNG label to let up to three parked turns share one refill")
     p.add_argument("--turn-deadline", action="append", default=[],
@@ -957,10 +971,10 @@ def main():
         p.error("Choose only one of --hybrid-nowait, --scatter-nowait, --retained, --recent, --resident, --nowait per client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
-    if (set(args.next_turn) & set(args.turn_deadline + args.turn_round)
-            or set(args.turn_deadline) & set(args.turn_round)):
-        p.error("Choose one of --next-turn, --turn-round and --turn-deadline per client")
-    args.next_turn.extend(args.turn_deadline + args.turn_round)
+    turns = args.next_turn + args.turn_deadline + args.turn_round + args.turn_batch
+    if len(set(turns)) != len(turns):
+        p.error("Choose one of --next-turn, --turn-round, --turn-deadline and --turn-batch per client")
+    args.next_turn = turns
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
     if set(args.overlap_refill) & set(args.refill_wait + args.pace + args.fair + args.wide):

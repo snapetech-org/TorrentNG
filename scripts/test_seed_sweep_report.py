@@ -288,6 +288,24 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_turn_batch_is_distinct_from_single_turn_deadlines(self):
+        rows = sample()
+        for r in rows:
+            if r["client"] == "new":
+                r.update(next_turn=True, turn_batch=True)
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(next_turn=False), dict(turn_batch=1), dict(turn_deadline=True), dict(turn_round=True),
+                       dict(kind="rtorrent"), dict(paced=True)):
+            broken = copy.deepcopy(rows)
+            for r in broken:
+                if r["client"] == "new":
+                    r.update(change)
+            with self.assertRaisesRegex(ValueError, "Selective turn"):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+        del next(r for r in rows if r["client"] == "new")["turn_batch"]
+        with self.assertRaisesRegex(ValueError, "Client changed"):
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_turn_round_is_distinct_from_single_turn_deadlines(self):
         rows = sample()
         for r in rows:
@@ -505,6 +523,13 @@ class SweepReport(unittest.TestCase):
         text = "torrentng::upload_drain: upload_wake_summary " + " ".join(
             f"{k}={v}" for k, v in fields.items() if k != "message")
         self.assertEqual(probe.wake_totals([text], 1), probe.wake_totals([row], 1))
+        batch = event(grant_followers=2)
+        self.assertEqual(probe.wake_totals([batch, batch], 2)["grant_followers"], 4)
+        self.assertNotIn("grant_followers", probe.wake_totals([row], 1))
+        for sequence in ([row, batch], [batch, row], [event(grant_followers=True)],
+                         [event(grant_followers=-1)], [event(grant_followers=7)]):
+            with self.assertRaises(ValueError):
+                probe.wake_totals(sequence, len(sequence))
         for bad in (dict(receive_wakes=-1), dict(grant_waits=4), dict(grant_retries=2),
                     dict(grant_retries=6), dict(lowat_ready=True), dict(lowat_expired=0),
                     dict(receive_polls=0), dict(lowat_unsupported=2), dict(message="upload_drain_summary")):

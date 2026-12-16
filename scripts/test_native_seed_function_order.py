@@ -837,12 +837,22 @@ class LocalComparisonTests(unittest.TestCase):
         with patch.object(compare.os, "sched_getaffinity", return_value={0, 1}), \
                 patch.object(compare, "find_spec", return_value=True), \
                 patch.object(compare.subprocess, "run", side_effect=drift):
-            for wake in ("round", "deadline"):
+            for wake in ("round", "deadline", "batch"):
                 args.candidate_wake = wake
                 for wrong in ("selective", "compact", "reference"):
                     args.output = self.root / (wake + wrong)
                     with self.subTest(wake=wake, wrong=wrong), self.assertRaisesRegex(ValueError, "runtime profile"):
                         compare.compare(args)
+
+    def test_batch_is_only_a_tuned_eight_block_upload_policy(self):
+        options = compare.client_options("compact", "daemon", 17, True, turn_batch=True, group_blocks=8)
+        self.assertEqual(options[2:4], ["--turn-batch", "compact"])
+        self.assertNotIn("--next-turn", options)
+        for changes in (dict(turn_round=True), dict(turn_deadline=True), dict(group_blocks=16),
+                        dict(tuned=False), dict(label="rt")):
+            args = dict(label="compact", exe="daemon", case=17, tuned=True, turn_batch=True, group_blocks=8)
+            with self.assertRaisesRegex(ValueError, "Batch trials"):
+                compare.client_options(**{**args, **changes})
 
     def test_aggregate_cpu_counts_expensive_runs(self):
         rows = [dict(client="compact", cpu_ns=n*10**9, bytes=1 << 30) for n in (1, 1, 10)]
