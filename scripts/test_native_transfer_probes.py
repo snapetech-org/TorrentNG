@@ -20,12 +20,38 @@ import native_download_window_probe as download
 import native_seed_trace as trace
 import native_seed_sweep as sweep
 import native_seed_stall as stall
+import native_seed_refill_control as refill
 import seed_trace_report as live
 import seed_phase_pages as pages
 import seed_phase_symbols as symbols
 
 
 class TransferProbes(unittest.TestCase):
+    def test_split_refill_rejects_valid_bytes_from_unsent_half(self):
+        sent = []
+        peer = SimpleNamespace(sendall=sent.append)
+        half = refill.WINDOW // 2
+        block = refill.seed.BLOCK
+        reply = struct.pack(">BII", 7, 0, half * block) + bytes(block)
+        with patch.object(trace, "read_message", return_value=reply):
+            with self.assertRaisesRegex(ValueError, "Unsolicited"):
+                refill.exercise(peer, bytes(refill.SIZE), time.monotonic() + 10, split_refill=True)
+        self.assertEqual(sent, [b"".join(trace.request(i) for i in range(half))])
+
+    def test_split_refill_allows_out_of_order_replies_after_second_burst(self):
+        sent = []
+        peer = SimpleNamespace(sendall=sent.append)
+        half = refill.WINDOW // 2
+        block = refill.seed.BLOCK
+        replies = [struct.pack(">BII", 7, 0, index * block) + bytes(block) for index in (1, half, 1)]
+        with patch.object(trace, "read_message", side_effect=replies):
+            with self.assertRaisesRegex(ValueError, "repeated"):
+                refill.exercise(peer, bytes(refill.SIZE), time.monotonic() + 10, split_refill=True)
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(sent[1], b"".join(trace.request(i) for i in range(half, refill.WINDOW - 1))
+                         + trace.request(refill.SERIAL_START))
+        self.assertEqual(sent[2], trace.request(refill.SERIAL_START, cancel=True))
+
     def test_stall_requires_the_matching_servers_transmit_queue(self):
         client = SimpleNamespace(getsockname=lambda: ("127.0.0.1", 0xb),
                                  getpeername=lambda: ("127.0.0.1", 0xc))

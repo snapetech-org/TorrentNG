@@ -34,6 +34,8 @@ def trial(root, args):
     size = 16 * trace.MIB
     _, torrent, ih, digest = seed.make_fixture(root / "fixture", size, args.seed)
     env = {} if args.no_stats else {"RUST_LOG": "warn,torrentng::upload_drain=debug"}
+    if args.next_turn:
+        env["TNG_UPLOAD_TURN_WAKE"] = "next"
     if args.handoff:
         env["TNG_UPLOAD_HANDOFF"] = args.handoff
     if args.drain:
@@ -44,6 +46,8 @@ def trial(root, args):
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
     if args.refill_wait:
         env["TNG_UPLOAD_REFILL_WAIT"] = "1"
+    if args.demand_prefetch:
+        env["TNG_STORAGE_SCATTER_PREFETCH"] = "demand"
     if args.miss_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "miss"
     if args.hybrid_nowait:
@@ -99,6 +103,7 @@ def trial(root, args):
                 if hashlib.sha256(output.read()).hexdigest() != digest or not fast["verified"]:
                     raise RuntimeError("File digest mismatch")
             result = dict(drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
+                        next_turn=args.next_turn, demand_prefetch=args.demand_prefetch,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
                         refill_wait=args.refill_wait, rcvlowat=args.rcvlowat, limit=args.limit, seed=args.seed, verified=True,
                         fixture_sha256=digest, binary_sha256=daemon["binary_sha256"], per_receiver=size,
@@ -111,7 +116,7 @@ def trial(root, args):
             storage_delta(daemon)
             with Path(daemon["log"].name).open(encoding="utf8", errors="replace") as log:
                 result["drain_stats"] = drain_totals(log, 2, size)
-                if args.rcvlowat is not None:
+                if args.rcvlowat is not None or args.next_turn:
                     log.seek(0)
                     result["wake_stats"] = wake_totals(log, 2)
         return result
@@ -142,11 +147,17 @@ if __name__ == "__main__":
     receive = parser.add_mutually_exclusive_group()
     receive.add_argument("--rcvlowat", type=int, choices=(4, 8))
     receive.add_argument("--refill-wait", action="store_true")
-    parser.add_argument("--miss-prefetch", action="store_true")
+    parser.add_argument("--next-turn", action="store_true",
+                        help="Wake only the next eligible waiter under shared pacing")
+    prefetch = parser.add_mutually_exclusive_group()
+    prefetch.add_argument("--miss-prefetch", action="store_true")
+    prefetch.add_argument("--demand-prefetch", action="store_true")
     reads.add_argument("--hybrid-nowait", action="store_true")
     reads.add_argument("--scatter-nowait", action="store_true")
     parser.add_argument("--client-cpus", default="1-4")
     options = parser.parse_args()
+    if options.demand_prefetch and options.scatter in (0, 2, 4):
+        parser.error("--demand-prefetch needs groups of eight")
     if not 0 <= options.seed < 2**64:
         parser.error("Use an unsigned 64-bit seed")
     options.daemon = options.daemon.resolve(strict=True)

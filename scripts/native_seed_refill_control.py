@@ -50,20 +50,23 @@ def exercise(sock, source, deadline, split_refill=False):
     cancelled = {}
     for turn in range(ROUNDS):
         start = turn * WINDOW
-        pending = {index: reference(index) for index in range(start, start + WINDOW - 1)}
+        pending = {}
         # This speculative block isn't needed until the final serial phase.
         # The other 31 requests must remain live after a short standalone cancel.
         spare = SERIAL_START + turn
-        requests = [*pending, spare]
+        requests = [*range(start, start + WINDOW - 1), spare]
         if split_refill:
             # Leave a second group outstanding, then refill while the
             # peer is consuming the first response. Send no more requests
             # until both halves have drained, even after the lone cancel.
             first = WINDOW // 2
             sock.sendall(b"".join(trace.request(i) for i in requests[:first]))
+            # A correct block from the unsent half is still unsolicited.
+            pending.update((i, reference(i)) for i in requests[:first])
             receive(sock, deadline, pending, {}, output)
             requests = requests[first:]
         sock.sendall(b"".join(trace.request(i) for i in requests))
+        pending.update((i, reference(i)) for i in requests if i != spare)
         receive(sock, deadline, pending, {}, output)
         cancelled[spare] = reference(spare)
         sock.sendall(trace.request(spare, cancel=True))
@@ -103,6 +106,8 @@ def trial(args, root):
     source = payload.read_bytes()
     env = {"RUST_LOG": "warn,torrentng::upload_drain=debug",
            "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid"}
+    if args.next_turn:
+        env["TNG_UPLOAD_TURN_WAKE"] = "next"
     if args.rcvlowat is not None:
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
     # At 8 MiB/s two peers earn eight blocks per paced group. Each
@@ -128,7 +133,7 @@ def trial(args, root):
         if digest != result["sha256"] or child.poll() is not None:
             raise RuntimeError("Bad hash or unexpected daemon exit")
         return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
-                    rcvlowat=args.rcvlowat, wake_stats=counters,
+                    next_turn=args.next_turn, rcvlowat=args.rcvlowat, wake_stats=counters,
                     binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
     finally:
         child.terminate()
@@ -147,6 +152,8 @@ if __name__ == "__main__":
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--seed", type=int, default=971221)
     parser.add_argument("--client-cpus", default="1-4")
+    parser.add_argument("--next-turn", action="store_true",
+                        help="Wake only the next eligible waiter under shared pacing")
     parser.add_argument("--split-refill", action="store_true",
                         help="Split each full window into two bursts with no trailing wake request")
     parser.add_argument("--rcvlowat", type=int, choices=(4, 8))
