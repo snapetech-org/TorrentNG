@@ -35,7 +35,7 @@ class TransferProbes(unittest.TestCase):
         reply = struct.pack(">BII", 7, 0, half * block) + bytes(block)
         with patch.object(trace, "read_message", return_value=reply):
             with self.assertRaisesRegex(ValueError, "Unsolicited"):
-                refill.exercise(peer, bytes(refill.SIZE), time.monotonic() + 10, split_refill=True)
+                refill.exercise(peer, bytes(refill.fixture_size(refill.WINDOW)), time.monotonic() + 10, split_refill=True)
         self.assertEqual(sent, [b"".join(trace.request(i) for i in range(half))])
 
     def test_split_refill_allows_out_of_order_replies_after_second_burst(self):
@@ -46,11 +46,35 @@ class TransferProbes(unittest.TestCase):
         replies = [struct.pack(">BII", 7, 0, index * block) + bytes(block) for index in (1, half, 1)]
         with patch.object(trace, "read_message", side_effect=replies):
             with self.assertRaisesRegex(ValueError, "repeated"):
-                refill.exercise(peer, bytes(refill.SIZE), time.monotonic() + 10, split_refill=True)
+                refill.exercise(peer, bytes(refill.fixture_size(refill.WINDOW)), time.monotonic() + 10, split_refill=True)
         self.assertEqual(len(sent), 3)
         self.assertEqual(sent[1], b"".join(trace.request(i) for i in range(half, refill.WINDOW - 1))
-                         + trace.request(refill.SERIAL_START))
-        self.assertEqual(sent[2], trace.request(refill.SERIAL_START, cancel=True))
+                         + trace.request(refill.ROUNDS * refill.WINDOW))
+        self.assertEqual(sent[2], trace.request(refill.ROUNDS * refill.WINDOW, cancel=True))
+
+    def test_deep_refill_cancels_the_spare_across_a_piece_boundary(self):
+        sent = []
+        peer = SimpleNamespace(sendall=sent.append)
+        window = 96
+        size = refill.fixture_size(window)
+        self.assertEqual(size, 11 * trace.MIB)
+        self.assertEqual(refill.fixture_size(refill.WINDOW), 4 * trace.MIB)
+        # First half drain, a reply from the second piece, then a duplicate.
+        block = refill.seed.BLOCK
+        replies = [struct.pack(">BII", 7, piece, offset) + bytes(block)
+                   for piece, offset in [(0, 0), (1, block), (1, block)]]
+        with patch.object(trace, "read_message", side_effect=replies):
+            with self.assertRaisesRegex(ValueError, "repeated"):
+                refill.exercise(peer, bytes(size), time.monotonic() + 10,
+                                split_refill=True, window=window)
+        spare = refill.ROUNDS * window
+        self.assertEqual(sent, [
+            b"".join(trace.request(i) for i in range(48)),
+            b"".join(trace.request(i) for i in range(48, 95)) + trace.request(spare),
+            trace.request(spare, cancel=True),
+        ])
+        with self.assertRaisesRegex(ValueError, "Fixture"):
+            refill.exercise(peer, bytes(4 * trace.MIB), time.monotonic() + 10, window=window)
 
     def test_stall_requires_the_matching_servers_transmit_queue(self):
         client = SimpleNamespace(getsockname=lambda: ("127.0.0.1", 0xb),

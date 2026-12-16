@@ -17,10 +17,14 @@ import native_seed_trace as trace
 from native_seed_sparse import take_response
 from native_seed_sweep import storage_delta, wake_totals
 
-SIZE = 4 * trace.MIB
 ROUNDS = 7
 WINDOW = 32
-SERIAL_START = ROUNDS * WINDOW
+SERIAL_BLOCKS = 32
+
+
+def fixture_size(window):
+    # Both supported depths end on a full piece after the serial tail.
+    return (ROUNDS * window + SERIAL_BLOCKS) * seed.BLOCK
 
 
 def receive(sock, deadline, pending, discarded, output):
@@ -42,24 +46,28 @@ def receive(sock, deadline, pending, discarded, output):
     raise TimeoutError("Peer stalled while shrinking the request window")
 
 
-def exercise(sock, source, deadline, split_refill=False):
+def exercise(sock, source, deadline, split_refill=False, window=WINDOW):
+    if len(source) != fixture_size(window):
+        raise ValueError("Fixture does not match request window")
+    serial_start = ROUNDS * window
+
     def reference(index):
         return source[index * seed.BLOCK:(index + 1) * seed.BLOCK]
 
-    output = bytearray(SIZE)
+    output = bytearray(len(source))
     cancelled = {}
     for turn in range(ROUNDS):
-        start = turn * WINDOW
+        start = turn * window
         pending = {}
         # This speculative block isn't needed until the final serial phase.
-        # The other 31 requests must remain live after a short standalone cancel.
-        spare = SERIAL_START + turn
-        requests = [*range(start, start + WINDOW - 1), spare]
+        # The other requests must remain live after a short standalone cancel.
+        spare = serial_start + turn
+        requests = [*range(start, start + window - 1), spare]
         if split_refill:
             # Leave a second group outstanding, then refill while the
             # peer is consuming the first response. Send no more requests
             # until both halves have drained, even after the lone cancel.
-            first = WINDOW // 2
+            first = window // 2
             sock.sendall(b"".join(trace.request(i) for i in requests[:first]))
             # A correct block from the unsent half is still unsolicited.
             pending.update((i, reference(i)) for i in requests[:first])
@@ -74,7 +82,7 @@ def exercise(sock, source, deadline, split_refill=False):
             receive(sock, deadline, pending, cancelled, output)
 
         # No second request follows the short prefix, even across the timer.
-        single = start + WINDOW - 1
+        single = start + window - 1
         wire = trace.request(single)
         split = (1, 3, 5, 8, 12, 15, 16)[turn]
         sock.sendall(wire[:split])
@@ -84,7 +92,7 @@ def exercise(sock, source, deadline, split_refill=False):
 
     late = ROUNDS - len(cancelled)
     latencies = []
-    for index in range(SERIAL_START, SIZE // seed.BLOCK):
+    for index in range(serial_start, len(source) // seed.BLOCK):
         before = time.monotonic()
         sock.sendall(trace.request(index))
         receive(sock, deadline, {index: reference(index)}, {}, output)
@@ -96,13 +104,14 @@ def exercise(sock, source, deadline, split_refill=False):
     while sock.recv(4096):
         if time.monotonic() >= deadline:
             raise TimeoutError("Peer did not close")
-    return dict(verified=True, cancels=ROUNDS, late_replies=late, fragments=ROUNDS,
+    return dict(verified=True, window=window, cancels=ROUNDS, late_replies=late, fragments=ROUNDS,
                 serial=len(latencies), serial_max_ms=max(latencies), half_close=True,
                 sha256=hashlib.sha256(output).hexdigest(), verified_bytes=len(output))
 
 
 def trial(args, root):
-    payload, torrent, ih, digest = seed.make_fixture(root / "fixture", SIZE, args.seed)
+    size = fixture_size(args.window)
+    payload, torrent, ih, digest = seed.make_fixture(root / "fixture", size, args.seed)
     source = payload.read_bytes()
     env = {"RUST_LOG": "warn,torrentng::upload_drain=debug",
            "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid"}
@@ -120,9 +129,9 @@ def trial(args, root):
     try:
         deadline = time.monotonic() + 30
         # A second registered receiver keeps automatic shared pacing eligible.
-        with closing(trace.connect(item, ih, SIZE // seed.PIECE, 0, deadline)), \
-                closing(trace.connect(item, ih, SIZE // seed.PIECE, 1, deadline)) as peer:
-            result = exercise(peer, source, deadline, args.split_refill)
+        with closing(trace.connect(item, ih, size // seed.PIECE, 0, deadline)), \
+                closing(trace.connect(item, ih, size // seed.PIECE, 1, deadline)) as peer:
+            result = exercise(peer, source, deadline, args.split_refill, args.window)
         storage_delta(item)
         with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
             counters = wake_totals(log, 1)
@@ -152,6 +161,8 @@ if __name__ == "__main__":
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--seed", type=int, default=971221)
     parser.add_argument("--client-cpus", default="1-4")
+    parser.add_argument("--window", type=int, choices=(WINDOW, 96), default=WINDOW,
+                        help="Use 96 requests to exercise refills above the shallow queue limit")
     parser.add_argument("--next-turn", action="store_true",
                         help="Wake only the next eligible waiter under shared pacing")
     parser.add_argument("--split-refill", action="store_true",
