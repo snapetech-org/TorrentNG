@@ -278,6 +278,39 @@ def handoff_totals(lines, peers, mode):
     return totals
 
 
+SCATTER_STAGES = ("lease_ns", "frame_ns", "read_ns", "identity_ns", "finish_ns")
+
+
+def scatter_stage_costs(row, buckets):
+    """Partition one attempted group's CPU by width and the last stage reached."""
+    depth = row.get("stages")
+    if (type(depth) is not int or not 0 <= depth <= len(SCATTER_STAGES)
+            or bool(depth) != bool(row["elapsed_ns"])
+            or (depth == len(SCATTER_STAGES)) != bool(row["hit"])
+            or (not row["admitted"] and depth > 1)
+            or any(type(row.get(k)) is not int or row[k] < 0 for k in SCATTER_STAGES)
+            or any(row[k] for k in SCATTER_STAGES[depth:])
+            or sum(row[k] for k in SCATTER_STAGES) != row["cpu_ns"]):
+        raise ValueError("Inconsistent scatter stage costs")
+    if not depth:
+        return
+    outcome = "denied" if not row["admitted"] else "hit" if row["hit"] else "miss"
+    key = (row["blocks"], outcome, depth)
+    if key not in buckets:
+        buckets[key] = dict(blocks=row["blocks"], outcome=outcome, stages=depth,
+                            attempts=0, slow=0, cpu_ns=0, slow_cpu_ns=0,
+                            **dict.fromkeys(SCATTER_STAGES, 0),
+                            **dict.fromkeys(("slow_" + k for k in SCATTER_STAGES), 0))
+    costs = buckets[key]
+    costs["attempts"] += 1
+    slow = row["elapsed_ns"] >= 1_000_000
+    costs["slow"] += slow
+    for field in ("cpu_ns", *SCATTER_STAGES):
+        costs[field] += row[field]
+        if slow:
+            costs["slow_" + field] += row[field]
+
+
 def scatter_totals(lines, frames):
     """Synchronous Linux scatter attempts, including misses and budget skips."""
     fields = ("blocks", "sequence", "ordinary", "admitted", "hit", "clock_errors",
@@ -288,6 +321,8 @@ def scatter_totals(lines, frames):
                             "slow_switched", "slow_preempted", "slow_elapsed_ns", "slow_cpu_ns",
                             "slow_misses", "max_elapsed_ns", "max_cpu_ns"), 0)
     seen = set()
+    staged = None
+    buckets = {}
     for row in upload_events(lines, "scatter"):
         if (any(type(row.get(k)) is not int or row[k] < 0 for k in fields)
                 or row["clock_errors"] or not 2 <= row["blocks"] <= 16
@@ -297,6 +332,14 @@ def scatter_totals(lines, frames):
                 or not row["elapsed_ns"] and any(row[k] for k in
                                                 ("admitted", "cpu_ns", "voluntary", "involuntary"))):
             raise ValueError("Inconsistent scatter sample")
+        # Older diagnostic binaries emit no stages. A partial or mixed
+        # recording would put the stage and whole-probe totals out of sync.
+        present = "stages" in row or any(k in row for k in SCATTER_STAGES)
+        if staged is not None and staged != present:
+            raise ValueError("Mixed scatter log versions")
+        staged = present
+        if staged:
+            scatter_stage_costs(row, buckets)
         seen.add(row["sequence"])
         totals["groups"] += 1
         totals["blocks"] += row["blocks"]
@@ -330,6 +373,8 @@ def scatter_totals(lines, frames):
                 totals["slow_cpu_ns"] += row["cpu_ns"]
     if not seen or max(seen) != len(seen) or not totals["attempts"]:
         raise ValueError("Expected consecutive Linux scatter samples from a seed-diagnostics build")
+    if staged:
+        totals["stage_costs"] = [buckets[key] for key in sorted(buckets)]
     return totals
 
 

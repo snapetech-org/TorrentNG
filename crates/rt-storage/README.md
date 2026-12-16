@@ -190,3 +190,10 @@ changes admission, retry policy or data returned. The test
 `a_thread_sample_is_local_and_rejects_invalid_clocks` covers a live
 sample and a backwards clock. The sweep tests also reject errors,
 gaps and repeated group numbers.
+
+The same feature and tracing target gate four intermediate CPU
+timestamps. They partition elapsed thread CPU across lease acquisition,
+buffer acquisition, positioned reads, validation and completion.
+An unsuccessful attempt charges its final stage through return, including
+cleanup. The timestamps add overhead to the diagnostic timer. The
+ordinary build has no stage parameter, counter or clock read.

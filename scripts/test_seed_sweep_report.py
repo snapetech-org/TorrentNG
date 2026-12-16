@@ -300,6 +300,43 @@ class SweepReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             probe.scatter_totals([text], 15)
 
+    def test_scatter_stages_reconcile_by_width_outcome_and_early_return(self):
+        import json
+        base = dict(sequence=1, blocks=16, ordinary=1, admitted=1, hit=1, clock_errors=0,
+                    cpu_ns=100, elapsed_ns=1000000, voluntary=0, involuntary=0, stages=5,
+                    lease_ns=4, frame_ns=6, read_ns=60, identity_ns=20, finish_ns=10)
+
+        def sample(**change):
+            return json.dumps(dict(fields=dict(base, message="upload_scatter_summary", **change),
+                                   target="torrentng::upload_scatter"))
+
+        miss = sample(sequence=3, blocks=8, hit=0, stages=2, cpu_ns=10,
+                      read_ns=0, identity_ns=0, finish_ns=0)
+        early = dict(ordinary=0, admitted=0, hit=0, frame_ns=0,
+                     read_ns=0, identity_ns=0, finish_ns=0)
+        rows = [sample(), sample(sequence=2, elapsed_ns=80), miss,
+                sample(sequence=4, cpu_ns=4, stages=1, **early),
+                sample(sequence=5, cpu_ns=0, elapsed_ns=0, stages=0, lease_ns=0, **early)]
+        report = probe.scatter_totals(rows, 72)
+        costs = report["stage_costs"]
+        self.assertEqual([(c["blocks"], c["outcome"], c["stages"]) for c in costs],
+                         [(8, "miss", 2), (16, "denied", 1), (16, "hit", 5)])
+        self.assertEqual(sum(c["cpu_ns"] for c in costs), report["cpu_ns"])
+        self.assertEqual(sum(c["attempts"] for c in costs), report["attempts"])
+        self.assertEqual((costs[2]["read_ns"], costs[2]["slow_read_ns"]), (120, 60))
+        self.assertEqual(costs[2]["slow_cpu_ns"], report["slow_cpu_ns"])
+        for bad in (dict(stages=6), dict(stages=4), dict(lease_ns=True), dict(frame_ns=-1),
+                    dict(read_ns=61), dict(hit=0), dict(stages=True), dict(lease_ns=None)):
+            with self.assertRaises(ValueError, msg=bad):
+                probe.scatter_totals([sample(**bad)], 16)
+        old = json.loads(sample(sequence=2))
+        for k in ("stages", *probe.SCATTER_STAGES):
+            old["fields"].pop(k)
+        with self.assertRaises(ValueError):
+            probe.scatter_totals([sample(), json.dumps(old)], 32)
+        with self.assertRaises(ValueError):
+            probe.scatter_totals([sample(stages=2, hit=0)], 16)
+
     def test_work_summaries_are_complete_disjoint_and_diagnostic_only(self):
         import json
         fields = dict(clock_errors=0, driver_ns=100, driver_polls=7,

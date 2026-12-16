@@ -309,7 +309,12 @@ impl Read {
     // result stays private until every offset and the final identity check
     // succeed. Never combine a partial probe with a later worker read.
     #[cfg(target_os = "linux")]
-    fn try_nowait(&mut self, epoch: &AtomicU64, admitted: &mut bool) -> Option<StorageRead> {
+    fn try_nowait(
+        &mut self,
+        epoch: &AtomicU64,
+        admitted: &mut bool,
+        #[cfg(feature = "seed-diagnostics")] sample: &mut Option<probe::Sample>,
+    ) -> Option<StorageRead> {
         let generation = epoch.load(Ordering::Acquire);
         let offsets = &self.offsets[..self.count];
         let end = offsets.iter().max()?.checked_add(self.block_len as u64)?;
@@ -324,14 +329,20 @@ impl Read {
                 }
                 *admitted
             })?;
+        #[cfg(feature = "seed-diagnostics")]
+        probe::advance(sample);
         let mut frame =
             global_frame_pool().try_acquire_for_overwrite(self.block_len * self.count)?;
+        #[cfg(feature = "seed-diagnostics")]
+        probe::advance(sample);
         let done = probe_ranges(
             frame.as_mut_slice(),
             offsets,
             self.block_len,
             |block, offset| preadv2_nowait(file.as_file(), block, offset),
         );
+        #[cfg(feature = "seed-diagnostics")]
+        probe::advance(sample);
         self.record_backend(done);
         let hit = done == self.count
             && crate::warm_read::cached_extent(&self.path, file.identity(), end).unwrap_or(false)
@@ -346,6 +357,8 @@ impl Read {
             return None;
         }
 
+        #[cfg(feature = "seed-diagnostics")]
+        probe::advance(sample);
         // Only bind the successful operation. On a miss a worker may need
         // to open a different descriptor. It inherits the existing permits.
         self.submission.retain_file(Arc::new(file));
@@ -747,9 +760,14 @@ impl MountScheduler {
             let mut read = read;
             let ordinary = admitted;
             #[cfg(feature = "seed-diagnostics")]
-            let sample = probe::Sample::start();
+            let mut sample = probe::Sample::start();
             let probe_start = Instant::now();
-            let result = read.try_nowait(&self.peer_read_cache_epoch, &mut admitted);
+            let result = read.try_nowait(
+                &self.peer_read_cache_epoch,
+                &mut admitted,
+                #[cfg(feature = "seed-diagnostics")]
+                &mut sample,
+            );
             if ordinary || cfg!(feature = "seed-diagnostics") {
                 let elapsed = probe_start.elapsed();
                 #[cfg(feature = "seed-diagnostics")]

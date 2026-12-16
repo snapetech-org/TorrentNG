@@ -1161,3 +1161,24 @@ CPU, `slow_switched` counts those spanning any context switch and
 counts can overlap. Single and contiguous reads do not enter this
 sample. Check covered blocks against delivered frames. The reporter
 rejects rows containing probe data or allocation counters.
+
+For builds with stage counters, `scatter_stats.stage_costs` partitions
+attempts by actual group width, outcome and the number of stages reached.
+Each bucket reports thread CPU in nanoseconds for the following stages.
+
+| Field | Work included |
+| --- | --- |
+| `lease_ns` | Epoch, bounds, catalog lookup, admission and initial pathname check |
+| `frame_ns` | Acquire an overwrite buffer from the frame pool |
+| `read_ns` | Positioned cache-only reads, stopping on the first short read or error |
+| `identity_ns` | Account for completed reads and check path, extent and generation on a full read |
+| `finish_ns` | Retain the descriptor, charge the frame and record dispatch and completion |
+
+Each early return charges cleanup to the last active stage. A skipped
+group has no sample. For each attempt the stage costs sum to `cpu_ns`.
+The `slow_` fields repeat that breakdown for attempts lasting at least
+1 ms on the wall clock, including misses in their own buckets.
+The four additional CPU clock reads on a hit are inside the measured
+interval and can perturb cooldown. The clocks are diagnostic only.
+The sweep accepts whole runs from older daemons without stage fields
+and rejects partial, mixed or inconsistent records.
