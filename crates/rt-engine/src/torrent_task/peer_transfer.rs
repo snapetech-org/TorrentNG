@@ -7,7 +7,7 @@ use super::*;
 
 type PeerShutdownHandle = (
     mpsc::Sender<PeerCommand>,
-    Option<JoinHandle<()>>,
+    Option<PeerTask>,
     RateLimitCancellation,
     RateLimitCancellation,
     ConnectionId,
@@ -622,6 +622,9 @@ impl TorrentTask {
                     } else {
                         (outstanding, false, 0)
                     };
+                if self.active_peers.is_empty() {
+                    self.peer_owner = None;
+                }
                 if pending_upload != 0 {
                     self.record_upload(pending_upload).await;
                 }
@@ -2019,7 +2022,7 @@ impl TorrentTask {
         let mut uploaded = 0u64;
         for (_, peer_task, _, _, _, pending_uploaded_bytes) in handles {
             if let Some(peer_task) = peer_task {
-                let _ = peer_task.await;
+                peer_task.join().await;
             }
             uploaded = uploaded.saturating_add(
                 pending_uploaded_bytes
@@ -2032,6 +2035,7 @@ impl TorrentTask {
             self.update_transfer(uploaded, true).await;
         }
         self.active_peers.clear();
+        self.peer_owner = None;
         self.picker.reset_outstanding_requests();
         self.clear_piece_assemblies();
         self.pending_transfer_blocks.clear();

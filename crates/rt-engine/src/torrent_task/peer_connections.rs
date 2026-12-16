@@ -86,7 +86,9 @@ impl TorrentTask {
                 source,
                 self.meta.private,
             );
-            let peer_task = tokio::spawn(async move {
+            let shared = transport_policy == OutgoingTransportPolicy::TcpOnly
+                && self.use_peer_owner(&upload);
+            let peer_task = self.spawn_peer_session(shared, async move {
                 let (result, outstanding) = match run_outgoing_peer_with_policy(
                     addr,
                     peer_id,
@@ -247,7 +249,10 @@ impl TorrentTask {
         let _ = handle.cmd_tx.try_send(PeerCommand::Shutdown);
         if let Some(peer_task) = handle.peer_task.take() {
             peer_task.abort();
-            let _ = peer_task.await;
+            peer_task.join().await;
+        }
+        if self.active_peers.is_empty() {
+            self.peer_owner = None;
         }
         let uploaded = handle
             .upload_accounting

@@ -70,6 +70,9 @@ use rt_utp::UtpStream;
 
 #[path = "torrent_task/peer_connections.rs"]
 mod peer_connections;
+#[path = "torrent_task/peer_owner.rs"]
+mod peer_owner;
+use peer_owner::{PeerOwner, PeerTask};
 #[path = "torrent_task/peer_session.rs"]
 mod peer_session;
 #[path = "torrent_task/peer_transfer.rs"]
@@ -1984,7 +1987,7 @@ struct PeerHandle {
     /// Out-of-band cancellation for a peer whose command queue may be full.
     /// Control messages such as a ban must not depend on an untrusted peer
     /// draining a bounded command queue.
-    peer_task: Option<JoinHandle<()>>,
+    peer_task: Option<PeerTask>,
     peer_has: PieceBitmap,
     peer_have_count: usize,
     choked: bool,
@@ -3270,6 +3273,7 @@ pub struct TorrentTask {
     choker: Choker,
     /// active peer addresses
     active_peers: HashMap<SocketAddr, PeerHandle>,
+    peer_owner: Option<Box<PeerOwner>>,
     /// Peers whose next request is parked on rate admission. Keeping this
     /// sparse set lets requestability changes retry only affected peers.
     rate_waiting_peers: HashSet<SocketAddr>,
@@ -3698,6 +3702,7 @@ impl TorrentTask {
             transfer_started_at: Instant::now(),
             choker: Choker::new(DEFAULT_MAX_UNCHOKED),
             active_peers: HashMap::new(),
+            peer_owner: None,
             rate_waiting_peers: HashSet::new(),
             shutting_down_peers: false,
             known_tracker_peers,

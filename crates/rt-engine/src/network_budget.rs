@@ -50,6 +50,7 @@ pub(crate) struct GlobalNetworkBudget {
     download_tree: Arc<HierarchicalRateService>,
     pace_upload_batches: UploadPacing,
     adaptive_seed_slots: bool,
+    peer_owner: bool,
     upload_tree: Arc<HierarchicalRateService>,
     compatibility_download: Arc<HierarchicalRateLimiter>,
     compatibility_upload: Arc<HierarchicalRateLimiter>,
@@ -157,6 +158,7 @@ impl GlobalNetworkBudget {
                 resources,
             ),
             download_tree: Arc::clone(&download_tree),
+            peer_owner: matches!(std::env::var("TNG_UPLOAD_PEER_OWNER").as_deref(), Ok("1")),
             adaptive_seed_slots: matches!(
                 std::env::var("TNG_UPLOAD_SEED_SLOTS").as_deref(),
                 Ok("auto")
@@ -388,6 +390,12 @@ impl GlobalNetworkBudget {
         self.upload_tree
             .acquire(peer_id, bytes, cancellation, generation)
             .await
+    }
+
+    /// Placement is decided once per connection. All subsequent grants
+    /// still consult the live tree, including when the cap changes.
+    pub(crate) fn use_peer_owner(&self, key: TorrentKey) -> bool {
+        self.peer_owner && self.upload_tree.lock_tree().has_upload_cap(key)
     }
 
     pub(crate) fn wide_uploads(&self) -> bool {
@@ -1854,6 +1862,26 @@ impl RateLimitCancellation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn peer_owner_requires_opt_in_and_a_live_cap() {
+        let mut budget = GlobalNetworkBudget::new(32, None, Some(16 << 20));
+        let a = budget.new_transfer_torrent_key();
+        let b = budget.new_transfer_torrent_key();
+        budget.register_upload_torrent(a, None);
+        budget.register_upload_torrent(b, None);
+        budget.peer_owner = false;
+        assert!(!budget.use_peer_owner(a));
+        budget.peer_owner = true;
+        assert!(budget.use_peer_owner(a));
+        budget.set_upload_limit(None);
+        assert!(!budget.use_peer_owner(a));
+        budget.set_upload_torrent_limit(a, Some(1 << 20));
+        assert!(budget.use_peer_owner(a));
+        assert!(!budget.use_peer_owner(b));
+        budget.set_upload_torrent_limit(a, None);
+        assert!(!budget.use_peer_owner(a));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn adaptive_seed_slots_respond_to_capacity_and_sharing() {

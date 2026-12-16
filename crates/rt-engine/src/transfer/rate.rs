@@ -752,6 +752,12 @@ impl RateTree {
         (grant, id, bytes)
     }
 
+    pub(crate) fn has_upload_cap(&self, key: TorrentKey) -> bool {
+        self.torrents
+            .get(&key)
+            .is_some_and(|torrent| self.global.limit.is_some() || torrent.bucket.limit.is_some())
+    }
+
     pub(crate) fn lone_upload_rate(&self, peer: RatePeerId) -> Option<u64> {
         if self.peers.len() != 1 || !self.wake_queue.is_empty() || !self.peers.contains_key(&peer) {
             return None;

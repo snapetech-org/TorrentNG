@@ -92,7 +92,8 @@ impl TorrentTask {
             );
             return;
         };
-        let peer_task = tokio::spawn(async move {
+        let shared = self.use_peer_owner(&upload);
+        let peer_task = self.spawn_peer_session(shared, async move {
             let (result, outstanding) = match run_incoming_peer(
                 stream,
                 peer_addr,
@@ -257,7 +258,7 @@ impl TorrentTask {
             )
             .await;
         });
-        self.attach_peer_task(peer_addr, peer_task);
+        self.attach_peer_task(peer_addr, PeerTask::Dedicated(peer_task));
     }
 
     pub(super) fn upload_context(&self, peer_addr: SocketAddr) -> Option<UploadContext> {
@@ -424,7 +425,7 @@ impl TorrentTask {
         Some((id, cmd_rx))
     }
 
-    pub(super) fn attach_peer_task(&mut self, addr: SocketAddr, peer_task: JoinHandle<()>) {
+    pub(super) fn attach_peer_task(&mut self, addr: SocketAddr, peer_task: PeerTask) {
         if let Some(peer) = self.active_peers.get_mut(&addr) {
             peer.peer_task = Some(peer_task);
         } else {
