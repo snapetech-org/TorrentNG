@@ -1,5 +1,8 @@
 //! Per-connection counters for the explicit upload diagnostics target.
 //! No additional wake registration or allocation for normal traffic.
+#[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+pub(crate) mod work;
+
 use std::future::{poll_fn, Future};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
@@ -22,6 +25,8 @@ impl ArcWake for SocketWake {
 
 #[derive(Default)]
 pub(crate) struct UploadProbe {
+    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+    pub(crate) work: work::Work,
     receive: Arc<SocketWake>,
     receive_polls: AtomicU64,
     pub(crate) grants: AtomicU64,
@@ -47,6 +52,8 @@ impl UploadProbe {
     pub(crate) async fn observe<F: Future>(&self, future: F) -> F::Output {
         let mut future = std::pin::pin!(future);
         poll_fn(|cx| {
+            #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+            let _time = self.work.receive.start();
             self.receive_polls.fetch_add(1, Relaxed);
             self.receive.parent.register(cx.waker());
             let waker = waker_ref(&self.receive);
@@ -62,6 +69,8 @@ impl Drop for UploadProbe {
         if self.grants.load(Relaxed) == 0 {
             return;
         }
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        self.work.report();
         tracing::debug!(target: "torrentng::upload_drain",
             receive_wakes = self.receive.calls.load(Relaxed),
             receive_polls = self.receive_polls.load(Relaxed),

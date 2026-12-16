@@ -167,7 +167,7 @@ class SweepReport(unittest.TestCase):
         sweep.report(rows, "new", ["old", "new"], 10, [1])
         for change in (dict(prefetch=True), dict(prefetch=1), dict(drain=False), dict(retained=False), dict(resident=True),
                        dict(recent=True), dict(nowait=True), dict(kind="rtorrent"),
-                       dict(drain=1), dict(retained="1"), dict(drain_stats={}), dict(diagnostic=True)):
+                       dict(drain=1), dict(retained="1"), dict(drain_stats={}), dict(work_stats={}), dict(diagnostic=True)):
             broken = copy.deepcopy(rows)
             broken[0].update(change)
             with self.assertRaises(ValueError):
@@ -263,6 +263,30 @@ class SweepReport(unittest.TestCase):
                     row.update(change)
             with self.assertRaises(ValueError, msg=change):
                 sweep.report(broken, "new", ["new", "old"], 10, [1])
+
+    def test_work_summaries_are_complete_disjoint_and_diagnostic_only(self):
+        import json
+        fields = dict(clock_errors=0, driver_ns=100, driver_polls=7,
+                      receive_ns=10, intake_ns=6, plan_ns=8, credit_ns=12, storage_ns=34,
+                      write_ns=14, notifications=3, intake_calls=7, plan_calls=4,
+                      credit_polls=9, storage_polls=5, write_polls=4)
+
+        def row(**change):
+            return json.dumps(dict(fields=dict(fields, message="upload_work_summary", **change),
+                                   target="torrentng::upload_drain"))
+
+        text = "torrentng::upload_drain: upload_work_summary " + " ".join(
+            f"{key}={value}" for key, value in fields.items())
+        self.assertEqual(probe.work_totals([text, row()], 2)["storage_ns"], 68)
+        self.assertEqual(probe.work_totals([row()], 1), fields)
+        for bad in (dict(driver_ns=83), dict(clock_errors=1), dict(plan_calls=0),
+                    dict(intake_ns=-1), dict(credit_polls=True)):
+            with self.assertRaises(ValueError):
+                probe.work_totals([row(**bad)], 1)
+        for bad in ([], [row(), row()], [text.replace("receive_ns", "other")],
+                    [text.replace("upload_drain", "upload_other")]):
+            with self.assertRaises(ValueError):
+                probe.work_totals(bad, 1)
 
     def test_receive_and_credit_traces_require_complete_balanced_summaries(self):
         import json

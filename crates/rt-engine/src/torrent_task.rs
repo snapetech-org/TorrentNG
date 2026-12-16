@@ -9354,7 +9354,9 @@ where
         let upload_accounting_flush = sleep(UPLOAD_ACCOUNTING_MAX_DELAY);
         tokio::pin!(upload_accounting_flush);
 
-        let result: anyhow::Result<()> = async {
+        // Preserve the existing indentation of the large select body.
+        #[rustfmt::skip]
+        let driver = async {
         'peer: loop {
         // Poll the decoder once while upload dispatch is pending. Any complete
         // frames already in the socket buffer are processed first, up to a
@@ -9927,11 +9929,15 @@ where
                         } else {
                             intake_limit
                         };
+                        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+                        let time = probe.map(|p| p.work.intake.start());
                         let requests = peer_io.ready_requests(
                             BlockExtent::new(piece, begin, length), limit, &mut deferred_peer_message,
                         );
                         drain.record_requests(requests.len());
                         let intake = admit_ready_requests(&upload_obligations, &upload, &requests);
+                        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+                        drop(time);
                         if upload_dispatch_pending {
                             upload_intake_messages += requests.len() - 1;
                         } else if let Some(first) = intake.first_queued.filter(|_| !upload_reads.paced_pending) {
@@ -10284,9 +10290,12 @@ where
                     let write = send_upload_batch(
                         &mut peer_io, &upload_completions, following.as_ref(), &ready_uploads, &mut send_cursor,
                     );
-                    let (completed_frames, send_error) = match upload.upload_rate.network_budget.drive_upload_write(
+                    let write = upload.upload_rate.network_budget.drive_upload_write(
                         upload.upload_rate.peer, !upload_reads.is_empty(), write,
-                    ).await {
+                    );
+                    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+                    let write = crate::upload_probe::work::timed(probe.map(|p| &p.work.write), write);
+                    let (completed_frames, send_error) = match write.await {
                         Ok(completed) => (completed, None),
                         Err((completed, error)) => (completed, Some(error)),
                     };
@@ -10382,6 +10391,10 @@ where
                             );
                         }
                     }
+                    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+                    if let Some(p) = probe.filter(|_| upload_event_due) {
+                        p.work.notifications.fetch_add(1, Ordering::Relaxed);
+                    }
                     if upload_event_due
                         && !send_peer_event(
                             &peer_event_tx,
@@ -10467,6 +10480,10 @@ where
                 }
             }
             _ = upload_accounting_flush.as_mut(), if !upload_accounting_batch.is_empty() => {
+                #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+                if let Some(p) = probe {
+                    p.work.notifications.fetch_add(1, Ordering::Relaxed);
+                }
                 if !send_peer_event(
                     &peer_event_tx,
                     PeerEvent::Uploaded {
@@ -10483,8 +10500,10 @@ where
         }
         }
         Ok(())
-    }
-    .await;
+    };
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let driver = crate::upload_probe::work::timed(probe.map(|p| &p.work.driver), driver);
+        let result: anyhow::Result<()> = driver.await;
 
         // Keep this outside the result-producing block: socket, framing, and
         // event-delivery errors can leave that block through `?`, bypassing the
@@ -11089,6 +11108,8 @@ where
     MakeUploadReadFuture: Fn(UploadBatch<UploadReadSpec>, Arc<UploadReadContext>) -> F + Copy,
     F: std::future::Future<Output = UploadBatchCompletion> + Send + 'static,
 {
+    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+    let _time = read_context.probe.as_ref().map(|p| p.work.plan.start());
     // A second group waking on the same refill can repeatedly steal the
     // first group's credit. Keep the suffix queued until the funded group
     // completes. Choke, cancellation and rate changes are still live.

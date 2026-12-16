@@ -472,8 +472,13 @@ pub(super) fn upload_read_batch_future(
                     &read_context.upload_control,
                     generation,
                     read_context.probe.as_deref(),
-                )
-                .await?;
+                );
+            #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+            let credit = crate::upload_probe::work::timed(
+                read_context.probe.as_ref().map(|p| &p.work.credit),
+                credit,
+            );
+            let credit = credit.await?;
             let Some(credit) = credit else {
                 return Ok((None, 0, None));
             };
@@ -498,9 +503,15 @@ pub(super) fn upload_read_batch_future(
             let payload = timeout(
                 PEER_UPLOAD_READ_TIMEOUT,
                 read_upload_batch_blocks(&read_context, &specs[..admitted]),
-            )
-            .await
-            .map_err(|_| anyhow::anyhow!("upload read exceeded its peer deadline"))??;
+            );
+            #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+            let payload = crate::upload_probe::work::timed(
+                read_context.probe.as_ref().map(|p| &p.work.storage),
+                payload,
+            );
+            let payload = payload
+                .await
+                .map_err(|_| anyhow::anyhow!("upload read exceeded its peer deadline"))??;
             if read_context.upload_control.generation() != generation {
                 return Ok((None, 0, None));
             }

@@ -237,7 +237,7 @@ def handoff_modes(entries, clients):
 
 
 def upload_events(lines, name):
-    target = "torrentng::upload_" + ("drain" if name == "wake" else name)
+    target = "torrentng::upload_" + ("drain" if name in ("wake", "work") else name)
     message = "upload_" + name + "_summary"
     for line in lines:
         if message not in line:
@@ -275,6 +275,29 @@ def handoff_totals(lines, peers, mode):
             totals[key] += values[key]
     if count != peers:
         raise ValueError("Expected one handoff summary per receiver")
+    return totals
+
+
+def work_totals(lines, peers):
+    """Per-poll CPU, including instrumentation, never wall time spent waiting."""
+    stages = ("receive", "intake", "plan", "credit", "storage", "write")
+    fields = ("clock_errors", "driver_polls", "driver_ns", "intake_calls", "plan_calls",
+              "credit_polls", "storage_polls", "write_polls", "notifications")
+    fields += tuple(stage + "_ns" for stage in stages)
+    totals = dict.fromkeys(fields, 0)
+    count = 0
+    for row in upload_events(lines, "work"):
+        if (any(type(row.get(k)) is not int or row[k] < 0 for k in fields)
+                or row["clock_errors"] or not row["driver_ns"]
+                or not all(row[k] for k in ("driver_polls", "intake_calls", "plan_calls",
+                                            "credit_polls", "storage_polls", "write_polls"))
+                or sum(row[stage + "_ns"] for stage in stages) > row["driver_ns"]):
+            raise ValueError("Inconsistent upload CPU counters")
+        for k in fields:
+            totals[k] += row[k]
+        count += 1
+    if not count or count != peers:
+        raise ValueError("Expected one CPU summary per peer from a Linux seed-diagnostics build")
     return totals
 
 
@@ -481,7 +504,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         gauges = (storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
                   if kind == "torrentngd" else {})
-        drain_stats = handoff_stats = wake_stats = None
+        drain_stats = handoff_stats = wake_stats = work_stats = None
         diagnostic = args.drain_stats or args.handoff_stats
         if diagnostic and kind == "torrentngd":
             with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
@@ -489,6 +512,9 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                 if args.wake_stats:
                     log.seek(0)
                     wake_stats = wake_totals(log, peers)
+                if args.work_stats:
+                    log.seek(0)
+                    work_stats = work_totals(log, peers)
                 if args.handoff_stats:
                     log.seek(0)
                     handoff_stats = handoff_totals(log, peers, handoff)
@@ -497,7 +523,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     merge_prefetch=label in args.merge_prefetch, window_prefetch=label in args.window_prefetch,
                     demand_prefetch=label in args.demand_prefetch, text_reclaim=label in args.text_reclaim,
                     reuse_prefetch=label in args.reuse_prefetch,
-                    refill_wait=label in args.refill_wait, rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats,
+                    refill_wait=label in args.refill_wait, rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
                     next_turn=label in args.next_turn, feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
@@ -617,6 +643,8 @@ def main():
                    help="Merge with up to one MiB per missed region in a full eight-block scatter group")
     p.add_argument("--rcvlowat", action="append", default=[],
                    help="Linux, use a bounded receive threshold of LABEL=4 or LABEL=8 request frames")
+    p.add_argument("--work-stats", action="store_true",
+                   help="Collect thread CPU by upload stage on Linux with seed-diagnostics, implies --wake-stats")
     p.add_argument("--wake-stats", action="store_true",
                    help="Diagnostic only, count peer receive wakes and credit retries, implies --drain-stats")
     p.add_argument("--refill-wait", action="append", default=[],
@@ -681,6 +709,8 @@ def main():
         args.handoff = handoff_modes(args.handoff, args.client)
         args.scatter = scatter_limits(args.scatter, args.client)
         args.rcvlowat = receive_thresholds(args.rcvlowat, args.client)
+        if args.work_stats:
+            args.wake_stats = True
         if args.wake_stats:
             args.drain_stats = True
         args.tcache_count = tcache_counts(args.tcache_count, args.client)
