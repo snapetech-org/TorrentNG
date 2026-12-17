@@ -5,6 +5,16 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 17 concurrent upload credit
+
+The [grant comparison](seed-bounded-20261217.md) found that limiting
+wide grants reduced peak use of 128 KiB buffers from 1,024 to 640 KiB.
+Median peak PSS fell by 238 KiB versus unrestricted pairing while
+aggregate CPU rose 13.7%. The eight-block control reached 10.638 MiB
+versus 11.940 MiB for rTorrent at similar capped throughput. It used
+7.083 CPU-s/GiB against 3.144 for rTorrent. Neither wide profile met
+the historical 10.64 MiB target. Both remain opt-in.
+
 ## December 17 pooled upload buffers
 
 The [frame comparison](seed-frames-20261217.md) covers 80 scored
@@ -12,8 +22,9 @@ transfers and 13 live controls. Using two reusable frames for a
 sixteen-block group reduced median peak PSS by 197 KiB across eight
 sustained rounds. Aggregate CPU rose 18.7% versus the single wide
 buffer. The eight-block control reached 10.653 MiB on the second
-fixture, 14 KiB above the historical target. Limit concurrent wide
-grants before considering a rollout.
+fixture, 14 KiB above the historical target. The
+[grant comparison](seed-bounded-20261217.md) tests the proposed
+limit on overlapping wide uploads.
 
 ## December 17 peer driver, read size and CPU placement
 

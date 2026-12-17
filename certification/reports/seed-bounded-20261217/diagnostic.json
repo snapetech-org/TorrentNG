@@ -1,0 +1,10 @@
+{
+  "sha256": "fd43e2d019734f4a808cb3e6e904ce32d9e6aa7a97407ed969687edda50ed62d",
+  "source_commit": "b61636bb9e7e6e66b56ab819c70bd3ea99452eeb",
+  "command": "cargo build --locked -p torrentngd --features seed-diagnostics --bin torrentngd",
+  "flags": {
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_INCREMENTAL": "0"
+  },
+  "scored": false
+}

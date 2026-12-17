@@ -63,11 +63,10 @@ of 128 KiB buffers in the four sustained runs. Pair removed the separate
 groups need twice the live payload of four eight-block groups. Pool
 reuse can prevent stranded idle allocations. It cannot shrink live data.
 
-The next test should limit simultaneous expansion during automatic
-rate admission. When more than eight full blocks are already outstanding
-on a peer, leave the other peers eligible for eight blocks. Track the
-resulting funded widths, throughput, latency and class peaks as well
-as CPU and PSS. A backed-up peer must not prevent service to others.
+The [follow-up comparison](seed-bounded-20261217.md) limits
+simultaneous expansion during automatic rate admission. It measures
+funded widths, class peaks, CPU, PSS, throughput and latency, and
+checks peer service during a stall.
 
 ## Short and single-peer controls
 
