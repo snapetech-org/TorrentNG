@@ -1,0 +1,11 @@
+binary,scenario,verified_mib,admitted,threshold,cancels,late
+new,refill-32,4,2,8,7,6
+new,refill-96,11,2,8,7,0
+new,split-32,4,2,8,7,2
+new,split-96,11,2,8,7,0
+new,stalled,32,2,8,,
+new,free,32,0,8,,
+new,global,24,2,8,48,0
+new,torrent,24,2,8,48,0
+new,join,32,4,8,0,0
+new,live,32,4,8,0,0

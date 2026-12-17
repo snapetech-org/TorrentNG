@@ -5,6 +5,18 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 16 capped peer scheduling and memory
+
+The [160-transfer study](seed-owner-20261216.md) confirmed a profile
+below both historical median memory targets. Independent tasks on the
+owner-trained compact executable with a smaller glibc cache used
+9.804 MiB warm and 10.438 MiB capped, below rTorrent in seven of eight
+pairs. Warm CPU was 28.5% lower in that confirmation. Capped CPU was
+still 2.73 times rTorrent's at much lower request latency. The
+per-torrent task raised aggregate CPU in both same-file comparisons.
+Keep it opt-in. The [comparison commands](../seed-efficiency-pipeline.md#verify-the-memory-gain-with-independent-peer-tasks)
+isolate the executable order, cache and scheduler.
+
 ## December 16 upload grant and memory retest
 
 The [corrected comparison](seed-grants-20261216.md) found 23% lower

@@ -1,0 +1,115 @@
+{
+  "engine": "6548597e1b134858ad80cce7b92302c49890005b",
+  "runner": "09ed35b8ee98ab1da66253d347cb0bb4eda1a2c0",
+  "previous": "7da19c1722dd0209de00138b1944ac055c943990",
+  "rtorrent": "0.16.28",
+  "system": "Linux x86-64",
+  "memory_runner": "6304410f42f61dad8ab8f91a2ede78a54c04418c",
+  "layout_runner": "ee4f9d4fe076449f0cd33c33268b3d1b17ddd459",
+  "read_warning": "e76ace57349b1a38af44c0f37fbe1cb8721d4a78",
+  "build": {
+    "format": "torrentng-compact-seed-v1",
+    "link": "ordered-relr",
+    "ordinary_sha256": "a8c9f9219e2d7f1c1681f3bd72ce4147c13eaa8f4fff2176ed99880895c0de73",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+    "scope": "Local experiment",
+    "sha256": "eaa8fef003415163fa3cb1505fb8671b898de66fb02726acc4032e60157a9b35",
+    "source_commit": "09ed35b8ee98ab1da66253d347cb0bb4eda1a2c0",
+    "version": "torrentngd 0.1.0-dev",
+    "workspace_digest": "4d66804f9a890822b971aa0b006d66ce0e562a5ff3bf00b874b84ad2343b2aa9"
+  },
+  "trained_build": {
+    "format": "torrentng-compact-seed-v1",
+    "link": "ordered-relr",
+    "ordinary_sha256": "a8c9f9219e2d7f1c1681f3bd72ce4147c13eaa8f4fff2176ed99880895c0de73",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+    "scope": "Local experiment",
+    "sha256": "8a9b794bcaf394f88aa9cfa72d04cdaf32ee2116a4709f520aa214094c3bd328",
+    "source_commit": "e76ace57349b1a38af44c0f37fbe1cb8721d4a78",
+    "train_peer_owner": true,
+    "version": "torrentngd 0.1.0-dev",
+    "workspace_digest": "4d66804f9a890822b971aa0b006d66ce0e562a5ff3bf00b874b84ad2343b2aa9"
+  },
+  "training_binary_sha256": "1c56d3e1bcde95c9bc511a672de9df21d5699e4981f38e4a53f44a11f423c3b6",
+  "layout_function_counts": [
+    7704,
+    7745
+  ],
+  "rust_packages": [
+    {
+      "package": "rt-api-qbit",
+      "passed": 116,
+      "ignored": 0
+    },
+    {
+      "package": "rt-db",
+      "passed": 85,
+      "ignored": 0
+    },
+    {
+      "package": "rt-engine",
+      "passed": 863,
+      "ignored": 0
+    },
+    {
+      "package": "rt-peer-wire",
+      "passed": 61,
+      "ignored": 1
+    },
+    {
+      "package": "rt-session",
+      "passed": 44,
+      "ignored": 0
+    },
+    {
+      "package": "rt-storage",
+      "passed": 448,
+      "ignored": 0
+    },
+    {
+      "package": "torrentngd",
+      "passed": 49,
+      "ignored": 1
+    }
+  ],
+  "rust_test_options": "--locked --offline -j1 --features torrentngd/seed-diagnostics --lib --bin torrentngd -- --test-threads=3",
+  "test_compiler": "Only the rt-engine test executable used 256 codegen units to fit the build host.",
+  "repeated_engine_tests_with_owner": 863,
+  "clippy_warnings_denied": true,
+  "python_tests": 221,
+  "libtorrent": [
+    {
+      "version": "2.0.11.0",
+      "tests": [
+        "test_create_find_verify_and_reject_changed_content",
+        "test_recover_copies_only_verified_files_and_preserves_originals",
+        "test_v1_missing_boundary_piece_prevents_adoption",
+        "test_adopt_ambiguous_file_and_download_only_the_missing_bytes",
+        "test_adopt_renamed_partial_files_paused",
+        "test_changed_metadata_or_wrong_bytes_cannot_be_submitted",
+        "test_changed_payload_at_native_recheck_never_starts",
+        "test_fresh_client_downloads_the_generated_torrents",
+        "test_native_downloads_v2_and_hybrid_from_independent_seed",
+        "test_seed_all_formats_without_changing_originals_or_adopting_duplicates",
+        "test_v2_aligned_tail_replies_keep_exact_file_boundaries"
+      ]
+    },
+    {
+      "version": "2.1.3.0",
+      "tests": [
+        "test_create_find_verify_and_reject_changed_content",
+        "test_recover_copies_only_verified_files_and_preserves_originals",
+        "test_v1_missing_boundary_piece_prevents_adoption",
+        "test_adopt_ambiguous_file_and_download_only_the_missing_bytes",
+        "test_adopt_renamed_partial_files_paused",
+        "test_changed_metadata_or_wrong_bytes_cannot_be_submitted",
+        "test_changed_payload_at_native_recheck_never_starts",
+        "test_fresh_client_downloads_the_generated_torrents",
+        "test_native_downloads_v2_and_hybrid_from_independent_seed",
+        "test_seed_all_formats_without_changing_originals_or_adopting_duplicates",
+        "test_v2_aligned_tail_replies_keep_exact_file_boundaries"
+      ]
+    }
+  ],
+  "kit_sha256": "1a45df122d972a014499a386e69495ab3d3c7d43b9db519d92c0c0180559e03d"
+}

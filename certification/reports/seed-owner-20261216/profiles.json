@@ -1,0 +1,35 @@
+{
+  "sha256": {
+    "new": "eaa8fef003415163fa3cb1505fb8671b898de66fb02726acc4032e60157a9b35",
+    "reference": "76338a822c132f84523e490dae0564a605d8ac03fc3ba52d6032fca163e78cae",
+    "rt": "edfcb0d1956dbfeed9f98711e5e70543a5b7a03d0db4ef6acc7419f9ca0ad875",
+    "trained": "8a9b794bcaf394f88aa9cfa72d04cdaf32ee2116a4709f520aa214094c3bd328",
+    "diag": "3c24035f99127154c26b2872262dbf9f5cb0f932769c8802dd24afede11532f4"
+  },
+  "runtime": {
+    "owner": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "TNG_UPLOAD_PEER_OWNER": "1"
+    },
+    "selective": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1"
+    }
+  },
+  "workspace_digest": "4d66804f9a890822b971aa0b006d66ce0e562a5ff3bf00b874b84ad2343b2aa9"
+}
