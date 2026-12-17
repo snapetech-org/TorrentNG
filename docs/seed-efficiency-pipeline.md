@@ -708,6 +708,38 @@ size for both settings. Check the PSS and latency columns before
 adopting a larger group. The retained-frame gauge follows completion
 and measures a different instant from peak PSS.
 
+### Measure frame reuse within one wide upload
+
+The experimental `TNG_STORAGE_SCATTER_FRAMES=pair` policy keeps a
+single grant, storage operation and wire group. For scattered reads of
+nine to sixteen full blocks it draws eight blocks from one frame and the
+funded remainder from another. Reads that need contiguous storage or
+retained cache backing still use a single allocation. An unfunded tail
+does not acquire a frame. The usual size, device and pacing limits apply.
+
+Use `ready-pair` to include the previous eight-block executable as a
+regression control. Use `ready-widths` to compare all three layouts on
+one executable. Both include rTorrent. Use distinct output directories.
+
+~~~sh
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-pair --reference target/prior-driver \
+  --rtorrent /usr/bin/rtorrent --device-counters \
+  --workload capped --output target/frames-capped
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-widths --rtorrent /usr/bin/rtorrent --device-counters \
+  --workload capped --output target/widths-capped
+python3 scripts/run_compact_seed.py --group-blocks 16 --receive-blocks 8 \
+  --turn-pulse --socket-refill --pair-frames --tcache-count 1 target/current --version
+~~~
+
+For a custom sweep, pair `--pair-frames LABEL` with `--scatter LABEL=16`.
+The `torrentng_storage_frame_class_bytes` gauges record active and idle
+pooled vector charges by class size in bytes, plus independent lifetime
+peaks. The sweep records these as `frame_SIZE_STATE` under `storage_after`.
+The peaks can occur at different times. Use the process PSS samples for
+the total memory comparison. Missing gauges on older builds are unknown.
+
 ### Separate CPU placement from changes in the peer loop
 
 Use a Linux host with at least eight allowed logical CPUs. Give the

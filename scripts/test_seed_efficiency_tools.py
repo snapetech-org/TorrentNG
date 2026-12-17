@@ -396,7 +396,7 @@ class MemoryComparisonTests(unittest.TestCase):
         env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1",
                    TNG_UPLOAD_TURN_WAKE="pulse")
         del env["TNG_UPLOAD_REFILL_WAIT"]
-        row = dict(client="collect", binary_sha256="hash", verified=True, seed=42, request_seed=42,
+        row = dict(client="collect", scatter=8, rcvlowat=8, binary_sha256="hash", verified=True, seed=42, request_seed=42,
                    round=1, kind="torrentngd", runtime_overrides=env, turn_pulse=True, ramp_slow=False,
                    overlap_refill=False, refill_wait=False, peer_owner=False, tcache_count=1,
                    diagnostic=False, native_api=False, peer_cache_mib=None)
@@ -419,6 +419,15 @@ class MemoryComparisonTests(unittest.TestCase):
         pair = dict(split, client="pair", pair_frames=True,
                     runtime_overrides=dict(split["runtime_overrides"], TNG_STORAGE_SCATTER_FRAMES="pair"))
         memory.check_row(pair, "hash", 42)
+        self.assertEqual(memory.treatments("ready-widths", "capped"),
+                         dict(collect="build", split="build", pair="build", rt="rt"))
+        self.assertEqual(set(memory.inputs(self.trained, None, self.rt, "ready-widths")), {"build", "rt"})
+        with self.assertRaises(ValueError):
+            memory.inputs(self.trained, None, self.rt, "ready-widths", self.build)
+        for label in ("collect", "previous"):
+            for patch in (dict(scatter=16), dict(rcvlowat=16)):
+                with self.assertRaises(ValueError):
+                    memory.check_row(dict(row, client=label, **patch), "hash", 42)
         for change in (dict(pair_frames=False), dict(scatter=8), dict(rcvlowat=16),
                        dict(runtime_overrides=split["runtime_overrides"]), dict(client="split")):
             with self.assertRaises(ValueError):

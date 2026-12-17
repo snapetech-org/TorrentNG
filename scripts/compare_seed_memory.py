@@ -20,7 +20,7 @@ ROUNDS = 4
 READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
          "ready-reclaim": 1716000, "ready-image": 1718000, "ready-combined": 1719000,
          "ready-pulse": 1722000, "ready-collect": 1725000, "ready-gather": 1732000,
-         "ready-split": 1736000, "ready-pair": 1741000}
+         "ready-split": 1736000, "ready-pair": 1741000, "ready-widths": 1743000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, "refill-grid": 1723000, **READY}
 OWNER = {"owner", "trained", "small"}
@@ -34,6 +34,8 @@ def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
     if mode == "refill-grid":
         return dict.fromkeys(("control", "pulse", "ramp", "both"), "build")
+    if mode == "ready-widths":
+        return {"collect": "build", "split": "build", "pair": "build", "rt": "rt"}
     if mode == "ready-pair":
         return {"split": "build", "pair": "build", "previous": "reference", "rt": "rt"}
     if mode in ("ready-gather", "ready-split"):
@@ -99,7 +101,7 @@ def inputs(build, trained, rtorrent, mode, reference=None):
         current, digest, _ = layout(build, True)
         return {"build": (current, digest)}
     if mode in READY:
-        confirm = mode not in ("ready-screen", "ready-collect")
+        confirm = mode not in ("ready-screen", "ready-collect", "ready-widths")
         if trained or not rtorrent or bool(reference) != confirm:
             raise ValueError("Ready trials need --rtorrent and only confirmations take --reference")
         current, digest, identity = layout(build, True)
@@ -136,6 +138,8 @@ def check_row(row, expected_hash, seed):
         env["TNG_STORAGE_SCATTER_READS"] = "16"
         if row.get("rcvlowat") != 8 or row.get("scatter") != 16:
             raise ValueError("Expected a sixteen-block read and eight-request threshold")
+    if label in ("collect", "previous") and (row.get("scatter") != 8 or row.get("rcvlowat") != 8):
+        raise ValueError("Expected an eight-block read and eight-request threshold")
     if label == "pair":
         env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
     if label in SOCKET:
@@ -242,7 +246,8 @@ def compare(opts):
     if opts.mode == "refill-grid":
         candidate = "both"
     if opts.mode in READY:
-        candidate = "turn" if opts.mode == "ready-screen" else opts.mode.removeprefix("ready-")
+        candidate = {"ready-screen": "turn", "ready-widths": "pair"}.get(
+            opts.mode, opts.mode.removeprefix("ready-"))
     result = report(rows, candidate, list(mapping), ROUNDS, [case])
     result.update(mode=opts.mode, executables=mapping, seed=seed,
                   sha256={slot: digest for slot, (_, digest) in sources.items()},
