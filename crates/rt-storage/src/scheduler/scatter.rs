@@ -1236,8 +1236,10 @@ mod tests {
         let ready = combine_pending(&file, Destinations(&mut first, &mut second), &offsets, 4, 0);
         assert_eq!(ready, u16::MAX);
         for (slot, block) in first
-            .chunks_exact(4)
-            .chain(second.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .chain(second.as_chunks::<4>().0)
             .enumerate()
         {
             let offset = offsets[slot] as usize;
