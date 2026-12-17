@@ -17,13 +17,19 @@ from seed_sweep_report import report
 
 
 ROUNDS = 4
-SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000}
+READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000}
+SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, **READY}
 OWNER = {"owner", "trained", "small"}
-SMALL = {"small", "lean"}
+SMALL = {"small", "lean", "control", "write", "turn", "reference"}
 
 
 def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
+    if mode == "ready-screen":
+        return {"control": "build", "write": "build", "turn": "build", "rt": "rt"}
+    if mode in ("ready-write", "ready-turn"):
+        candidate = mode.removeprefix("ready-")
+        return {"control": "build", candidate: "build", "reference": "reference", "rt": "rt"}
     if mode == "cache":
         return {"selective": "build", "lean": "build"}
     if mode == "confirmation":
@@ -68,7 +74,23 @@ def layout(folder, owner):
     return paths["compact"], manifest["sha256"], identity
 
 
-def inputs(build, trained, rtorrent, mode):
+def inputs(build, trained, rtorrent, mode, reference=None):
+    if mode in READY:
+        confirm = mode != "ready-screen"
+        if trained or not rtorrent or bool(reference) != confirm:
+            raise ValueError("Ready trials need --rtorrent and only confirmations take --reference")
+        current, digest, identity = layout(build, True)
+        files = {"build": (current, digest), "rt": (rtorrent.resolve(strict=True), sha256(rtorrent))}
+        if confirm:
+            previous, prior, other = layout(reference, True)
+            if (digest == prior or identity["rustc"] != other["rustc"]
+                    or identity["training"] != other["training"]
+                    or len(identity["parts"]) != len(other["parts"])):
+                raise ValueError("Expected a distinct reference with matched compiler and training recipe")
+            files["reference"] = (previous, prior)
+        return files
+    if reference:
+        raise ValueError("--reference requires ready-write or ready-turn")
     original, digest, identity = layout(build, False)
     files = {"build": (original, digest)}
     if mode == "cache":
@@ -91,7 +113,10 @@ def check_row(row, expected_hash, seed):
         env["TNG_UPLOAD_PEER_OWNER"] = "1"
     if label in SMALL:
         env["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=1"
-    if (row["binary_sha256"] != expected_hash or row["verified"] is not True
+    ready = label if label in ("turn", "write") else None
+    if ready:
+        env["TNG_UPLOAD_READY"] = ready
+    if (row.get("ready_path") != ready or row["binary_sha256"] != expected_hash or row["verified"] is not True
             or row["seed"] != seed or row["request_seed"] != seed + row["round"] - 1
             or row["kind"] != ("rtorrent" if label == "rt" else "torrentngd")
             or row["runtime_overrides"] != env or row["peer_owner"] is not (label in OWNER)
@@ -101,7 +126,7 @@ def check_row(row, expected_hash, seed):
 
 
 def compare(opts):
-    sources = inputs(opts.build, opts.trained, opts.rtorrent, opts.mode)
+    sources = inputs(opts.build, opts.trained, opts.rtorrent, opts.mode, opts.reference)
     mapping = treatments(opts.mode, opts.workload)
     case = CASES[opts.workload]
     seed = opts.seed if opts.seed is not None else SEEDS[opts.mode] + case
@@ -118,7 +143,7 @@ def compare(opts):
             "--balanced-pairs"]
     if opts.device_counters:
         args.append("--device-counters")
-    if opts.workload == "warm":
+    if opts.workload in ("warm", "evicted"):
         args.extend(["--read-checkpoint-mib", "4"])
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         arms = {}
@@ -132,6 +157,8 @@ def compare(opts):
             arms[slot] = exe
         for label, slot in mapping.items():
             args.extend(client_options(label, arms[slot], case, label != "rt", group_blocks=8))
+            if label in ("turn", "write"):
+                args.extend([f"--ready-{label}", label])
             if label in OWNER:
                 args.extend(["--peer-owner", label])
             if label != "rt" and opts.workload != "warm":
@@ -147,6 +174,8 @@ def compare(opts):
     for row in rows:
         check_row(row, sources[mapping[row["client"]]][1], seed)
     candidate = "trained" if opts.mode == "layout" else "lean"
+    if opts.mode in READY:
+        candidate = "turn" if opts.mode == "ready-screen" else opts.mode.removeprefix("ready-")
     result = report(rows, candidate, list(mapping), ROUNDS, [case])
     result.update(mode=opts.mode, executables=mapping, seed=seed,
                   sha256={slot: digest for slot, (_, digest) in sources.items()},
@@ -158,11 +187,12 @@ def compare(opts):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("build", type=Path, help="Compact build trained without peer ownership")
+    parser.add_argument("build", type=Path, help="Use --train-peer-owner only for ready modes")
     parser.add_argument("--trained", type=Path, help="Matched build trained with --train-peer-owner")
+    parser.add_argument("--reference", type=Path, help="Previous owner-trained build in ready confirmations")
     parser.add_argument("--rtorrent", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--workload", choices=("capped", "warm"), default="capped")
+    parser.add_argument("--workload", choices=CASES, default="capped")
     parser.add_argument("--mode", choices=SEEDS, default="layout")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--device-counters", action="store_true")

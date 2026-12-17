@@ -49,7 +49,8 @@ def require_packed(manifest):
         raise ValueError("The low-memory profile needs a build made with --pack-relocations")
 
 
-def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False, ready=None):
+def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False, ready=None,
+           tcache_count=None):
     if turn_batch and group_blocks != 8:
         raise ValueError("--turn-batch requires --group-blocks 8")
     paths, manifest = check_build(build.resolve(strict=True))
@@ -64,6 +65,13 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
         if ready not in ("turn", "write"):
             raise ValueError("Unknown ready upload path")
         overrides["TNG_UPLOAD_READY"] = ready
+    if tcache_count is not None:
+        if type(tcache_count) is not int or not 0 <= tcache_count <= 7:
+            raise ValueError("Choose a glibc tcache count from 0 through 7")
+        key = "glibc.malloc.tcache_count"
+        tunables = [item for item in os.environ.get("GLIBC_TUNABLES", "").split(":")
+                    if item and item.partition("=")[0] != key]
+        overrides["GLIBC_TUNABLES"] = ":".join([*tunables, f"{key}={tcache_count}"])
     if peer_owner:
         overrides["TNG_UPLOAD_PEER_OWNER"] = "1"
     if ramp_slow:
@@ -75,6 +83,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--group-blocks", type=int, choices=(8, 16), default=16,
                         help="set the scatter group limit and receive threshold together")
+    parser.add_argument("--tcache-count", type=int, choices=range(8),
+                        help="set the glibc per-thread cache depth per size class")
     parser.add_argument("--ready", choices=("write", "turn"),
                         help="test direct paced writes or the combined paced peer loop")
     parser.add_argument("--peer-owner", action="store_true",
@@ -90,6 +100,7 @@ if __name__ == "__main__":
         parser.error("This profile needs Linux and a GNU loader with RELR support")
     try:
         launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch,
-               ramp_slow=args.ramp_slow, peer_owner=args.peer_owner, ready=args.ready)
+               ramp_slow=args.ramp_slow, peer_owner=args.peer_owner, ready=args.ready,
+               tcache_count=args.tcache_count)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

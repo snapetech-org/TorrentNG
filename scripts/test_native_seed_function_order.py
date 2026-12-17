@@ -749,6 +749,26 @@ class LocalComparisonTests(unittest.TestCase):
                 launcher.launch(self.root, [])
             execute.assert_called_once()
 
+    def test_ready_launch_preserves_unrelated_tunables_and_unset_profile(self):
+        import run_compact_seed as launcher
+        self.manifest["link"] = "ordered-relr"
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+        old = "glibc.malloc.tcache_count=7:glibc.malloc.trim_threshold=65536:glibc.malloc.tcache_count=2"
+        with patch.dict(os.environ, {"GLIBC_TUNABLES": old}, clear=True), patch.object(os, "execve") as run:
+            launcher.launch(self.root, [], 8)
+            default = run.call_args.args[-1]
+            self.assertNotIn("TNG_UPLOAD_READY", default)
+            self.assertEqual(default["GLIBC_TUNABLES"], old)
+            for mode, count in (("turn", 1), ("write", 0)):
+                launcher.launch(self.root, [], 8, ready=mode, tcache_count=count)
+                self.assertEqual(run.call_args.args[-1], {**default, "TNG_UPLOAD_READY": mode,
+                    "GLIBC_TUNABLES": f"glibc.malloc.trim_threshold=65536:glibc.malloc.tcache_count={count}"})
+            for invalid in (dict(tcache_count=-1), dict(tcache_count=8), dict(ready="invalid")):
+                with self.assertRaises(ValueError):
+                    launcher.launch(self.root, [], 8, **invalid)
+            self.assertEqual(os.environ["GLIBC_TUNABLES"], old)
+            self.assertEqual(run.call_count, 3)
+
     def test_peer_owner_leaves_rate_wakes_and_ordinary_launch_unchanged(self):
         import run_compact_seed as launcher
         self.manifest["link"] = "ordered-relr"

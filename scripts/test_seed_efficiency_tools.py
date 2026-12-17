@@ -312,6 +312,50 @@ class MemoryComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provenance"):
             memory.inputs(self.build, self.trained, self.rt, "layout")
 
+    def test_ready_trials_separate_runtime_effects_from_build_drift(self):
+        import shutil
+        arms = memory.treatments("ready-screen", "short")
+        self.assertEqual(arms, dict(control="build", write="build", turn="build", rt="rt"))
+        self.assertEqual(set(memory.inputs(self.trained, None, self.rt, "ready-screen")), {"build", "rt"})
+        previous = self.trained.parent / "reference"
+        shutil.copytree(self.trained, previous)
+        for mode in ("ready-write", "ready-turn"):
+            self.assertEqual(list(memory.treatments(mode, "capped")),
+                             ["control", mode.removeprefix("ready-"), "reference", "rt"])
+            with self.assertRaises(ValueError):
+                memory.inputs(self.trained, None, self.rt, mode)
+            with self.assertRaises(ValueError):
+                memory.inputs(self.trained, None, self.rt, mode, previous)
+        (previous / "torrentngd").write_bytes(b"older")
+        meta = previous / "manifest.json"
+        data = json.loads(meta.read_text())
+        data["sha256"] = tools.sha256(previous / "torrentngd")
+        meta.write_text(json.dumps(data))
+        record = previous / "comparison.json"
+        record.write_text(json.dumps({**json.loads(record.read_text()), "ordered-relr_sha256": data["sha256"]}))
+        self.assertEqual(set(memory.inputs(self.trained, None, self.rt, "ready-write", previous)),
+                         {"build", "reference", "rt"})
+        for field in ("rustc", "train_peer_owner"):
+            meta.write_text(json.dumps({**data, field: "different"}))
+            with self.assertRaises(ValueError):
+                memory.inputs(self.trained, None, self.rt, "ready-turn", previous)
+        with self.assertRaises(ValueError):
+            memory.inputs(self.build, None, self.rt, "ready-screen")
+
+    def test_ready_trials_reject_undeclared_settings(self):
+        env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1")
+        for client in ("control", "write", "turn", "reference"):
+            mode = client if client in ("write", "turn") else None
+            overrides = dict(env, TNG_UPLOAD_READY=mode) if mode else env
+            row = dict(client=client, binary_sha256="hash", verified=True, seed=42, request_seed=43,
+                       round=2, kind="torrentngd", runtime_overrides=overrides, ready_path=mode,
+                       peer_owner=False, tcache_count=1, diagnostic=False, native_api=False, peer_cache_mib=None)
+            memory.check_row(row, "hash", 42)
+            with self.assertRaises(ValueError):
+                memory.check_row(dict(row, ready_path="other"), "hash", 42)
+            with self.assertRaises(ValueError):
+                memory.check_row(dict(row, runtime_overrides=dict(overrides, TNG_UPLOAD_READY="other")), "hash", 42)
+
     def test_rejects_hidden_ownership_or_allocator_changes(self):
         env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1")
         row = dict(client="lean", binary_sha256="hash", verified=True, seed=42, request_seed=43,

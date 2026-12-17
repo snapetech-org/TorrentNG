@@ -1597,6 +1597,54 @@ change across rounds. Check CPU cost alongside anonymous and proportional
 resident memory with the same arena count, executable and transfer.
 Other allocators may ignore this setting.
 
+### Isolating ready writes from changes in code layout
+
+Start with two builds made with the same Rust compiler and the same
+`--pack-relocations --parts 4 --train-peer-owner` recipe. The reference
+is the previous build you want to preserve. Training with a shared
+owner affects function placement. All of these trials use independent
+peer tasks at runtime. The eight-block profile includes
+`glibc.malloc.tcache_count=1`, selective rate wakeups, and text reclaim.
+
+```sh
+python3 scripts/compare_seed_memory.py current --mode ready-screen \
+    --workload short --rtorrent /usr/bin/rtorrent --device-counters \
+    --output /var/tmp/ready-screen
+python3 scripts/compare_seed_memory.py current --mode ready-turn \
+    --workload capped --reference previous --rtorrent /usr/bin/rtorrent \
+    --device-counters --output /var/tmp/ready-confirmation
+```
+
+The screen rotates control, write, turn and rTorrent through four launch
+positions. The first three use the same executable. The write path tries
+one vectored write of an already funded group. The turn path also checks
+for commands, timers and incoming messages ahead of an eligible read
+completion on alternating waits. Both resume the regular writer at the
+first unsent byte on a short write. Both settings are experimental.
+The ordinary daemon leaves them disabled unless `TNG_UPLOAD_READY` is
+set to `write` or `turn`.
+
+Use `ready-write` or `ready-turn` to compare the chosen setting with
+the control, the previous build and rTorrent. Repeat with `warm` and
+`evicted` to check for regressions outside the capped path. Give each
+series its own output directory. Compare process CPU per verified GiB,
+peak PSS, transfer rate and worst receiver p99 together. A lower CPU
+cost against an older executable alone cannot establish that the
+runtime change helped.
+
+For manual checks the matching launcher options are `--group-blocks 8
+--tcache-count 1`, with an optional `--ready write` or `--ready turn`
+before the build path. The launcher preserves unrelated glibc tunables.
+Use the comparison runner for clean, recorded environments.
+
+With the separate diagnostics build, use `--work-stats` on a native
+sweep. Sum `select_ns` and `collect_ns`, then subtract `receive_ns`,
+`credit_ns` and `storage_ns` to isolate time spent choosing work and
+checking completions. The underlying reads and receives are polled
+inside these regions. Track `settle_ns` separately for charging,
+retirement and refill decisions. Worker CPU is outside the peer timer.
+Keep instrumented samples out of the performance comparison.
+
 ### Cold partial reads and disconnects
 
 Run the sparse probe on Linux with paths to two direct executables and a
