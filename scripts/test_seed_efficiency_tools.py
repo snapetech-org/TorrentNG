@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import compare_seed_affinity as affinity
 import compare_seed_memory as memory
 import native_seed_pgo as pgo
 import seed_efficiency_tools as tools
@@ -246,6 +247,49 @@ class QualificationTests(unittest.TestCase):
                 with self.assertRaises(ValueError): pgo.validate_profile(profile)
             with patch.object(pgo, "source_digest", return_value="different"):
                 with self.assertRaises(ValueError): pgo.validate_profile(profile)
+
+
+class AffinityTests(unittest.TestCase):
+    def test_each_cpu_and_order_is_balanced_within_placements(self):
+        pool = "1,3,4,11"
+        trials = list(affinity.schedule(pool, 99))
+        self.assertEqual(len(trials), 8)
+        self.assertEqual([mask for _, name, mask, _, _ in trials if name == "single"], pool.split(","))
+        positions = {}
+        for offset in range(0, len(trials), 2):
+            group = trials[offset:offset+2]
+            self.assertEqual({trial[3] for trial in group}, {99 + offset // 2})
+            self.assertEqual({trial[1] for trial in group}, {"single", "pool"})
+            for i, (_, name, mask, seed, order) in enumerate(group):
+                if name == "pool":
+                    self.assertEqual(mask, pool)
+                for j, label in enumerate(order):
+                    positions.setdefault((name, label), []).append(2 * i + j)
+        self.assertEqual(len(positions), 4)
+        for sequence in positions.values():
+            self.assertEqual(sorted(sequence), list(range(4)))
+
+    def test_rejects_partial_or_repeated_cpu_pools_and_seed_overflow(self):
+        for mask in ("1,2,3", "1,1,2,3", "0,1,2,3,4", "0,1,2,02", "0-3"):
+            with self.assertRaises(ValueError):
+                list(affinity.schedule(mask, 0))
+        for bad in (-1, 2**64-3):
+            with self.assertRaises(ValueError):
+                list(affinity.schedule("1,2,3,4", bad))
+
+    def test_affinity_must_match_actual_process_sampler_and_launch_order(self):
+        rows = [dict(client=label, round=1, position=idx, case=14, client_cpus="3",
+                     pages_before={"resident": 2, "total": 2},
+                     cpu_steal={"ticks_by_cpu": {"3": 0}})
+                for idx, label in enumerate(affinity.LABELS, 1)]
+        digests = dict.fromkeys(affinity.LABELS, "digest")
+        with patch.object(affinity, "check_row"), patch.object(affinity, "report"):
+            affinity.check_pair(rows, 14, affinity.LABELS, "3", 42, digests)
+            for change in (dict(client_cpus="2"), dict(position=1), dict(round=2),
+                           dict(cpu_steal={"ticks_by_cpu": {"3": 0, "4": 0}}),
+                           dict(pages_before={"resident": 1, "total": 2})):
+                with self.assertRaises(ValueError):
+                    affinity.check_pair([rows[0], dict(rows[1], **change)], 14, affinity.LABELS, "3", 42, digests)
 
 
 class MemoryComparisonTests(unittest.TestCase):

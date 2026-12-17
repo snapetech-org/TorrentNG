@@ -648,6 +648,68 @@ order. A range that crosses 1 means one round can change the winner.
 It does not estimate a confidence interval. For a single round the
 list is empty and the range is null.
 
+### Check whether short TCP request runs benefit from a longer wait
+
+The Linux experiment uses the same eight-block group and shared grant
+deadline as `collect`. It adds a single nonblocking TCP peek if the
+threshold reaches its first timer with an empty decoder buffer.
+An empty socket or a short run of complete, request-shaped frames can
+continue until the original deadline plus one millisecond. The decoder
+still validates every request. A partial frame, control message, EOF
+with no remaining bytes, failed peek or full threshold ends the wait.
+Peer commands stay live. The second timeout always resumes the ordinary
+path. The timer budget excludes scheduler delay. Control bytes arriving
+during the extension may wait for the remaining interval.
+
+~~~sh
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-gather --reference target/prior-pulse \
+  --rtorrent /usr/bin/rtorrent --device-counters \
+  --workload capped --output target/gather-capped
+python3 scripts/run_compact_seed.py --group-blocks 8 --tcache-count 1 \
+  --turn-pulse --gather-refill target/current --version
+~~~
+
+Use an owner-trained compact reference with pulse support. The previous
+binary uses collect timing. The current file runs once with collect and
+once with gather in every round. Compare the latter two to isolate timing.
+Compare collect to previous to check for a change in the binary. Use warm
+and evicted single-peer controls to check the inactive path.
+
+For diagnostics, give a named client both `--rcvlowat LABEL=8` and
+`--gather-refill LABEL` in the native sweep and enable `--wake-stats`.
+Run the same file with the threshold alone to capture the control.
+First timeouts are split into empty, short request run, full, and other.
+Other includes partial data, control messages, decoder leftovers, EOF
+and socket errors. The full category counts bytes regardless of type.
+The sum of first timeouts plus repeat expirations equals final deadline
+restorations plus extensions. Earlier daemons omit these counters.
+The ordinary collect path pays for a peek only when diagnostics are on.
+
+### Separate CPU placement from changes in the peer loop
+
+Use a Linux host with at least eight allowed logical CPUs. Give the
+receivers the last four and reserve the preceding four for the clients.
+
+~~~sh
+python3 scripts/compare_seed_affinity.py target/current \
+  --rtorrent /usr/bin/rtorrent --workload short --device-counters \
+  --output target/affinity-short
+~~~
+
+The runner compares collect timing with rTorrent. Each client runs with
+the whole pool and again on the same single CPU as its competitor.
+Each round uses a different fixture and request order, shared by all
+four launches. The single CPU rotates, each treatment visits each
+position once, and the client pair runs in both orders. The per-CPU
+samples must match the requested mask. The output keeps the mask and
+the full four-launch block number alongside each two-client trial.
+
+Compare placements within each block before comparing clients. A narrower
+mask can change the number of threads, scheduling and available CPU time.
+This test cannot identify the separate cost of migrations. Use a fresh
+output directory and seed for a sustained repeat with `--workload capped`.
+
 ### Test upload turn deadlines
 
 Add `--turn-deadline` to the local comparison command to try
