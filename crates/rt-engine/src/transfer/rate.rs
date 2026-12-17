@@ -247,6 +247,7 @@ pub struct RateTree {
     /// Earliest waiting retry is always the first entry.
     wake_queue: BTreeSet<(Nanos, RatePeerId)>,
     next_grant_id: u64,
+    single_wide_turn: bool,
 }
 
 impl RateTree {
@@ -257,7 +258,15 @@ impl RateTree {
             peers: HashMap::new(),
             wake_queue: BTreeSet::new(),
             next_grant_id: 1,
+            single_wide_turn: false,
         }
+    }
+
+    /// An optional cap on concurrent expansion in automatic upload pacing.
+    /// The grant ledger remains the only owner of scheduling state.
+    pub(crate) fn with_single_wide_turn(mut self, enabled: bool) -> Self {
+        self.single_wide_turn = enabled;
+        self
     }
 
     /// Update the process-wide limit without minting credit.
@@ -655,6 +664,21 @@ impl RateTree {
                 // Keep full eight-block groups when the link cannot pay for
                 // sixteen within the same fairness and rotation deadlines.
                 let capacity = self.upload_turn_capacity(peer, cap)?;
+                // Re-evaluate at grant time as well as during planning. A
+                // parked request owns no credit and cannot block expansion.
+                // The capacity check limits this ordered index to one swarm
+                // of at most four peers here, even after large peer churn.
+                if self.single_wide_turn
+                    && pacing == UploadPacing::Auto
+                    && capacity >= MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS
+                    && self.torrents[&peer.torrent].peers.iter().any(|(_, id)| {
+                        self.peers[id].refundable_bytes
+                            > UPLOAD_GROUP_BLOCKS as u64
+                                * u64::from(rt_piece_picker::MAX_BLOCK_SIZE)
+                    })
+                {
+                    return Some(UPLOAD_GROUP_BLOCKS);
+                }
                 (capacity >= UPLOAD_GROUP_BLOCKS)
                     .then_some(capacity / UPLOAD_GROUP_BLOCKS * UPLOAD_GROUP_BLOCKS)
             }
@@ -1381,6 +1405,86 @@ mod tests {
         assert!(tree.retire_demand(p, 3));
         assert!(tree.waiting_peers(4).is_empty());
         assert!(!tree.has_change_waiters(p.torrent));
+    }
+
+    #[test]
+    fn single_wide_turn_rechecks_planned_groups_without_serializing_small_reads() {
+        let peers = [peer(1, 0), peer(1, 1), peer(1, 2), peer(1, 3)];
+        let lengths = [BLOCK as u32; 16];
+        for enabled in [false, true] {
+            let mut tree = RateTree::new(Some(16 << 20), 0).with_single_wide_turn(enabled);
+            tree.add_torrent(peers[0].torrent, Some(16 << 20), 0);
+            for p in peers {
+                tree.add_peer(p, 1);
+            }
+            // All four plans see room before anyone has been funded.
+            for p in peers {
+                assert_eq!(tree.upload_group_for(p, UploadPacing::Auto), Some(16));
+            }
+            let mut grants = Vec::new();
+            for (slot, p) in peers.into_iter().enumerate() {
+                let (grant, id, bytes) =
+                    tree.try_payload_grant(p, None, 16 * BLOCK, &lengths, SEC, UploadPacing::Auto);
+                assert_eq!(grant, Grant::Granted);
+                assert_eq!(
+                    bytes,
+                    if enabled && slot > 0 {
+                        8 * BLOCK
+                    } else {
+                        16 * BLOCK
+                    }
+                );
+                grants.push((p, id.unwrap(), bytes));
+            }
+            let total = grants.iter().map(|g| g.2).sum::<u64>();
+            assert_eq!(total, if enabled { 40 * BLOCK } else { 64 * BLOCK });
+            assert_eq!(
+                tree.upload_group_for(peers[0], UploadPacing::Wide),
+                Some(16)
+            );
+            for (p, id, bytes) in grants {
+                assert_eq!(tree.settle_grant(p, id, bytes), bytes);
+            }
+            assert_eq!(
+                tree.upload_group_for(peers[3], UploadPacing::Auto),
+                Some(16)
+            );
+        }
+    }
+
+    #[test]
+    fn single_wide_turn_follows_live_credit_through_refund_disconnect_and_rate_change() {
+        let mut tree = RateTree::new(None, 0).with_single_wide_turn(true);
+        tree.set_global_limit(Some(16 << 20), 0);
+        let (a, b, c) = (peer(1, 0), peer(1, 1), peer(1, 2));
+        tree.add_torrent(a.torrent, None, 0);
+        for p in [a, b, c] {
+            tree.add_peer(p, 1);
+        }
+        let lengths = [BLOCK as u32; 16];
+        let (grant, _, _) =
+            tree.try_payload_grant(a, None, 16 * BLOCK, &lengths, 0, UploadPacing::Auto);
+        assert!(matches!(grant, Grant::Wait { .. }));
+        assert_eq!(tree.upload_group_for(b, UploadPacing::Auto), Some(16));
+        let (grant, id, bytes) =
+            tree.try_payload_grant(a, None, 16 * BLOCK, &lengths, SEC, UploadPacing::Auto);
+        assert_eq!(grant, Grant::Granted);
+        assert_eq!(tree.upload_group_for(b, UploadPacing::Auto), Some(8));
+        let id = id.unwrap();
+        assert_eq!(tree.settle_grant(a, id, 4 * BLOCK), 4 * BLOCK);
+        assert_eq!(tree.upload_group_for(b, UploadPacing::Auto), Some(8));
+        assert_eq!(tree.refund_grant(a, id, bytes, SEC), 12 * BLOCK);
+        assert_eq!(tree.upload_group_for(b, UploadPacing::Auto), Some(16));
+        let (grant, _, _) =
+            tree.try_payload_grant(b, None, 16 * BLOCK, &lengths, SEC, UploadPacing::Auto);
+        assert_eq!(grant, Grant::Granted);
+        assert_eq!(tree.upload_group_for(c, UploadPacing::Auto), Some(8));
+        tree.remove_peer(b);
+        assert_eq!(tree.upload_group_for(c, UploadPacing::Auto), Some(16));
+        tree.set_global_limit(Some(8 << 20), SEC);
+        assert_eq!(tree.upload_group_for(c, UploadPacing::Auto), Some(8));
+        tree.set_global_limit(None, SEC);
+        assert_eq!(tree.upload_group_for(c, UploadPacing::Auto), None);
     }
 
     #[test]

@@ -110,7 +110,11 @@ impl GlobalNetworkBudget {
             next_demand: AtomicU64::new(1),
         });
         let upload_tree = Arc::new(HierarchicalRateService {
-            tree: Mutex::new(RateTree::new(upload_limit_bytes_per_sec, 0)),
+            tree: Mutex::new(
+                RateTree::new(upload_limit_bytes_per_sec, 0).with_single_wide_turn(
+                    std::env::var("TNG_UPLOAD_WIDE_GRANTS").as_deref() == Ok("1"),
+                ),
+            ),
             auto_turns: AtomicBool::new(UploadPacing::auto_candidate(upload_limit_bytes_per_sec)),
             origin: upload_origin,
             changed: RateLimitCancellation::default(),
