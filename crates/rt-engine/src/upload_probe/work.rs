@@ -7,6 +7,13 @@ use rt_storage::scheduler::upload_cpu::{Counter, ScatterCpu};
 #[derive(Default)]
 pub(crate) struct Work {
     pub driver: Counter,
+    pub select: Counter,
+    pub collect: Counter,
+    pub settle: Counter,
+    pub paced_turns: AtomicU64,
+    pub direct_full: AtomicU64,
+    pub direct_partial: AtomicU64,
+    pub direct_blocked: AtomicU64,
     pub receive: Counter,
     pub intake: Counter,
     pub plan: Counter,
@@ -28,6 +35,9 @@ impl Work {
         // independently to expose unclassified work and timer overhead.
         let errors: u64 = [
             &self.driver,
+            &self.select,
+            &self.collect,
+            &self.settle,
             &self.receive,
             &self.intake,
             &self.plan,
@@ -52,6 +62,14 @@ impl Work {
         tracing::debug!(target: "torrentng::upload_drain",
             clock_errors = errors,
             driver_polls = self.driver.calls(),
+            select_polls = self.select.calls(),
+            select_ns = self.select.cpu_ns(),
+            collect_ns = self.collect.cpu_ns(),
+            settle_ns = self.settle.cpu_ns(),
+            paced_turns = self.paced_turns.load(Relaxed),
+            direct_full = self.direct_full.load(Relaxed),
+            direct_partial = self.direct_partial.load(Relaxed),
+            direct_blocked = self.direct_blocked.load(Relaxed),
             driver_ns = self.driver.cpu_ns(),
             receive_ns = self.receive.cpu_ns(),
             intake_calls = self.intake.calls(),

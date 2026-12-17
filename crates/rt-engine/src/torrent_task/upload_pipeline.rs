@@ -9,6 +9,7 @@ pub(super) async fn send_upload_batch(
     following: Option<&UploadBatchCompletion>,
     ready: &[usize],
     cursor: &mut UploadWriteCursor,
+    direct: Option<ready_upload::Direct<'_>>,
 ) -> Result<usize, (usize, anyhow::Error)> {
     #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
     if let Ok(UploadPayloadBatch::Mapped { data, .. }) = &batch.result {
@@ -62,9 +63,19 @@ pub(super) async fn send_upload_batch(
                     }
                 }
             }
+            let mut prefix = ready_upload::Prefix::default();
+            if let Some(ready_write) = direct.filter(|_| {
+                following.is_none() && ready == &ORDERED_UPLOAD_SLOTS[..UPLOAD_GROUP_BLOCKS]
+            }) {
+                prefix = ready_upload::try_group(framed.get_ref(), batch, cursor, ready_write.0)
+                    .map_err(|error| (0, anyhow::Error::from(error)))?;
+                if prefix.completed == UPLOAD_GROUP_BLOCKS {
+                    return Ok(prefix.completed);
+                }
+            }
             let frames = WireFrames::prepare((0..count).map(frame))
                 .map_err(|error| (0, anyhow::Error::from(error)))?;
-            write_prepared_frames(framed.get_mut(), &frames, cursor)
+            write_prepared_frames(framed.get_mut(), &frames, cursor, prefix)
                 .await
                 .map_err(|(completed, error)| (completed, error.into()))
         }
@@ -224,20 +235,22 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     let frames = WireFrames::prepare(pieces.iter().copied()).map_err(|error| (0, error))?;
-    write_prepared_frames(stream, &frames, cursor).await
+    write_prepared_frames(stream, &frames, cursor, ready_upload::Prefix::default()).await
 }
 
 // Store only wire headers and borrowed payload slices across a blocked
 // write. A full 16-frame group no longer spills a second vector of
 // (piece, offset, bytes) tuples. Validate all frames before writing.
-struct WireFrames<'a> {
+pub(super) struct WireFrames<'a> {
     headers: [[u8; 13]; MAX_UPLOAD_WRITE_FRAMES],
     bodies: [&'a [u8]; MAX_UPLOAD_WRITE_FRAMES],
     len: usize,
 }
 
 impl<'a> WireFrames<'a> {
-    fn prepare(pieces: impl Iterator<Item = (u32, u32, &'a [u8])>) -> std::io::Result<Self> {
+    pub(super) fn prepare(
+        pieces: impl Iterator<Item = (u32, u32, &'a [u8])>,
+    ) -> std::io::Result<Self> {
         let mut frames = Self {
             headers: [[0; 13]; MAX_UPLOAD_WRITE_FRAMES],
             bodies: [&[]; MAX_UPLOAD_WRITE_FRAMES],
@@ -270,10 +283,11 @@ impl<'a> WireFrames<'a> {
     }
 }
 
-async fn write_prepared_frames<W>(
+pub(super) async fn write_prepared_frames<W>(
     stream: &mut W,
     frames: &WireFrames<'_>,
     cursor: &mut UploadWriteCursor,
+    prefix: ready_upload::Prefix,
 ) -> Result<usize, (usize, std::io::Error)>
 where
     W: tokio::io::AsyncWrite + Unpin,
@@ -286,9 +300,9 @@ where
     // Only the first incomplete frame can have a partial header or body.
     // Build the iovecs on the stack when the socket is polled, so neither
     // those pointers nor a cursor for every frame live in the peer task.
-    let mut completed = 0;
-    let mut header_offset = 0;
-    let mut payload_offset = 0;
+    let mut completed = prefix.completed;
+    let mut header_offset = prefix.header;
+    let mut payload_offset = prefix.payload;
     let write = async {
         while completed < bodies.len() {
             let mut written = poll_fn(|cx| {

@@ -252,6 +252,11 @@ def report(rows, candidate, labels, repeats, cases):
         turn_deadline = row.get("turn_deadline", False)
         turn_round = row.get("turn_round", False)
         turn_batch = row.get("turn_batch", False)
+        ready_path = row.get("ready_path")
+        if ready_path is not None and (ready_path not in ("write", "turn") or identity[1] != "torrentngd"):
+            raise ValueError("Invalid ready upload path")
+        if ready_path != (row.get("runtime_overrides") or {}).get("TNG_UPLOAD_READY"):
+            raise ValueError("Ready upload setting differs from launch environment")
         peer_owner = row.get("peer_owner", False)
         if type(peer_owner) is not bool or (peer_owner and identity[1] != "torrentngd"):
             raise ValueError("Invalid TorrentNG peer owner policy")
@@ -272,7 +277,7 @@ def report(rows, candidate, labels, repeats, cases):
         window_progress = row.get("window_progress", False)
         if type(window_progress) is not bool or (window_progress and identity[1] != "torrentngd"):
             raise ValueError("Invalid TorrentNG upload progress policy")
-        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round, turn_batch, peer_owner)
+        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round, turn_batch, peer_owner, ready_path)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8, 16)
                                     or identity[1] != "torrentngd"):

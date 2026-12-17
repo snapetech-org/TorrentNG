@@ -315,6 +315,23 @@ class SweepReport(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "seed admissions"):
                 probe.owner_admissions([line] * count, enabled, 4, cap)
 
+    def test_ready_path_must_match_the_same_activation_for_every_round(self):
+        rows = sample()
+        peers = [r for r in rows if r["client"] == "new"]
+        for made in ("write", "turn"):
+            for row in peers:
+                row.update(ready_path=made, runtime_overrides={"TNG_UPLOAD_READY": made})
+            sweep.report(rows, "new", ["old", "new"], 10, [1])
+            peers[0]["ready_path"] = None
+            with self.assertRaisesRegex(ValueError, "launch environment"):
+                sweep.report(rows, "new", ["old", "new"], 10, [1])
+            peers[0]["runtime_overrides"] = {}
+            with self.assertRaisesRegex(ValueError, "Client changed"):
+                sweep.report(rows, "new", ["old", "new"], 10, [1])
+            peers[0]["ready_path"] = True
+            with self.assertRaisesRegex(ValueError, "Invalid ready"):
+                sweep.report(rows, "new", ["old", "new"], 10, [1])
+
     def test_peer_owner_is_distinct_from_rate_wake_mode(self):
         rows = sample()
         peers = [r for r in rows if r["client"] == "new"]
@@ -521,6 +538,18 @@ class SweepReport(unittest.TestCase):
         worker = dict(scatter_worker_ns=300, scatter_worker_calls=1, scatter_decisions=3,
                       scatter_decision_ns=2, scatter_ready_ns=3, scatter_ready_calls=1)
         extended = row({**detail, **worker})
+        turns = dict(select_ns=58, select_polls=17, collect_ns=4, settle_ns=6, paced_turns=4,
+                     direct_full=1, direct_partial=1, direct_blocked=1)
+        complete = {**detail, **worker, **turns}
+        self.assertEqual(probe.work_totals([row(complete)] * 2, 2)["direct_full"], 2)
+        for bad in (dict(select_ns=51), dict(settle_ns=15), dict(paced_turns=20),
+                    dict(direct_full=4), dict(direct_blocked=False), dict(select_polls=0)):
+            with self.assertRaises(ValueError):
+                probe.work_totals([row({**complete, **bad})], 1)
+        for bad in ([row(complete), extended], [extended, row(complete)],
+                    [row({**worker, **detail, "direct_full": 1})]):
+            with self.assertRaises(ValueError):
+                probe.work_totals(bad, len(bad))
         extra = probe.work_totals([extended, extended], 2)
         self.assertEqual(extra["scatter_worker_ns"], 600)
         self.assertEqual(extra["driver_ns"], 200)

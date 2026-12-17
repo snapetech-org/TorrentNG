@@ -428,6 +428,8 @@ WORK_DETAIL = CREDIT_DETAIL + READ_DETAIL + (
     "grant_first_calls", "grant_retry_calls", "scatter_jobs", "scatter_backend_polls")
 
 
+WORK_TURNS = ("select_ns", "select_polls", "collect_ns", "settle_ns", "paced_turns",
+              "direct_full", "direct_partial", "direct_blocked")
 WORK_SCATTER = ("scatter_decision_ns", "scatter_decisions", "scatter_ready_ns", "scatter_ready_calls",
                 "scatter_worker_ns", "scatter_worker_calls")
 
@@ -440,19 +442,24 @@ def work_totals(lines, peers, wakes=None):
     fields += tuple(stage + "_ns" for stage in stages)
     totals = dict.fromkeys(fields, 0)
     count = 0
-    detailed = worker = None
+    detailed = worker = turns = None
     for row in upload_events(lines, "work"):
         has_detail = any(k in row for k in WORK_DETAIL)
         has_worker = any(k in row for k in WORK_SCATTER)
+        has_turns = any(k in row for k in WORK_TURNS)
         if detailed is None:
-            detailed, worker = has_detail, has_worker
+            detailed, worker, turns = has_detail, has_worker, has_turns
+            if turns:
+                fields += WORK_TURNS
+                totals.update(dict.fromkeys(WORK_TURNS, 0))
             if worker:
                 fields += WORK_SCATTER
                 totals.update(dict.fromkeys(WORK_SCATTER, 0))
             if detailed:
                 fields += WORK_DETAIL
                 totals.update(dict.fromkeys(WORK_DETAIL, 0))
-        if has_detail != detailed or has_worker != worker or (worker and not detailed):
+        if ((has_detail, has_worker, has_turns) != (detailed, worker, turns)
+                or (worker and not detailed) or (turns and not worker)):
             raise ValueError("Mixed upload CPU summary versions")
         if (any(type(row.get(k)) is not int or row[k] < 0 for k in fields)
                 or row["clock_errors"] or not row["driver_ns"]
@@ -471,6 +478,15 @@ def work_totals(lines, peers, wakes=None):
                                                     or row["scatter_probe_ns"]
                                                     or row["scatter_backend_polls"]))):
                 raise ValueError("Inconsistent nested upload CPU counters")
+        # Select includes receive and the polled read. A drain can poll
+        # another read inside collect. Never bill either read twice.
+        if turns:
+            polls = row["select_ns"] + row["collect_ns"]
+            if (not row["select_polls"] or row["paced_turns"] > row["select_polls"]
+                    or row["direct_full"] + row["direct_partial"] + row["direct_blocked"] > row["write_polls"]
+                    or polls < row["receive_ns"] + row["credit_ns"] + row["storage_ns"]
+                    or polls + row["intake_ns"] + row["plan_ns"] + row["write_ns"] + row["settle_ns"] > row["driver_ns"]):
+                raise ValueError("Inconsistent peer turn counters")
         # The worker runs outside the caller and can outlive cancellation.
         # Its CPU is independent of driver time and of the final poll.
         if worker and (row["scatter_decision_ns"] > row["scatter_probe_ns"]
@@ -629,6 +645,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
     if label in args.scatter:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter[label])
+    if label in args.ready_write or label in args.ready_turn:
+        env["TNG_UPLOAD_READY"] = "turn" if label in args.ready_turn else "write"
     if label in args.peer_owner:
         env["TNG_UPLOAD_PEER_OWNER"] = "1"
     if label in args.next_turn:
@@ -761,6 +779,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     window_progress=label in args.window_progress,
                     next_turn=label in args.next_turn, turn_deadline=label in args.turn_deadline,
                     peer_owner=label in args.peer_owner, owner_admissions=admissions,
+                    ready_path=env.get("TNG_UPLOAD_READY"),
                     turn_round=label in args.turn_round, turn_batch=label in args.turn_batch,
                     feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
@@ -936,6 +955,10 @@ def main():
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
                    help="Set a named TorrentNG client's scattered read group size to 0, 2, 4, 8 or 16")
     p.add_argument("--wide", action="append", default=[], help="Allow 16-block groups for a named TorrentNG client")
+    p.add_argument("--ready-write", action="append", default=[], metavar="LABEL",
+                   help="Attempt a single direct TCP write for a fully funded, paced group")
+    p.add_argument("--ready-turn", action="append", default=[], metavar="LABEL",
+                   help="Also poll eligible paced reads alongside input, commands and timeout")
     p.add_argument("--peer-owner", action="append", default=[],
                    help="run eligible capped TCP seed peers on one task per torrent for the named client")
     p.add_argument("--turn-batch", action="append", default=[],
@@ -1034,7 +1057,9 @@ def main():
         p.error("--feedback-prefetch requires --scatter-nowait or --hybrid-nowait on the same client")
     if set(args.seed_reclaim) - set(args.text_reclaim):
         p.error("--seed-reclaim requires --text-reclaim on the same client")
-    controlled = (args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
+    if set(args.ready_write) & set(args.ready_turn):
+        p.error("Choose one ready path per client")
+    controlled = (args.ready_write + args.ready_turn + args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
                   + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait + args.overlap_refill + args.window_progress
                   + args.demand_prefetch + args.text_reclaim
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch

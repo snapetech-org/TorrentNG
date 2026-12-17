@@ -49,7 +49,7 @@ def require_packed(manifest):
         raise ValueError("The low-memory profile needs a build made with --pack-relocations")
 
 
-def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False):
+def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False, ready=None):
     if turn_batch and group_blocks != 8:
         raise ValueError("--turn-batch requires --group-blocks 8")
     paths, manifest = check_build(build.resolve(strict=True))
@@ -60,6 +60,10 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
     _, overrides = seed_profile(group_blocks)
     if turn_batch:
         overrides["TNG_UPLOAD_TURN_WAKE"] = "batch"
+    if ready is not None:
+        if ready not in ("turn", "write"):
+            raise ValueError("Unknown ready upload path")
+        overrides["TNG_UPLOAD_READY"] = ready
     if peer_owner:
         overrides["TNG_UPLOAD_PEER_OWNER"] = "1"
     if ramp_slow:
@@ -71,6 +75,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--group-blocks", type=int, choices=(8, 16), default=16,
                         help="set the scatter group limit and receive threshold together")
+    parser.add_argument("--ready", choices=("write", "turn"),
+                        help="test direct paced writes or the combined paced peer loop")
     parser.add_argument("--peer-owner", action="store_true",
                         help="share one task per torrent among eligible capped TCP seed peers")
     parser.add_argument("--turn-batch", action="store_true",
@@ -84,6 +90,6 @@ if __name__ == "__main__":
         parser.error("This profile needs Linux and a GNU loader with RELR support")
     try:
         launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch,
-               ramp_slow=args.ramp_slow, peer_owner=args.peer_owner)
+               ramp_slow=args.ramp_slow, peer_owner=args.peer_owner, ready=args.ready)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

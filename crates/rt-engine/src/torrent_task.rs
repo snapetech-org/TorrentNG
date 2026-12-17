@@ -79,6 +79,8 @@ mod peer_session;
 mod peer_transfer;
 #[path = "torrent_task/read_ahead.rs"]
 mod read_ahead;
+#[path = "torrent_task/ready_upload.rs"]
+mod ready_upload;
 #[path = "torrent_task/threshold.rs"]
 mod threshold;
 mod upload_deadline;
@@ -9340,6 +9342,12 @@ where
                 upload_reads.recent_writes = Some(Box::new(read_ahead::RecentWrites::new()));
             }
         }
+        use ready_upload::{PeerTurn, ReadyPath};
+        let ready_path = ReadyPath::configured(plain_upload, || {
+            upload.have_pieces.len() > 0
+                && upload.have_pieces.count_ones() == upload.have_pieces.len()
+        });
+        let mut last_paced = false;
         let mut drain = UploadDrain::new(plain_upload);
         // Only a complete, plaintext v1 seed can defer a socket refill.
         // Do not delay download progress or a serial peer's first request.
@@ -9415,8 +9423,44 @@ where
         if upload_accounting_batch.is_empty() {
             upload_accounting_flush.cancel();
         }
-        tokio::select! {
-            cmd = peer_cmd_rx.recv() => {
+        let paced = ready_path == ReadyPath::Turn && !last_paced
+            && upload_reads.paced_pending && !upload_reads.is_empty()
+            && !waiting_for_intake && !dispatch_upload_reads_now && !threshold.active()
+            && !upload_choked && outstanding.is_empty() && upload_accounting_batch.is_empty()
+            && deferred_peer_message.is_none();
+        last_paced = paced;
+        let wait = async {
+            let incoming = async {
+                match deferred_peer_message.take() {
+                    Some(result) => result,
+                    None => match probe {
+                        Some(p) => p.observe(peer_io.next()).await,
+                        None => peer_io.next().await,
+                    }
+                }
+            };
+            if paced {
+                #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+                if let Some(p) = probe {
+                    p.work.paced_turns.fetch_add(1, Ordering::Relaxed);
+                }
+                ready_upload::paced_turn(&mut peer_cmd_rx, &mut timeout_tick, incoming, &mut upload_reads).await
+            } else {
+                tokio::select! {
+                    cmd = peer_cmd_rx.recv() => PeerTurn::Command(cmd),
+                    msg = incoming, if !dispatch_upload_reads_now && (!refill_waiting || threshold.active()) => PeerTurn::Message(msg),
+                    batch = upload_reads.next(), if !upload_reads.is_empty() => PeerTurn::Upload(batch),
+                    _ = std::future::ready(()), if dispatch_upload_reads_now => PeerTurn::Dispatch,
+                    _ = upload_coalescing_flush.wait(), if waiting_for_intake => PeerTurn::IntakeDeadline,
+                    _ = timeout_tick.tick() => PeerTurn::Tick,
+                    _ = upload_accounting_flush.wait(), if !upload_accounting_batch.is_empty() => PeerTurn::Accounting,
+                }
+            }
+        };
+        #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+        let wait = crate::upload_probe::work::timed(probe.map(|p| &p.work.select), wait);
+        match wait.await {
+            PeerTurn::Command(cmd) => {
                 let Some(cmd) = cmd else {
                     // A dropped command sender means the owner can no
                     // longer control this peer. Do not leave the socket and
@@ -9618,15 +9662,7 @@ where
                     }
                 }
             }
-            msg_result = async {
-                match deferred_peer_message.take() {
-                    Some(result) => result,
-                    None => match probe {
-                        Some(p) => p.observe(peer_io.next()).await,
-                        None => peer_io.next().await,
-                    },
-                }
-            }, if !dispatch_upload_reads_now && (!refill_waiting || threshold.active()) => {
+            PeerTurn::Message(msg_result) => {
                 if threshold.active() {
                     threshold.restore(&peer_io, threshold::Resume::Socket, probe)?;
                     refill_waiting = false;
@@ -10191,7 +10227,7 @@ where
                     _ => {}
                 }
             }
-            upload_result = upload_reads.next(), if !upload_reads.is_empty() => {
+            PeerTurn::Upload(upload_result) => {
                 let Some(mut upload_completions) = upload_result else {
                     continue;
                 };
@@ -10203,6 +10239,7 @@ where
                     upload_dispatch_pending = true;
                     upload_coalescing_expired = true;
                 }
+                let paced_group = ready_path != ReadyPath::Off && upload_reads.paced_pending;
                 upload_reads.finish_batch(upload_completions.requests.len());
                 #[cfg(feature = "seed-diagnostics")]
                 if upload_completions.result.is_err() {
@@ -10220,14 +10257,17 @@ where
                 }
                 // Do not wait for another completion. Only examine work
                 // already started by this peer, and yield after eight frames.
-                let control_pending = drain.enabled && (upload_choked || deferred_peer_message.is_some()
+                let control_pending = (drain.enabled || paced_group) && (upload_choked || deferred_peer_message.is_some()
                     || !peer_cmd_rx.is_empty() || peer_cmd_rx.is_closed()
                     // The codec may already hold a cancel or interest change.
                     || matches!(&peer_io, PeerIo::Tcp(io) if !io.read_buffer().is_empty()));
-                let (all_ready, mut following) = drain.collect(
+                let collect = drain.collect(
                     &mut upload_reads, &upload_completions, &upload_obligations,
                     &upload.upload_control, control_pending,
-                ).await;
+                );
+                #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+                let collect = crate::upload_probe::work::timed(probe.map(|p| &p.work.collect), collect);
+                let (all_ready, mut following) = collect.await;
                 let mut filtered;
                 let ready_uploads = if all_ready {
                     &ORDERED_UPLOAD_SLOTS[..upload_completions.admitted]
@@ -10342,8 +10382,11 @@ where
                     {
                         threshold.arm(&peer_io, probe);
                     }
+                    let direct = paced_group && all_ready && !control_pending && following.is_none()
+                        && upload_reads.is_empty() && ready_uploads.len() == UPLOAD_GROUP_BLOCKS;
                     let write = send_upload_batch(
                         &mut peer_io, &upload_completions, following.as_ref(), ready_uploads, &mut send_cursor,
+                        direct.then_some(ready_upload::Direct(probe)),
                     );
                     let write = upload.upload_rate.network_budget.drive_upload_write(
                         upload.upload_rate.peer, !upload_reads.is_empty(), write,
@@ -10355,6 +10398,8 @@ where
                         Err((completed, error)) => (completed, Some(error)),
                     };
                     let completed_frames = completed_frames.min(ready_uploads.len() + following.as_ref().map_or(0, |g| g.admitted));
+                    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+                    let settle = probe.map(|p| p.work.settle.start());
                     // Settle before fallible protocol/accounting callbacks.
                     // The cursor also charged any partially transmitted frame.
                     #[cfg(feature = "seed-diagnostics")]
@@ -10454,6 +10499,8 @@ where
                     if let Some(p) = probe.filter(|_| upload_event_due) {
                         p.work.notifications.fetch_add(1, Ordering::Relaxed);
                     }
+                    #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
+                    drop(settle);
                     if upload_event_due
                         && !send_peer_event(
                             &peer_event_tx,
@@ -10492,7 +10539,7 @@ where
                     }
                 }
             }
-            _ = std::future::ready(()), if dispatch_upload_reads_now => {
+            PeerTurn::Dispatch => {
                 if upload_coalescing_expired
                     && upload_obligations.queued_len() <= 1
                     && upload_reads.pending_request_count() == 0
@@ -10512,8 +10559,7 @@ where
                     None,
                 )?;
             }
-            _ = upload_coalescing_flush.wait(),
-                if waiting_for_intake => {
+            PeerTurn::IntakeDeadline => {
                 threshold.restore(&peer_io, threshold::Resume::Deadline, probe)?;
                 // Poll the decoder before dispatch. A cancel or disconnect
                 // that arrived during the pause must precede new reads.
@@ -10522,7 +10568,7 @@ where
                 }
                 upload_coalescing_expired = true;
             }
-            _ = timeout_tick.tick() => {
+            PeerTurn::Tick => {
                 if last_activity.elapsed() > PEER_IDLE_TIMEOUT {
                     anyhow::bail!("peer idle timeout");
                 }
@@ -10546,7 +10592,7 @@ where
                     break;
                 }
             }
-            _ = upload_accounting_flush.wait(), if !upload_accounting_batch.is_empty() => {
+            PeerTurn::Accounting => {
                 #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
                 if let Some(p) = probe {
                     p.work.notifications.fetch_add(1, Ordering::Relaxed);
@@ -18174,7 +18220,7 @@ mod tests {
         let mut io = PeerIo::Tcp(Framed::new(sender, PeerCodec::default()));
         let mut wire = [0u8; 34];
         let (sent, received) = tokio::join!(
-            send_upload_batch(&mut io, &first, Some(&other), &[0], &mut cursor),
+            send_upload_batch(&mut io, &first, Some(&other), &[0], &mut cursor, None),
             receiver.read_exact(&mut wire)
         );
         received.unwrap();
@@ -18420,7 +18466,7 @@ mod tests {
         let ready: Vec<usize> = (0..width).filter(|&slot| slot != 1).collect();
         let mut wire = vec![0; ready.len() * (size + 13)];
         let (sent, read) = tokio::join!(
-            send_upload_batch(&mut io, &done, None, &ready, &mut cursor),
+            send_upload_batch(&mut io, &done, None, &ready, &mut cursor, None),
             remote.read_exact(&mut wire)
         );
         read.unwrap();
