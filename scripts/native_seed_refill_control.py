@@ -122,7 +122,8 @@ def trial(args, root):
     if args.scatter is not None:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter)
     if args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = ("batch" if args.turn_batch else "round" if args.turn_round
+        env["TNG_UPLOAD_TURN_WAKE"] = ("pulse" if args.turn_pulse else "batch" if args.turn_batch
+                                       else "round" if args.turn_round
                                        else "deadline" if args.turn_deadline else "next")
     if args.rcvlowat is not None:
         env["TNG_UPLOAD_RCVLOWAT"] = str(args.rcvlowat)
@@ -157,7 +158,8 @@ def trial(args, root):
             raise RuntimeError("Bad hash or unexpected daemon exit")
         return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
                     scatter=args.scatter, overlap_refill=args.overlap_refill, window_progress=args.window_progress, refill_waits=waits,
-                    next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch, rcvlowat=args.rcvlowat, wake_stats=counters,
+                    next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch,
+                    turn_pulse=args.turn_pulse, rcvlowat=args.rcvlowat, wake_stats=counters,
                     binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
     finally:
         child.terminate()
@@ -181,6 +183,8 @@ if __name__ == "__main__":
     parser.add_argument("--window", type=int, choices=(WINDOW, 96), default=WINDOW,
                         help="Use 96 requests to exercise refills above the shallow queue limit")
     turns = parser.add_mutually_exclusive_group()
+    turns.add_argument("--turn-pulse", action="store_true",
+                       help="Let competing automatic turns share a bounded refill")
     turns.add_argument("--turn-batch", action="store_true",
                        help="Fund eligible parked eight-block requests in the same pass")
     turns.add_argument("--turn-round", action="store_true",
@@ -196,7 +200,7 @@ if __name__ == "__main__":
     parser.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
     options = parser.parse_args()
-    options.next_turn |= options.turn_deadline or options.turn_round or options.turn_batch
+    options.next_turn |= options.turn_deadline or options.turn_round or options.turn_batch or options.turn_pulse
     options.daemon = options.daemon.resolve(strict=True)
     if not 0 <= options.seed < 2**64:
         parser.error("Seed must be an unsigned 64-bit integer")

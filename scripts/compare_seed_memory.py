@@ -18,11 +18,12 @@ from seed_sweep_report import report
 
 ROUNDS = 4
 READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
-         "ready-reclaim": 1716000, "ready-image": 1718000, "ready-combined": 1719000}
+         "ready-reclaim": 1716000, "ready-image": 1718000, "ready-combined": 1719000,
+         "ready-pulse": 1722000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, **READY}
 OWNER = {"owner", "trained", "small"}
-SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined"}
+SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", "pulse"}
 
 
 def treatments(mode, workload):
@@ -113,6 +114,8 @@ def inputs(build, trained, rtorrent, mode, reference=None):
 def check_row(row, expected_hash, seed):
     label = row["client"]
     env = {} if label == "rt" else seed_profile(8)[1]
+    if label == "pulse":
+        env["TNG_UPLOAD_TURN_WAKE"] = "pulse"
     if label in OWNER:
         env["TNG_UPLOAD_PEER_OWNER"] = "1"
     if label in SMALL:
@@ -125,7 +128,8 @@ def check_row(row, expected_hash, seed):
     ready = "turn" if label == "combined" else label if label in ("turn", "write") else None
     if ready:
         env["TNG_UPLOAD_READY"] = ready
-    if (row.get("ready_path") != ready or row.get("seed_reclaim", False) is not (label == "reclaim")
+    if (row.get("turn_pulse", False) is not (label == "pulse")
+            or row.get("ready_path") != ready or row.get("seed_reclaim", False) is not (label == "reclaim")
             or row.get("image_reclaim", False) is not image
             or row["binary_sha256"] != expected_hash or row["verified"] is not True
             or row["seed"] != seed or row["request_seed"] != seed + row["round"] - 1
@@ -167,7 +171,8 @@ def compare(opts):
                 raise ValueError("Executable changed before the comparison")
             arms[slot] = exe
         for label, slot in mapping.items():
-            args.extend(client_options(label, arms[slot], case, label != "rt", group_blocks=8))
+            args.extend(client_options(label, arms[slot], case, label != "rt", group_blocks=8,
+                                       turn_pulse=label == "pulse"))
             if label == "reclaim":
                 args.extend(["--seed-reclaim", label])
             if label in ("image", "combined"):

@@ -50,7 +50,9 @@ def require_packed(manifest):
 
 
 def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False, ready=None,
-           tcache_count=None, seed_reclaim=False, image_reclaim=False):
+           tcache_count=None, seed_reclaim=False, image_reclaim=False, turn_pulse=False):
+    if turn_batch and turn_pulse:
+        raise ValueError("Choose only one upload timing mode")
     if turn_batch and group_blocks != 8:
         raise ValueError("--turn-batch requires --group-blocks 8")
     paths, manifest = check_build(build.resolve(strict=True))
@@ -59,6 +61,8 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
     # environment, including configuration and network policy. No shell.
     exe = str(paths["compact"])
     _, overrides = seed_profile(group_blocks)
+    if turn_pulse:
+        overrides["TNG_UPLOAD_TURN_WAKE"] = "pulse"
     if turn_batch:
         overrides["TNG_UPLOAD_TURN_WAKE"] = "batch"
     if ready is not None:
@@ -100,8 +104,11 @@ if __name__ == "__main__":
                         help="test direct paced writes or the combined paced peer loop")
     parser.add_argument("--peer-owner", action="store_true",
                         help="share one task per torrent among eligible capped TCP seed peers")
-    parser.add_argument("--turn-batch", action="store_true",
-                        help="try bounded upload admission with an eight-block build profile")
+    turns = parser.add_mutually_exclusive_group()
+    turns.add_argument("--turn-pulse", action="store_true",
+                       help="let competing automatic turns share up to 62.5 ms of refill credit")
+    turns.add_argument("--turn-batch", action="store_true",
+                       help="try bounded upload admission with an eight-block build profile")
     parser.add_argument("--ramp-slow", action="store_true",
                         help="use gradual worker pauses after moderately slow complete scatter reads")
     parser.add_argument("build", type=Path, help="output of build_compact_seed.py --pack-relocations")
@@ -110,7 +117,7 @@ if __name__ == "__main__":
     if sys.platform != "linux":
         parser.error("This profile needs Linux and a GNU loader with RELR support")
     try:
-        launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch,
+        launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch, turn_pulse=args.turn_pulse,
                ramp_slow=args.ramp_slow, peer_owner=args.peer_owner, ready=args.ready,
                tcache_count=args.tcache_count, seed_reclaim=args.seed_reclaim, image_reclaim=args.image_reclaim)
     except (OSError, ValueError, KeyError) as exc:

@@ -651,7 +651,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
     if label in args.peer_owner:
         env["TNG_UPLOAD_PEER_OWNER"] = "1"
     if label in args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = ("batch" if label in args.turn_batch else
+        env["TNG_UPLOAD_TURN_WAKE"] = ("pulse" if label in args.turn_pulse else
+                                       "batch" if label in args.turn_batch else
                                        "round" if label in args.turn_round else
                                        "deadline" if label in args.turn_deadline else "next")
     if label in args.pace:
@@ -782,6 +783,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     peer_owner=label in args.peer_owner, owner_admissions=admissions,
                     ready_path=env.get("TNG_UPLOAD_READY"),
                     turn_round=label in args.turn_round, turn_batch=label in args.turn_batch,
+                    turn_pulse=label in args.turn_pulse,
                     feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
@@ -964,6 +966,8 @@ def main():
                    help="Also poll eligible paced reads alongside input, commands and timeout")
     p.add_argument("--peer-owner", action="append", default=[],
                    help="run eligible capped TCP seed peers on one task per torrent for the named client")
+    p.add_argument("--turn-pulse", action="append", default=[],
+                   help="Let competing automatic turns share up to 62.5 ms of refill credit")
     p.add_argument("--turn-batch", action="append", default=[],
                    help="Fund up to two parked eight-block turns in the same rate-tree pass")
     p.add_argument("--turn-round", action="append", default=[],
@@ -1022,9 +1026,9 @@ def main():
         p.error("Choose only one of --hybrid-nowait, --scatter-nowait, --retained, --recent, --resident, --nowait per client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
-    turns = args.next_turn + args.turn_deadline + args.turn_round + args.turn_batch
+    turns = args.next_turn + args.turn_deadline + args.turn_round + args.turn_batch + args.turn_pulse
     if len(set(turns)) != len(turns):
-        p.error("Choose one of --next-turn, --turn-round, --turn-deadline and --turn-batch per client")
+        p.error("Choose one of --next-turn, --turn-round, --turn-deadline, --turn-batch and --turn-pulse per client")
     args.next_turn = turns
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")

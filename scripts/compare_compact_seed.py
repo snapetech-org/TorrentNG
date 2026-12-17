@@ -41,7 +41,8 @@ def check_refill_order(rows, labels, repeats, seed):
 
 
 def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progress=False,
-                   turn_round=False, window_progress=False, group_blocks=16, turn_batch=False, ramp_slow=False):
+                   turn_round=False, window_progress=False, group_blocks=16, turn_batch=False, ramp_slow=False,
+                   turn_pulse=False):
     kind = "rtorrent" if label == "rt" else "torrentngd"
     options = ["--client", f"{label}={kind}:{exe}"]
     turn_round = turn_round or round_progress
@@ -50,7 +51,11 @@ def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progre
         raise ValueError("Round and progress trials require tuned TorrentNG without a single-turn deadline")
     if ramp_slow and (not tuned or kind != "torrentngd"):
         raise ValueError("A gradual pause requires a tuned TorrentNG client")
-    if turn_batch:
+    if turn_pulse:
+        if not tuned or kind != "torrentngd" or turn_round or turn_batch or turn_deadline:
+            raise ValueError("Pulse needs a tuned TorrentNG client without another timing mode")
+        options.extend(["--turn-pulse", label])
+    elif turn_batch:
         if not tuned or kind != "torrentngd" or turn_round or turn_deadline or group_blocks != 8:
             raise ValueError("Batch trials require a tuned eight-block TorrentNG control")
         options.extend(["--turn-batch", label])
@@ -299,6 +304,7 @@ def compare(args):
         shared = combined or row["client"] in ("round", "pack") or candidate_wake == "round"
         if (row.get("turn_round", False) is not shared
                 or row.get("turn_batch", False) is not (candidate_wake == "batch")
+                or row.get("turn_pulse", False) is not False
                 or row.get("peer_owner", False) is not (candidate_wake == "owner")
                 or row.get("window_progress", False) is not (combined or row["client"] in ("window", "pack"))
                 or row.get("turn_deadline", False) is not deadline or row.get("next_turn", False) is not selective):

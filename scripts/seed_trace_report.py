@@ -81,7 +81,7 @@ def report(rows, labels, repeats, candidate=None):
         for row in group:
             label = row["client"]
             identity = tuple(row[k] for k in ("kind", "binary_sha256", "anon", "share", "paced", "fair"))
-            turns = tuple(row.get(k, False) for k in ("turn_deadline", "turn_round", "turn_batch"))
+            turns = tuple(row.get(k, False) for k in ("turn_deadline", "turn_round", "turn_batch", "turn_pulse"))
             identity += (row.get("unpaced", False), row.get("wide", False),
                          row.get("resident", False), row.get("recent", False), row.get("seed_slots", False),
                          row.get("next_turn", False), row.get("drain", False), row.get("retained", False),

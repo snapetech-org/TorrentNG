@@ -851,6 +851,10 @@ class LocalComparisonTests(unittest.TestCase):
             normal = execute.call_args.args[2]
             self.assertEqual(normal["TNG_UPLOAD_TURN_WAKE"], "next")
             self.assertEqual(batch, {**normal, "TNG_UPLOAD_TURN_WAKE": "batch"})
+            launcher.launch(self.root, ["--version"], 8, turn_pulse=True)
+            self.assertEqual(execute.call_args.args[2], {**normal, "TNG_UPLOAD_TURN_WAKE": "pulse"})
+            with self.assertRaises(ValueError):
+                launcher.launch(self.root, [], 8, turn_batch=True, turn_pulse=True)
             self.assertEqual((batch["TNG_STORAGE_SCATTER_READS"], batch["TNG_UPLOAD_RCVLOWAT"]), ("8", "8"))
 
     @unittest.skipUnless(sys.platform == "linux", "Linux private copies")
@@ -980,6 +984,14 @@ class LocalComparisonTests(unittest.TestCase):
                         compare.compare(args)
 
     def test_batch_is_only_a_tuned_eight_block_upload_policy(self):
+        arms = dict(label="pulse", exe="daemon", case=17, tuned=True, turn_pulse=True, group_blocks=8)
+        opts = compare.client_options(**arms)
+        self.assertEqual(opts[2:4], ["--turn-pulse", "pulse"])
+        self.assertNotIn("--next-turn", opts)
+        for change in (dict(label="rt"), dict(tuned=False), dict(turn_round=True),
+                       dict(turn_deadline=True), dict(turn_batch=True)):
+            with self.assertRaises(ValueError):
+                compare.client_options(**{**arms, **change})
         options = compare.client_options("compact", "daemon", 17, True, turn_batch=True, group_blocks=8)
         self.assertEqual(options[2:4], ["--turn-batch", "compact"])
         self.assertNotIn("--next-turn", options)

@@ -142,7 +142,7 @@ class TransferProbes(unittest.TestCase):
                 for label in ("old", "new", "new", "old")]
         labels = ["old", "new"]
         # A stable new mode is valid, a mislabeled switch in any round is not.
-        for mode in ("turn_round", "turn_batch"):
+        for mode in ("turn_round", "turn_batch", "turn_pulse"):
             trial = copy.deepcopy(rows)
             for row in trial:
                 if row["client"] == "new":

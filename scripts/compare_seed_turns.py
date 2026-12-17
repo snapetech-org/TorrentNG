@@ -37,6 +37,7 @@ def summarize(rows, digest, round_progress=False):
                 or row.get("turn_deadline") is not label.endswith("_hint")
                 or row.get("turn_round", False) is not label.endswith("_pack")
                 or row.get("turn_batch", False) is not False
+                or row.get("turn_pulse", False) is not False
                 or row.get("window_progress", False) is not label.endswith("_pack")
                 or row["seed"] != SEED or not row.get("vary_requests")):
             raise ValueError("Crossover workload, binary, policy or seed mismatch")

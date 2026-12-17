@@ -369,6 +369,20 @@ class SweepReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Client changed"):
             sweep.report(rows, "new", ["old", "new"], 10, [1])
 
+    def test_pulse_requires_matching_environment_and_exclusive_automatic_timing(self):
+        rows = sample()
+        for r in rows:
+            if r["client"] == "new":
+                r.update(next_turn=True, turn_pulse=True, runtime_overrides={"TNG_UPLOAD_TURN_WAKE": "pulse"})
+        sweep.report(rows, "new", ["old", "new"], 10, [1])
+        for change in (dict(turn_pulse=1), dict(next_turn=False), dict(turn_round=True), dict(turn_batch=True),
+                       dict(turn_deadline=True), dict(paced=True), dict(kind="rtorrent"), dict(runtime_overrides={}),
+                       dict(turn_pulse=False), dict(turn_pulse=False, runtime_overrides={})):
+            broken = copy.deepcopy(rows)
+            next(r for r in broken if r["client"] == "new").update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                sweep.report(broken, "new", ["old", "new"], 10, [1])
+
     def test_turn_batch_is_distinct_from_single_turn_deadlines(self):
         rows = sample()
         for r in rows:

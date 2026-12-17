@@ -319,7 +319,7 @@ class MemoryComparisonTests(unittest.TestCase):
         self.assertEqual(set(memory.inputs(self.trained, None, self.rt, "ready-screen")), {"build", "rt"})
         previous = self.trained.parent / "reference"
         shutil.copytree(self.trained, previous)
-        for mode in ("ready-write", "ready-turn", "ready-reclaim", "ready-image"):
+        for mode in ("ready-write", "ready-turn", "ready-reclaim", "ready-image", "ready-pulse"):
             self.assertEqual(list(memory.treatments(mode, "capped")),
                              ["control", mode.removeprefix("ready-"), "reference", "rt"])
             with self.assertRaises(ValueError):
@@ -344,13 +344,17 @@ class MemoryComparisonTests(unittest.TestCase):
 
     def test_ready_trials_reject_undeclared_settings(self):
         env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1")
-        for client in ("control", "write", "turn", "reference"):
+        for client in ("control", "write", "turn", "reference", "pulse"):
             mode = client if client in ("write", "turn") else None
             overrides = dict(env, TNG_UPLOAD_READY=mode) if mode else env
+            if client == "pulse":
+                overrides = dict(env, TNG_UPLOAD_TURN_WAKE="pulse")
             row = dict(client=client, binary_sha256="hash", verified=True, seed=42, request_seed=43,
-                       round=2, kind="torrentngd", runtime_overrides=overrides, ready_path=mode,
+                       round=2, kind="torrentngd", runtime_overrides=overrides, ready_path=mode, turn_pulse=client == "pulse",
                        peer_owner=False, tcache_count=1, diagnostic=False, native_api=False, peer_cache_mib=None)
             memory.check_row(row, "hash", 42)
+            with self.assertRaises(ValueError):
+                memory.check_row(dict(row, turn_pulse=client != "pulse"), "hash", 42)
             with self.assertRaises(ValueError):
                 memory.check_row(dict(row, ready_path="other"), "hash", 42)
             with self.assertRaises(ValueError):
