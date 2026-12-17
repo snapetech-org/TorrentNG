@@ -1,0 +1,272 @@
+{
+  "candidate": "progress",
+  "rounds": 4,
+  "family": 12,
+  "cases": {
+    "17": {
+      "cpu_s_gib": {
+        "medians": {
+          "progress": 1.830275614,
+          "pulse": 1.6778649300000001,
+          "collect": 1.7700777260000002,
+          "rt": 0.942196546
+        },
+        "candidate_over": {
+          "pulse": {
+            "median_ratio": 1.1457434983449954,
+            "range": [
+              1.0616040692729491,
+              1.3273676436647428
+            ],
+            "simultaneous_95": null
+          },
+          "collect": {
+            "median_ratio": 0.8989680855644296,
+            "range": [
+              0.7075791345340288,
+              1.4491239178607367
+            ],
+            "simultaneous_95": null
+          },
+          "rt": {
+            "median_ratio": 1.674066199434868,
+            "range": [
+              1.3535995927758364,
+              2.461681274422457
+            ],
+            "simultaneous_95": null
+          }
+        }
+      },
+      "peak_pss_mib": {
+        "medians": {
+          "progress": 10.94580078125,
+          "pulse": 11.13525390625,
+          "collect": 11.02392578125,
+          "rt": 8.07373046875
+        },
+        "candidate_over": {
+          "pulse": {
+            "median_ratio": 0.9896005900692872,
+            "range": [
+              0.9691494050242397,
+              1.00225851285615
+            ],
+            "simultaneous_95": null
+          },
+          "collect": {
+            "median_ratio": 0.9969651678597138,
+            "range": [
+              0.974621510457688,
+              1.0201591511936339
+            ],
+            "simultaneous_95": null
+          },
+          "rt": {
+            "median_ratio": 1.379949613063735,
+            "range": [
+              1.270331926542717,
+              1.3990329558467998
+            ],
+            "simultaneous_95": null
+          }
+        }
+      },
+      "mib_s": {
+        "medians": {
+          "progress": 16.071819335882225,
+          "pulse": 16.09718335446677,
+          "collect": 16.06152256881058,
+          "rt": 15.98556832874591
+        },
+        "candidate_over": {
+          "pulse": {
+            "median_ratio": 0.9983809011531776,
+            "range": [
+              0.9980758218221225,
+              1.0000417059191273
+            ],
+            "simultaneous_95": null
+          },
+          "collect": {
+            "median_ratio": 1.0014166403669984,
+            "range": [
+              0.9986288821971089,
+              1.025989609078965
+            ],
+            "simultaneous_95": null
+          },
+          "rt": {
+            "median_ratio": 1.0061904531463108,
+            "range": [
+              1.005352003840193,
+              1.0078145126645057
+            ],
+            "simultaneous_95": null
+          }
+        }
+      },
+      "worst_peer_p99_ms": {
+        "medians": {
+          "progress": 206.32926101097837,
+          "pulse": 134.84779201098718,
+          "collect": 213.00592698389664,
+          "rt": 991.5485990059096
+        },
+        "candidate_over": {
+          "pulse": {
+            "median_ratio": 1.4916262709415622,
+            "range": [
+              1.2208634913755199,
+              1.642741255057549
+            ],
+            "simultaneous_95": null
+          },
+          "collect": {
+            "median_ratio": 0.978231969598748,
+            "range": [
+              0.5254890961023999,
+              0.9933220152603816
+            ],
+            "simultaneous_95": null
+          },
+          "rt": {
+            "median_ratio": 0.20808918127002604,
+            "range": [
+              0.17212885961501947,
+              0.2164294052381423
+            ],
+            "simultaneous_95": null
+          }
+        }
+      }
+    }
+  },
+  "paired_outcomes": {
+    "17": {
+      "pulse": {
+        "candidate_dominates": 0,
+        "reference_dominates": 1,
+        "tradeoffs": 3,
+        "ties": 0,
+        "lower_cpu_and_faster": 0
+      },
+      "collect": {
+        "candidate_dominates": 1,
+        "reference_dominates": 0,
+        "tradeoffs": 3,
+        "ties": 0,
+        "lower_cpu_and_faster": 1
+      },
+      "rt": {
+        "candidate_dominates": 0,
+        "reference_dominates": 0,
+        "tradeoffs": 4,
+        "ties": 0,
+        "lower_cpu_and_faster": 0
+      }
+    }
+  },
+  "cpu_sensitivity": {
+    "17": {
+      "pulse": {
+        "total_ratio": 1.1444704411940447,
+        "lower_rounds": 0,
+        "leave_one_out_ratios": [
+          1.144435682935493,
+          1.1432647970351124,
+          1.186252918811022,
+          1.1128670513170413
+        ],
+        "leave_one_out_range": [
+          1.1128670513170413,
+          1.186252918811022
+        ]
+      },
+      "collect": {
+        "total_ratio": 0.9792868547900232,
+        "lower_rounds": 2,
+        "leave_one_out_ratios": [
+          1.0708962071440555,
+          0.9602787819178908,
+          0.8543027716195922,
+          1.0341611845548908
+        ],
+        "leave_one_out_range": [
+          0.8543027716195922,
+          1.0708962071440555
+        ]
+      },
+      "rt": {
+        "total_ratio": 1.8014074095222712,
+        "lower_rounds": 0,
+        "leave_one_out_ratios": [
+          1.9126519308511873,
+          1.7469474958872682,
+          1.6069215202314004,
+          1.9332201263996676
+        ],
+        "leave_one_out_range": [
+          1.6069215202314004,
+          1.9332201263996676
+        ]
+      }
+    }
+  },
+  "pulse_origin": "rebuilt",
+  "ordinary": false,
+  "mode": "ready-progress",
+  "executables": {
+    "progress": "build",
+    "pulse": "build",
+    "collect": "build",
+    "rt": "rt"
+  },
+  "seed": 1725017,
+  "sha256": {
+    "build": "914395b1173ef3ddc7e91a63f703eb0ade8846fed1a9573134c2ec5e24f24cc0",
+    "rt": "3f38bb2b9d2eeb377fafd5aa7e44a49e336c1185e73b2b2daf34070ea776b5ea"
+  },
+  "aggregate_cpu_s_gib": {
+    "progress": 1.85581671,
+    "pulse": 1.621550582,
+    "collect": 1.895069561,
+    "rt": 1.030203773
+  },
+  "warm_read_overruns": [],
+  "memory": {
+    "median_peaks_mib": {
+      "progress": {
+        "Pss": 10.94580078125,
+        "Rss": 13.837890625,
+        "Anonymous": 3.3203125,
+        "Pss_File": 7.62548828125
+      },
+      "pulse": {
+        "Pss": 11.13525390625,
+        "Rss": 14.033203125,
+        "Anonymous": 3.35546875,
+        "Pss_File": 7.70458984375
+      },
+      "collect": {
+        "Pss": 11.02392578125,
+        "Rss": 13.919921875,
+        "Anonymous": 3.37890625,
+        "Pss_File": 7.65869140625
+      },
+      "rt": {
+        "Pss": 8.07373046875,
+        "Rss": 17.77734375,
+        "Anonymous": 2.29296875,
+        "Pss_File": 5.78076171875
+      }
+    },
+    "paired_pss_ratio": 1.379949613063735,
+    "max_pss_mib": 10.64,
+    "max_pss_ratio": 1.02,
+    "exceeded": [
+      "median progress peak PSS",
+      "paired PSS ratio to rTorrent"
+    ]
+  }
+}

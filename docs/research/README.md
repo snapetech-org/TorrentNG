@@ -5,6 +5,16 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 17 compact baseline replay
+
+Use [Collect from the pulse study](seed-pulse-20261217.md) as the
+historical reference for four receivers sharing 16 MiB/s. It combined
+3.314 CPU-s/GiB, 10.338 MiB median peak PSS and 179 ms worst p99.
+[Replaying that source and fixture](seed-pulse-progress-20261217.md)
+found no consistent CPU benefit from batching progress notifications.
+The rebuild missed the memory target. Keep ordinary releases and
+retrained binaries separate from the archived measurement.
+
 ## December 17 paired upload timing
 
 [Credit overlap](seed-pair-timing-20261217.md) reduced CPU by 9.8%

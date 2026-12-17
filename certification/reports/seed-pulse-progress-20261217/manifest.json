@@ -1,0 +1,12 @@
+{
+  "format": "torrentng-compact-seed-v1",
+  "link": "ordered-relr",
+  "ordinary_sha256": "9140440905269e01de95e1e58dbddd175c6c32137f3c85438b351f944547e3c4",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+  "scope": "Local experiment",
+  "sha256": "914395b1173ef3ddc7e91a63f703eb0ade8846fed1a9573134c2ec5e24f24cc0",
+  "source_commit": "77dd28e1091a7281bae627dbdaac645890a59123",
+  "train_peer_owner": true,
+  "version": "torrentngd 0.1.0-dev",
+  "workspace_digest": "1b3a3f0e09e82ca57860b059109df41aa7d00137ae2996eef50c6f1e5d2db7f3"
+}
