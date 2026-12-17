@@ -1,0 +1,25 @@
+#!/bin/bash
+# The opt-in Linux seed profile is applied before glibc starts the daemon.
+set -eu
+root=$(dirname -- "$(readlink -f -- "$0")")
+export MALLOC_ARENA_MAX=1
+IFS=: read -ra tunables <<< "${GLIBC_TUNABLES:-}"
+export GLIBC_TUNABLES=glibc.malloc.tcache_count=1
+for entry in "${tunables[@]}"; do
+    case "$entry" in
+        ''|glibc.malloc.tcache_count=*) ;;
+        *) GLIBC_TUNABLES+=":$entry" ;;
+    esac
+done
+export TNG_STORAGE_BACKEND=pread
+export TNG_STORAGE_ANON_LARGE_FRAMES=auto
+export TNG_STORAGE_SCATTER_READS=8
+export TNG_STORAGE_SCATTER_PREFETCH=demand
+export TNG_STORAGE_PEER_READ_NOWAIT=hybrid-confirm
+export TNG_UPLOAD_RCVLOWAT=8
+export TNG_UPLOAD_TURN_WAKE=pulse
+export TNG_DAEMON_TEXT_RECLAIM=1
+unset TNG_UPLOAD_REFILL_WAIT TNG_UPLOAD_PROGRESS TNG_UPLOAD_PEER_OWNER TNG_UPLOAD_READY
+unset TNG_UPLOAD_WIDE_GRANTS TNG_UPLOAD_PACED_BATCH TNG_STORAGE_SCATTER_FRAMES TNG_UPLOAD_HANDOFF
+export TNG_STATIC_DIR="${TNG_STATIC_DIR:-$root/webui}"
+exec "$root/torrentngd" "$@"
