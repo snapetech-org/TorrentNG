@@ -5,6 +5,17 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 17 shared upload deadlines and socket timing
+
+The [shared refill study](seed-pulse-20261217.md) found that one
+bounded deadline reduced CPU by 21.7% across eight sustained pairs.
+Letting the TCP receive threshold finish before another read used
+3.314 CPU-s/GiB against 4.908 for ordinary selective scheduling and
+2.394 for rTorrent in the second series. The combined profile cleared
+the 10.64 MiB capped memory target in all four trials. The additional
+CPU advantage over the deadline alone was sensitive to a single round.
+Both settings remain opt-in.
+
 ## December 17 ready writes and startup pages
 
 The [ready upload study](seed-ready-20261217.md) found no repeatable

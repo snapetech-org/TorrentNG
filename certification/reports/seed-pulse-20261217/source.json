@@ -1,0 +1,9 @@
+{
+  "source": "77dd28e1091a7281bae627dbdaac645890a59123",
+  "reference": "6548597e1b134858ad80cce7b92302c49890005b",
+  "runner": "69c6de7b6824041c6326dbc6b5b833f00ef8190e",
+  "source_workspace_digest": "1b3a3f0e09e82ca57860b059109df41aa7d00137ae2996eef50c6f1e5d2db7f3",
+  "source_build_commit": "77dd28e1091a7281bae627dbdaac645890a59123",
+  "reference_workspace_digest": "4d66804f9a890822b971aa0b006d66ce0e562a5ff3bf00b874b84ad2343b2aa9",
+  "reference_build_commit": "e76ace57349b1a38af44c0f37fbe1cb8721d4a78"
+}

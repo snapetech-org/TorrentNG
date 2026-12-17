@@ -1,0 +1,216 @@
+{
+  "runtime": {
+    "control": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "reference": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "quiet": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "rt": {},
+    "pulse": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "ramp": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-ramp",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "both": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-ramp",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "collect": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "standard": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "map": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1",
+      "MALLOC_MMAP_THRESHOLD_": "32768"
+    },
+    "trim": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1",
+      "MALLOC_TRIM_THRESHOLD_": "32768",
+      "MALLOC_TOP_PAD_": "0"
+    },
+    "small": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "next",
+      "TNG_UPLOAD_REFILL_WAIT": "overlap",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1",
+      "MALLOC_MMAP_THRESHOLD_": "32768",
+      "MALLOC_TRIM_THRESHOLD_": "32768",
+      "MALLOC_TOP_PAD_": "0"
+    }
+  },
+  "sha256": {
+    "diag": "df9a208a82d69b8defbaadb79851f9e1f8f2ce90671e60d505ceeb9dceb5c5ae",
+    "reference": "8a9b794bcaf394f88aa9cfa72d04cdaf32ee2116a4709f520aa214094c3bd328",
+    "rt": "d5103970fcc559adbde431f9a4ca7ac096b60500acd8efd33d0e888585ba1a72",
+    "new": "702d43a24370674c3a22f8f1d75048e7f02ccff19fb45ccff17ddb4dafe8bcf1"
+  },
+  "sweeps": [
+    [
+      "pulse-capped",
+      17,
+      1722017,
+      [
+        "control",
+        "pulse",
+        "reference",
+        "rt"
+      ]
+    ],
+    [
+      "grid-short",
+      14,
+      1723014,
+      [
+        "control",
+        "pulse",
+        "ramp",
+        "both"
+      ]
+    ],
+    [
+      "pulse-warm",
+      12,
+      1722012,
+      [
+        "control",
+        "pulse",
+        "reference",
+        "rt"
+      ]
+    ],
+    [
+      "pulse-evicted",
+      11,
+      1722011,
+      [
+        "control",
+        "pulse",
+        "reference",
+        "rt"
+      ]
+    ],
+    [
+      "pulse-repeat",
+      17,
+      1725017,
+      [
+        "control",
+        "pulse",
+        "collect",
+        "rt"
+      ]
+    ],
+    [
+      "heap-warm",
+      12,
+      1727012,
+      [
+        "standard",
+        "map",
+        "trim",
+        "small"
+      ]
+    ]
+  ]
+}
