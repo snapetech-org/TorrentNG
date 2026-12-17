@@ -240,7 +240,9 @@ def batch_histogram(lines, verified_bytes):
         if op not in phases:
             continue
         size, blocks = event["wire_bytes"], event["blocks"]
-        if type(size) is not int or type(blocks) is not int or size < 0 or not 0 <= blocks <= 8:
+        # Wide turns can fill all sixteen read-admission slots. The
+        # socket can also report a partial final frame after an error.
+        if type(size) is not int or type(blocks) is not int or size < 0 or not 0 <= blocks <= 16:
             raise ValueError("Invalid upload batch")
         group = phases[op]
         group["payload_bytes"][size] += 1

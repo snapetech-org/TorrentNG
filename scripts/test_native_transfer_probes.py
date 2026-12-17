@@ -278,8 +278,21 @@ class TransferProbes(unittest.TestCase):
         self.assertEqual(stats["boundaries"], {"piece": 1})
         self.assertEqual(stats["counts"], {"unfunded_blocks": 1, "withheld_blocks": 1,
                                            "write_failures": 1, "vectored_write_attempts": 1})
+        for width in (9, 16):
+            size = width * 16384
+            wide = [event("storage_read", width, size, boundary="turn"),
+                    event("funded", width, size, unfunded=0),
+                    event("prepared", width, size, withheld=0),
+                    event("sent", width, size, failed=False)]
+            histogram = trace.batch_histogram(wide, size)
+            self.assertEqual(histogram["phases"]["funded"]["blocks"], {width: 1})
+            for phase in range(4):
+                bad = wide.copy()
+                bad[phase] = bad[phase].replace(f'"blocks": {width}', '"blocks": 17')
+                with self.assertRaises(ValueError):
+                    trace.batch_histogram(bad, size)
         for partial in ([], events[:2], events[1:], events[:1] + events[2:],
-                        events + [event("sent", 9, 18000, failed=False)]):
+                        events + [event("sent", 17, 18000, failed=False)]):
             with self.assertRaises(ValueError):
                 trace.batch_histogram(partial, 16384)
 
