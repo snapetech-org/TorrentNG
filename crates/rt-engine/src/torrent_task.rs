@@ -9369,6 +9369,7 @@ where
             threshold::Refill::Pause | threshold::Refill::Overlap
         );
         let overlap_refills = refill_mode == threshold::Refill::Overlap;
+        let credit_refills = refill_mode == threshold::Refill::Credit;
         let mut threshold =
             threshold::Threshold::new(plain_upload && refill_mode != threshold::Refill::Pause);
         if threshold.blocks > 0 && upload.have_pieces.count_ones() != upload.have_pieces.len() {
@@ -9666,7 +9667,7 @@ where
                 if threshold.active() {
                     threshold.restore(&peer_io, threshold::Resume::Socket, probe)?;
                     refill_waiting = false;
-                    upload_dispatch_pending = true;
+                    upload_dispatch_pending = !(credit_refills && upload_reads.paced_pending);
                     upload_coalescing_expired = true;
                 }
                 let Some(msg) = msg_result? else {
@@ -10231,9 +10232,10 @@ where
                 let Some(mut upload_completions) = upload_result else {
                     continue;
                 };
-                // If credit or storage wins the race with the intake deadline,
-                // give buffered input a turn before scheduling any more work.
-                // A burst of fast completions must never extend the pause.
+                // A second funded send can finish inside the same receive
+                // window. It must not extend the timer or start a third read.
+                // The older overlap policy ends the window on any completion.
+                let second_turn = credit_refills && refill_waiting;
                 if overlap_refills && std::mem::take(&mut refill_waiting) {
                     threshold.restore(&peer_io, threshold::Resume::Read, probe)?;
                     upload_dispatch_pending = true;
@@ -10367,11 +10369,11 @@ where
                         ..Default::default()
                     };
                     // Arm before any Piece bytes are visible to the peer.
-                    // No other read may race this bounded receive turn. A
-                    // buffered control frame must remain immediately visible.
+                    // A buffered control frame must remain visible. Allow
+                    // a second scheduled read only after the first retires.
                     let target = usize::from(threshold.blocks);
-                    if target != 0 && ready_uploads.len() >= target
-                        && (!overlap_refills || !upload_dispatch_pending)
+                    if !second_turn && target != 0 && ready_uploads.len() >= target
+                        && (!(overlap_refills || credit_refills) || !upload_dispatch_pending)
                         && !upload_choked && outstanding.is_empty()
                         && upload_reads.is_empty() && deferred_peer_message.is_none()
                         && peer_cmd_rx.is_empty() && !peer_cmd_rx.is_closed()
@@ -10457,7 +10459,7 @@ where
                     if threshold.active() && (send_error.is_some() || completed_frames < target || queued_count < target) {
                         threshold.restore(&peer_io, threshold::Resume::Command, probe)?;
                     }
-                    if threshold.active() || (collect_refills
+                    if (!second_turn && threshold.active()) || (collect_refills
                         && !upload_choked && !upload_dispatch_pending
                         && (!overlap_refills || (peer_cmd_rx.is_empty() && !peer_cmd_rx.is_closed()))
                         && completed_frames >= UPLOAD_GROUP_BLOCKS
@@ -10526,7 +10528,17 @@ where
                     }
                 }
 
-                if refill && !upload_dispatch_pending && (!refill_waiting || overlap_refills) {
+                // An interrupted, filtered or short second group must give
+                // the decoder a chance even when no payload was written.
+                if second_turn && (ready_uploads.is_empty() || !threshold.active()) {
+                    threshold.restore(&peer_io, threshold::Resume::Read, probe)?;
+                    refill_waiting = false;
+                    upload_dispatch_pending = true;
+                    upload_coalescing_expired = true;
+                }
+                if refill && !upload_dispatch_pending && !second_turn
+                    && (!refill_waiting || overlap_refills || credit_refills)
+                {
                     upload_intake_messages = 0;
                     start_upload_reads(
                         &mut upload_reads,
@@ -10538,7 +10550,7 @@ where
                     )?;
                     // A live policy change can disable pacing between the
                     // geometry check above and the authoritative dispatch.
-                    if overlap_refills && !upload_reads.paced_pending {
+                    if (overlap_refills || credit_refills) && !upload_reads.paced_pending {
                         threshold.restore(&peer_io, threshold::Resume::Read, probe)?;
                         refill_waiting = false;
                     }
@@ -10575,7 +10587,7 @@ where
                 threshold.restore(&peer_io, threshold::Resume::Deadline, probe)?;
                 // Poll the decoder before dispatch. A cancel or disconnect
                 // that arrived during the pause must precede new reads.
-                if std::mem::take(&mut refill_waiting) {
+                if std::mem::take(&mut refill_waiting) && !(credit_refills && upload_reads.paced_pending) {
                     upload_dispatch_pending = true;
                 }
                 upload_coalescing_expired = true;

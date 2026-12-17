@@ -122,7 +122,7 @@ impl GlobalNetworkBudget {
             turn_signals: (pace_upload_batches == UploadPacing::Auto
                 && matches!(
                     turn_wake.as_deref(),
-                    Ok("next" | "deadline" | "round" | "batch" | "pulse")
+                    Ok("next" | "deadline" | "round" | "batch" | "pulse" | "cycle")
                 ))
             .then(Mutex::default),
             turn_deadline: match turn_wake.as_deref() {
@@ -130,6 +130,7 @@ impl GlobalNetworkBudget {
                 Ok("round") => Some(TurnTiming::Round),
                 Ok("batch") => Some(TurnTiming::Batch),
                 Ok("pulse") => Some(TurnTiming::Pulse),
+                Ok("cycle") => Some(TurnTiming::Cycle),
                 _ => None,
             },
             next_torrent: AtomicU64::new(1),
@@ -1054,6 +1055,7 @@ enum TurnTiming {
     Round,
     Batch,
     Pulse,
+    Cycle,
 }
 
 // One owner plus at most two already parked successors per pass.
@@ -1273,6 +1275,7 @@ impl HierarchicalRateService {
                     let funded_at = |blocks| match timing {
                         TurnTiming::Single => tree.next_turn_funded_at(peer.torrent, blocks),
                         TurnTiming::Pulse => tree.next_pulse_funded_at(peer.torrent, blocks),
+                        TurnTiming::Cycle => tree.next_cycle_funded_at(peer.torrent, blocks),
                         TurnTiming::Round | TurnTiming::Batch => {
                             tree.next_round_funded_at(peer.torrent, blocks)
                         }
@@ -1534,6 +1537,13 @@ impl HierarchicalRateService {
                     // Peer removal has already returned any unused credit.
                     Some(_) => (Grant::Unknown, None, 0),
                     None => tree.try_payload_grant(peer_id, owner, bytes, lengths, now, pacing),
+                };
+                let grant = if self.turn_deadline == Some(TurnTiming::Cycle)
+                    && pacing == UploadPacing::Auto
+                {
+                    tree.cycle_wait(peer_id, owner, lengths, grant)
+                } else {
+                    grant
                 };
                 let generations = match grant {
                     Grant::Wait { until } => {
@@ -2331,6 +2341,66 @@ mod tests {
                     .unwrap()
                     .is_empty());
             }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_cycle_wait_is_interruptible_and_spends_only_granted_credit() {
+        for event in [
+            "deadline",
+            "cancel",
+            "remove",
+            "unlimit",
+            "departure",
+            "abort",
+        ] {
+            let (mut budget, [p, q, r, s]) = batch_swarm();
+            budget.remove_transfer_peer(r);
+            budget.remove_transfer_peer(s);
+            Arc::get_mut(&mut budget.upload_tree).unwrap().turn_deadline = Some(TurnTiming::Cycle);
+            let cancel = RateLimitCancellation::default();
+            let start = Instant::now();
+            let mut upload = Box::pin(budget.acquire_upload_batch(p, &REGULAR_GROUP, &cancel, 0));
+            assert!(futures::poll!(&mut upload).is_pending());
+            assert_eq!(budget.upload_tree.lock_tree().next_wake(), Some(62_500_000));
+            tokio::time::advance(Duration::from_millis(12)).await;
+            assert!(futures::poll!(&mut upload).is_pending());
+            let before = Instant::now();
+            match event {
+                "abort" => drop(upload),
+                "cancel" => {
+                    cancel.cancel();
+                    assert!(upload.await.unwrap().is_none());
+                }
+                "remove" => {
+                    budget.remove_transfer_peer(p);
+                    assert!(upload.await.is_err());
+                }
+                _ => {
+                    if event == "unlimit" {
+                        budget.set_upload_limit(None);
+                    } else if event == "departure" {
+                        budget.remove_transfer_peer(q);
+                    }
+                    let grant = upload.await.unwrap().unwrap();
+                    // With one remaining peer, the ordinary capped path grants
+                    // only the head block to a previously queued waiter.
+                    let expected = if event == "departure" {
+                        u64::from(REGULAR_GROUP[0])
+                    } else {
+                        REGULAR_BYTES
+                    };
+                    assert_eq!(grant.bytes(), expected, "{event}");
+                    grant.settle(expected);
+                    if event == "deadline" {
+                        assert!((62_500..65_000).contains(&start.elapsed().as_micros()));
+                    }
+                }
+            }
+            if event != "deadline" {
+                assert_eq!(before.elapsed(), Duration::ZERO, "{event}");
+            }
+            assert!(budget.upload_tree.lock_tree().waiting_peers(8).is_empty());
         }
     }
 

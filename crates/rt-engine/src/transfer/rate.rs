@@ -1239,9 +1239,18 @@ impl RateTree {
     /// timer jitter. Only a hint: the next owner still competes for and
     /// pays for its own prefix. No periodic timer and no advance grants.
     pub(crate) fn next_pulse_funded_at(&self, torrent: TorrentKey, group: usize) -> Nanos {
+        if self.torrents[&torrent].change_waiters < 2 {
+            return self.next_turn_funded_at(torrent, group);
+        }
+        self.next_cycle_funded_at(torrent, group)
+    }
+
+    /// Share the same refill horizon with the peer that runs out of credit
+    /// directly, even when it is the first one to register a timed demand.
+    pub(crate) fn next_cycle_funded_at(&self, torrent: TorrentKey, group: usize) -> Nanos {
         let node = &self.torrents[&torrent];
         let single = self.next_turn_funded_at(torrent, group);
-        if node.change_waiters < 2 || single <= self.global.last.max(node.bucket.last) {
+        if single <= self.global.last.max(node.bucket.last) {
             return single;
         }
         let Some(rate) = self.global.limit.into_iter().chain(node.bucket.limit).min() else {
@@ -1252,6 +1261,44 @@ impl RateTree {
             .funded_at(target, self.global.last)
             .max(node.bucket.funded_at(target, node.bucket.last))
             .clamp(single, single.saturating_add(62_500_000))
+    }
+
+    /// Only change the time of an existing wait. A full group still
+    /// competes for a fresh admission after its sleep or an interruption.
+    pub(crate) fn cycle_wait(
+        &mut self,
+        peer: RatePeerId,
+        owner: Option<u64>,
+        lengths: &[u32],
+        grant: Grant,
+    ) -> Grant {
+        use super::upload_scheduler::{MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS, UPLOAD_GROUP_BLOCKS};
+        let Grant::Wait { until } = grant else {
+            return grant;
+        };
+        if until == CHANGE_ONLY_WAKE
+            || !(2..=4).contains(&self.peers.len())
+            || !matches!(
+                lengths.len(),
+                UPLOAD_GROUP_BLOCKS | MAX_UPLOAD_READ_ADMISSION_BATCH_JOBS
+            )
+            || !lengths
+                .iter()
+                .all(|&len| len == rt_piece_picker::MAX_BLOCK_SIZE)
+            || self
+                .upload_group_for(peer, UploadPacing::Auto)
+                .is_none_or(|n| n < lengths.len())
+        {
+            return grant;
+        }
+        let deadline = self.next_cycle_funded_at(peer.torrent, lengths.len());
+        if deadline <= until {
+            return grant;
+        }
+        if let Some(id) = owner {
+            self.park_demand(peer, id, deadline);
+        }
+        Grant::Wait { until: deadline }
     }
 
     /// Whether progress in `torrent` should notify parked fairness waiters.
@@ -1537,6 +1584,60 @@ mod tests {
                 .refill(15_625_000);
             assert_eq!(tree.next_round_funded_at(p.torrent, 16), 15_625_000);
         }
+    }
+
+    #[test]
+    fn cycle_keeps_exact_demand_deadlines_and_never_delays_short_or_ready_work() {
+        let blocks = [16384; 16];
+        let p = peer(1, 0);
+        let q = peer(1, 1);
+        let mut tree = RateTree::new(None, 0);
+        tree.add_torrent(p.torrent, None, 0);
+        tree.set_global_limit(Some(32 << 20), 0);
+        tree.set_torrent_limit(p.torrent, Some(16 << 20), 0);
+        tree.add_peer(p, 1);
+        let narrow = Grant::Wait { until: 7_812_500 };
+        assert_eq!(tree.cycle_wait(p, None, &blocks[..8], narrow), narrow);
+        tree.add_peer(q, 1);
+        let cycle = Grant::Wait { until: 62_500_000 };
+        let change = Grant::Wait {
+            until: CHANGE_ONLY_WAKE,
+        };
+        assert_eq!(tree.cycle_wait(p, None, &blocks, change), change);
+        assert_eq!(tree.cycle_wait(p, None, &blocks[..7], narrow), narrow);
+        assert_eq!(tree.cycle_wait(p, None, &blocks[..9], narrow), narrow);
+        let mut short = blocks;
+        short[4] -= 1;
+        assert_eq!(tree.cycle_wait(p, None, &short, narrow), narrow);
+        assert_eq!(tree.cycle_wait(p, None, &blocks[..8], narrow), cycle);
+        assert_eq!(tree.next_wake(), None);
+        tree.park_demand(p, 9, 1);
+        let (wait, grant, _) =
+            tree.try_payload_grant(p, Some(9), 262144, &blocks, 5_000_000, UploadPacing::Auto);
+        assert_eq!(wait, Grant::Wait { until: 15_625_000 });
+        assert!(grant.is_none());
+        assert_eq!(tree.cycle_wait(p, Some(9), &blocks, wait), cycle);
+        assert_eq!(tree.next_wake(), Some(62_500_000));
+        assert!(tree.due_peers(62_499_999, 1).is_empty());
+        assert_eq!(tree.due_peers(62_500_000, 1), vec![p]);
+        // A policy wake after the narrow group becomes funded must
+        // immediately re-evaluate admission, even before the timer.
+        let (ready, id, bytes) = tree.try_payload_grant(
+            p,
+            Some(9),
+            131072,
+            &blocks[..8],
+            8_000_000,
+            UploadPacing::Auto,
+        );
+        assert_eq!(
+            tree.cycle_wait(p, Some(9), &blocks[..8], ready),
+            Grant::Granted
+        );
+        assert!(id.is_some());
+        assert_eq!(bytes, 131072);
+        assert_eq!(tree.next_wake(), None);
+        assert!(tree.waiting_peers(4).is_empty());
     }
 
     #[test]

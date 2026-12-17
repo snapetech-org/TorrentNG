@@ -50,17 +50,18 @@ def require_packed(manifest):
 
 
 def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False, ready=None,
-           tcache_count=None, seed_reclaim=False, image_reclaim=False, turn_pulse=False,
-           socket_refill=False, gather_refill=False, receive_blocks=None, pair_frames=False, single_wide=False):
+           tcache_count=None, seed_reclaim=False, image_reclaim=False, turn_pulse=False, turn_cycle=False,
+           socket_refill=False, gather_refill=False, credit_refill=False,
+           receive_blocks=None, pair_frames=False, single_wide=False):
     if single_wide and not pair_frames:
         raise ValueError("--single-wide requires --pair-frames")
     if pair_frames and group_blocks != 16:
         raise ValueError("--pair-frames requires --group-blocks 16")
     if receive_blocks is not None and (type(receive_blocks) is not int or receive_blocks not in (4, 8, 16)):
         raise ValueError("Choose 4, 8 or 16 requests for TCP receive batching")
-    if socket_refill and gather_refill:
+    if sum((socket_refill, gather_refill, credit_refill)) > 1:
         raise ValueError("Choose one TCP refill mode")
-    if turn_batch and turn_pulse:
+    if sum((turn_batch, turn_pulse, turn_cycle)) > 1:
         raise ValueError("Choose only one upload timing mode")
     if turn_batch and group_blocks != 8:
         raise ValueError("--turn-batch requires --group-blocks 8")
@@ -72,6 +73,8 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
     _, overrides = seed_profile(group_blocks)
     if receive_blocks is not None:
         overrides["TNG_UPLOAD_RCVLOWAT"] = str(receive_blocks)
+    if turn_cycle:
+        overrides["TNG_UPLOAD_TURN_WAKE"] = "cycle"
     if turn_pulse:
         overrides["TNG_UPLOAD_TURN_WAKE"] = "pulse"
     if turn_batch:
@@ -97,6 +100,8 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
         overrides["TNG_UPLOAD_PEER_OWNER"] = "1"
     if ramp_slow:
         overrides["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
+    if credit_refill:
+        overrides["TNG_UPLOAD_REFILL_WAIT"] = "credit"
     if gather_refill:
         overrides["TNG_UPLOAD_REFILL_WAIT"] = "gather"
     env = {**os.environ, **overrides}
@@ -136,11 +141,15 @@ if __name__ == "__main__":
     parser.add_argument("--pair-frames", action="store_true",
                         help="back a wide scatter write with two pooled frames")
     refills = parser.add_mutually_exclusive_group()
+    refills.add_argument("--credit-refill", action="store_true",
+                         help="allow one more credit-checked send during TCP refill")
     refills.add_argument("--gather-refill", action="store_true",
                          help="allow one extra millisecond on empty or request-only TCP refills")
     refills.add_argument("--socket-refill", action="store_true",
                         help="let the bounded TCP receive threshold finish before starting another read")
     turns = parser.add_mutually_exclusive_group()
+    turns.add_argument("--turn-cycle", action="store_true",
+                       help="apply a shared refill deadline to direct waits and handoffs")
     turns.add_argument("--turn-pulse", action="store_true",
                        help="let competing automatic turns share up to 62.5 ms of refill credit")
     turns.add_argument("--turn-batch", action="store_true",
@@ -154,6 +163,7 @@ if __name__ == "__main__":
         parser.error("This profile needs Linux and a GNU loader with RELR support")
     try:
         launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch, turn_pulse=args.turn_pulse,
+               turn_cycle=args.turn_cycle, credit_refill=args.credit_refill,
                ramp_slow=args.ramp_slow, peer_owner=args.peer_owner, ready=args.ready,
                pair_frames=args.pair_frames, single_wide=args.single_wide,
                socket_refill=args.socket_refill, gather_refill=args.gather_refill, receive_blocks=args.receive_blocks,

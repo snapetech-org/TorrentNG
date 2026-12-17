@@ -35,7 +35,8 @@ def trial(root, args):
     _, torrent, ih, digest = seed.make_fixture(root / "fixture", size, args.seed)
     env = {} if args.no_stats else {"RUST_LOG": "warn,torrentng::upload_drain=debug"}
     if args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = ("pulse" if args.turn_pulse else "batch" if args.turn_batch
+        env["TNG_UPLOAD_TURN_WAKE"] = ("cycle" if args.turn_cycle else "pulse" if args.turn_pulse
+                                       else "batch" if args.turn_batch
                                        else "round" if args.turn_round
                                        else "deadline" if args.turn_deadline else "next")
     if args.handoff:
@@ -52,6 +53,8 @@ def trial(root, args):
         env["TNG_UPLOAD_PROGRESS"] = "window"
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
+    if args.credit_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "credit"
     if args.gather_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
     if args.demand_prefetch:
@@ -112,9 +115,9 @@ def trial(root, args):
                     raise RuntimeError("File digest mismatch")
             result = dict(drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
                         next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch,
-                        turn_pulse=args.turn_pulse, demand_prefetch=args.demand_prefetch,
+                        turn_cycle=args.turn_cycle, turn_pulse=args.turn_pulse, demand_prefetch=args.demand_prefetch,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
-                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, gather_refill=args.gather_refill,
+                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, credit_refill=args.credit_refill, gather_refill=args.gather_refill,
                         window_progress=args.window_progress, rcvlowat=args.rcvlowat, limit=args.limit, seed=args.seed, verified=True,
                         fixture_sha256=digest, binary_sha256=daemon["binary_sha256"], per_receiver=size,
                         queue_before=before, queue_after=after, healthy_s=fast["payload_elapsed_seconds"],
@@ -162,6 +165,8 @@ if __name__ == "__main__":
     receive.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
     turns = parser.add_mutually_exclusive_group()
+    turns.add_argument("--turn-cycle", action="store_true",
+                       help="apply a shared refill deadline to direct waits and handoffs")
     turns.add_argument("--turn-pulse", action="store_true",
                        help="Let competing automatic turns share a bounded refill")
     turns.add_argument("--turn-batch", action="store_true",
@@ -178,12 +183,14 @@ if __name__ == "__main__":
     reads.add_argument("--hybrid-nowait", action="store_true")
     reads.add_argument("--scatter-nowait", action="store_true")
     parser.add_argument("--client-cpus", default="1-4")
+    receive.add_argument("--credit-refill", action="store_true",
+                         help="allow one more credit-checked send during TCP refill")
     receive.add_argument("--gather-refill", action="store_true",
                          help="Allow one bounded extension for an empty or request-only TCP refill")
     options = parser.parse_args()
-    if options.gather_refill and not options.rcvlowat:
-        parser.error("--gather-refill requires --rcvlowat")
-    options.next_turn |= options.turn_deadline or options.turn_round or options.turn_batch or options.turn_pulse
+    if (options.gather_refill or options.credit_refill) and not options.rcvlowat:
+        parser.error("--gather-refill and --credit-refill require --rcvlowat")
+    options.next_turn |= options.turn_deadline or options.turn_round or options.turn_batch or options.turn_pulse or options.turn_cycle
     if options.rcvlowat and options.refill_wait:
         parser.error("A TCP threshold conflicts with --refill-wait")
     if options.demand_prefetch and options.scatter in (0, 2, 4):

@@ -33,15 +33,19 @@ class TransferProbes(unittest.TestCase):
 
         def check_trial(options, _folder):
             self.assertIs(refill.receive, receiver)
-            self.assertTrue(options.next_turn and options.turn_pulse)
+            self.assertTrue(options.next_turn)
+            self.assertIs(options.turn_cycle, flag == "--credit-refill")
+            self.assertIs(options.turn_pulse, flag != "--credit-refill")
+            self.assertIs(options.credit_refill, flag == "--credit-refill")
             self.assertEqual(options.rcvlowat, 8)
             self.assertIs(options.gather_refill, flag == "--gather-refill")
             self.assertIs(options.overlap_refill, flag == "--overlap-refill")
             return {}
 
         with tempfile.TemporaryDirectory() as path:
-            for flag in (None, "--gather-refill", "--overlap-refill"):
-                args = ["probe", sys.executable, path, "--rcvlowat", "8", "--turn-pulse"]
+            for flag in (None, "--gather-refill", "--overlap-refill", "--credit-refill"):
+                args = ["probe", sys.executable, path, "--rcvlowat", "8",
+                        "--turn-cycle" if flag == "--credit-refill" else "--turn-pulse"]
                 if flag:
                     args.append(flag)
                 with patch.object(sys, "argv", args), patch("builtins.print"), patch.object(

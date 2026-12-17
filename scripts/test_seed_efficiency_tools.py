@@ -444,6 +444,23 @@ class MemoryComparisonTests(unittest.TestCase):
         for change in (dict(rcvlowat=16), dict(scatter=8), dict(runtime_overrides=env), dict(gather_refill=True)):
             with self.assertRaises(ValueError):
                 memory.check_row({**split, **change}, "hash", 42)
+        arms = memory.treatments("ready-cycle-grid", "capped")
+        self.assertEqual(list(arms), ["collect", "cycle", "credit", "combined_credit"])
+        self.assertEqual(set(memory.inputs(self.trained, None, None, "ready-cycle-grid")), {"build"})
+        self.assertEqual(set(memory.inputs(self.trained, None, self.rt, "ready-timing")), {"build", "rt"})
+        for label in arms:
+            cycle, credit = label in ("cycle", "combined_credit"), label in ("credit", "combined_credit")
+            overrides = dict(env, TNG_UPLOAD_TURN_WAKE="cycle" if cycle else "pulse")
+            if credit:
+                overrides["TNG_UPLOAD_REFILL_WAIT"] = "credit"
+            trial = dict(row, client=label, turn_pulse=not cycle, turn_cycle=cycle,
+                         credit_refill=credit, runtime_overrides=overrides)
+            memory.check_row(trial, "hash", 42)
+            for change in (dict(turn_cycle=not cycle), dict(credit_refill=not credit),
+                           dict(runtime_overrides=dict(overrides, TNG_UPLOAD_TURN_WAKE="next")),
+                           dict(overlap_refill=True), dict(scatter=16)):
+                with self.assertRaises(ValueError):
+                    memory.check_row({**trial, **change}, "hash", 42)
         gather = dict(row, client="gather", gather_refill=True,
                       runtime_overrides=dict(env, TNG_UPLOAD_REFILL_WAIT="gather"))
         memory.check_row(gather, "hash", 42)

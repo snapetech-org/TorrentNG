@@ -277,6 +277,7 @@ def report(rows, candidate, labels, repeats, cases):
         turn_deadline = row.get("turn_deadline", False)
         turn_round = row.get("turn_round", False)
         turn_batch = row.get("turn_batch", False)
+        turn_cycle = row.get("turn_cycle", False)
         turn_pulse = row.get("turn_pulse", False)
         ready_path = row.get("ready_path")
         if ready_path is not None and (ready_path not in ("write", "turn") or identity[1] != "torrentngd"):
@@ -286,11 +287,13 @@ def report(rows, candidate, labels, repeats, cases):
         peer_owner = row.get("peer_owner", False)
         if type(peer_owner) is not bool or (peer_owner and identity[1] != "torrentngd"):
             raise ValueError("Invalid TorrentNG peer owner policy")
-        turn_modes = (turn_deadline, turn_round, turn_batch, turn_pulse)
+        turn_modes = (turn_deadline, turn_round, turn_batch, turn_pulse, turn_cycle)
         if (type(next_turn) is not bool or any(type(mode) is not bool for mode in turn_modes)
                 or sum(turn_modes) > 1 or (any(turn_modes) and not next_turn)
                 or (next_turn and (identity[1] != "torrentngd" or any(identity[3:6])))):
             raise ValueError("Selective turn wake requires automatic TorrentNG pacing")
+        if turn_cycle != ((row.get("runtime_overrides") or {}).get("TNG_UPLOAD_TURN_WAKE") == "cycle"):
+            raise ValueError("Cycle setting differs from launch environment")
         if turn_pulse != ((row.get("runtime_overrides") or {}).get("TNG_UPLOAD_TURN_WAKE") == "pulse"):
             raise ValueError("Pulse setting differs from launch environment")
         refill_wait = row.get("refill_wait", False)
@@ -300,6 +303,10 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Refill trials require automatic TorrentNG pacing")
         threshold = row.get("rcvlowat")
         gather = row.get("gather_refill", False)
+        credit = row.get("credit_refill", False)
+        if (type(credit) is not bool or (credit and (threshold is None or overlap or refill_wait or gather))
+                or credit != ((row.get("runtime_overrides") or {}).get("TNG_UPLOAD_REFILL_WAIT") == "credit")):
+            raise ValueError("Credit refill needs an exclusive TCP threshold and matching launch setting")
         if (type(gather) is not bool or (gather and (threshold is None or overlap or refill_wait))
                 or gather != ((row.get("runtime_overrides") or {}).get("TNG_UPLOAD_REFILL_WAIT") == "gather")):
             raise ValueError("Gather requires an exclusive TCP threshold and matching launch setting")
@@ -309,7 +316,7 @@ def report(rows, candidate, labels, repeats, cases):
         window_progress = row.get("window_progress", False)
         if type(window_progress) is not bool or (window_progress and identity[1] != "torrentngd"):
             raise ValueError("Invalid TorrentNG upload progress policy")
-        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round, turn_batch, peer_owner, ready_path, turn_pulse, gather)
+        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round, turn_batch, peer_owner, ready_path, turn_pulse, gather, turn_cycle, credit)
         scatter = row.get("scatter")
         paired = row.get("pair_frames", False)
         single_wide = row.get("single_wide", False)

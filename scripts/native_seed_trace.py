@@ -282,6 +282,8 @@ def trial(args, root):
         env["TNG_UPLOAD_PROGRESS"] = "window"
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
+    if args.credit_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "credit"
     if args.gather_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
     if args.miss_prefetch:
@@ -299,7 +301,8 @@ def trial(args, root):
     if args.seed_slots:
         env["TNG_UPLOAD_SEED_SLOTS"] = "auto"
     if args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = ("pulse" if args.turn_pulse else "batch" if args.turn_batch
+        env["TNG_UPLOAD_TURN_WAKE"] = ("cycle" if args.turn_cycle else "pulse" if args.turn_pulse
+                                       else "batch" if args.turn_batch
                                        else "round" if args.turn_round
                                        else "deadline" if args.turn_deadline else "next")
     if args.recent:
@@ -389,9 +392,9 @@ def trial(args, root):
                     cancel_every=args.cancel_every, peers=rows,
                     recent=args.recent, spread_pieces=args.spread_pieces,
                     next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch,
-                    turn_pulse=args.turn_pulse, drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
+                    turn_cycle=args.turn_cycle, turn_pulse=args.turn_pulse, drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
-                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, gather_refill=args.gather_refill,
+                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, credit_refill=args.credit_refill, gather_refill=args.gather_refill,
                         window_progress=args.window_progress, rcvlowat=args.rcvlowat,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads, process=counters, wide=args.wide,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
@@ -439,6 +442,8 @@ def main():
     p.add_argument("--seed-slots", action="store_true",
                    help="Allow up to eight seed slots when the shared limit funds them")
     turns = p.add_mutually_exclusive_group()
+    turns.add_argument("--turn-cycle", action="store_true",
+                       help="apply a shared refill deadline to direct waits and handoffs")
     turns.add_argument("--turn-pulse", action="store_true",
                        help="Let competing automatic turns share a bounded refill")
     turns.add_argument("--turn-batch", action="store_true",
@@ -475,12 +480,14 @@ def main():
     pacing.add_argument("--fair", action="store_true", help="Enable shared funded upload turns")
     pacing.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
     p.add_argument("--timeout", type=int, default=60)
+    receive.add_argument("--credit-refill", action="store_true",
+                         help="allow one more credit-checked send during TCP refill")
     receive.add_argument("--gather-refill", action="store_true",
                          help="Allow one bounded extension for an empty or request-only TCP refill")
     a = p.parse_args()
-    if a.gather_refill and not a.rcvlowat:
-        p.error("--gather-refill requires --rcvlowat")
-    a.next_turn |= a.turn_deadline or a.turn_round or a.turn_batch or a.turn_pulse
+    if (a.gather_refill or a.credit_refill) and not a.rcvlowat:
+        p.error("--gather-refill and --credit-refill require --rcvlowat")
+    a.next_turn |= a.turn_deadline or a.turn_round or a.turn_batch or a.turn_pulse or a.turn_cycle
     if a.rcvlowat and a.refill_wait:
         p.error("A TCP threshold conflicts with --refill-wait")
     if a.label is not None and not re.fullmatch(r"[a-zA-Z0-9_-]+", a.label):

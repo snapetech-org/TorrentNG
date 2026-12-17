@@ -21,27 +21,34 @@ READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
          "ready-reclaim": 1716000, "ready-image": 1718000, "ready-combined": 1719000,
          "ready-pulse": 1722000, "ready-collect": 1725000, "ready-gather": 1732000,
          "ready-split": 1736000, "ready-pair": 1741000, "ready-widths": 1743000,
-         "ready-bounded": 1746000}
+         "ready-bounded": 1746000, "ready-cycle": 1763000, "ready-credit": 1768000,
+         "ready-cycle-grid": 1770000, "ready-timing": 1779000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, "refill-grid": 1723000, **READY}
 OWNER = {"owner", "trained", "small"}
-SOCKET = {"collect", "previous", "gather", "split", "pair", "bounded"}
-PULSE = {"pulse", "both", *SOCKET}
+SOCKET = {"collect", "previous", "gather", "split", "pair", "bounded", "cycle", "credit", "combined_credit"}
+CYCLE = {"cycle", "combined_credit"}
+CREDIT = {"credit", "combined_credit"}
+PULSE = {"pulse", "both", *SOCKET} - CYCLE
 RAMP = {"ramp", "both"}
-SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", *PULSE, *RAMP}
+SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", *PULSE, *RAMP, *CYCLE}
 
 
 def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
     if mode == "refill-grid":
         return dict.fromkeys(("control", "pulse", "ramp", "both"), "build")
+    if mode == "ready-cycle-grid":
+        return dict.fromkeys(("collect", "cycle", "credit", "combined_credit"), "build")
+    if mode == "ready-timing":
+        return {"collect": "build", "cycle": "build", "combined_credit": "build", "rt": "rt"}
     if mode == "ready-bounded":
         return {"collect": "build", "pair": "build", "bounded": "build", "rt": "rt"}
     if mode == "ready-widths":
         return {"collect": "build", "split": "build", "pair": "build", "rt": "rt"}
     if mode == "ready-pair":
         return {"split": "build", "pair": "build", "previous": "reference", "rt": "rt"}
-    if mode in ("ready-gather", "ready-split"):
+    if mode in ("ready-gather", "ready-split", "ready-cycle", "ready-credit"):
         candidate = mode.removeprefix("ready-")
         return {"collect": "build", candidate: "build", "previous": "reference", "rt": "rt"}
     if mode == "ready-collect":
@@ -98,13 +105,13 @@ def layout(folder, owner):
 
 
 def inputs(build, trained, rtorrent, mode, reference=None):
-    if mode == "refill-grid":
+    if mode in ("refill-grid", "ready-cycle-grid"):
         if trained or rtorrent or reference:
             raise ValueError("The refill grid needs only one owner-trained compact build")
         current, digest, _ = layout(build, True)
         return {"build": (current, digest)}
     if mode in READY:
-        confirm = mode not in ("ready-screen", "ready-collect", "ready-widths", "ready-bounded")
+        confirm = mode not in ("ready-screen", "ready-collect", "ready-widths", "ready-bounded", "ready-timing")
         if trained or not rtorrent or bool(reference) != confirm:
             raise ValueError("Ready trials need --rtorrent and only confirmations take --reference")
         current, digest, identity = layout(build, True)
@@ -141,14 +148,16 @@ def check_row(row, expected_hash, seed):
         env["TNG_STORAGE_SCATTER_READS"] = "16"
         if row.get("rcvlowat") != 8 or row.get("scatter") != 16:
             raise ValueError("Expected a sixteen-block read and eight-request threshold")
-    if label in ("collect", "previous") and (row.get("scatter") != 8 or row.get("rcvlowat") != 8):
+    if label in {"collect", "previous", *CYCLE, *CREDIT} and (row.get("scatter") != 8 or row.get("rcvlowat") != 8):
         raise ValueError("Expected an eight-block read and eight-request threshold")
     if label in ("pair", "bounded"):
         env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
     if label == "bounded":
         env["TNG_UPLOAD_WIDE_GRANTS"] = "1"
     if label in SOCKET:
-        if label == "gather":
+        if label in CREDIT:
+            env["TNG_UPLOAD_REFILL_WAIT"] = "credit"
+        elif label == "gather":
             env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
         else:
             del env["TNG_UPLOAD_REFILL_WAIT"]
@@ -156,6 +165,8 @@ def check_row(row, expected_hash, seed):
             raise ValueError(f"Unexpected refill policy for {label}")
     if label in RAMP:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
+    if label in CYCLE:
+        env["TNG_UPLOAD_TURN_WAKE"] = "cycle"
     if label in PULSE:
         env["TNG_UPLOAD_TURN_WAKE"] = "pulse"
     if label in OWNER:
@@ -173,6 +184,8 @@ def check_row(row, expected_hash, seed):
     if (row.get("single_wide", False) is not (label == "bounded")
             or row.get("pair_frames", False) is not (label in ("pair", "bounded"))
             or row.get("gather_refill", False) is not (label == "gather")
+            or row.get("turn_cycle", False) is not (label in CYCLE)
+            or row.get("credit_refill", False) is not (label in CREDIT)
             or row.get("turn_pulse", False) is not (label in PULSE)
             or row.get("ramp_slow", False) is not (label in RAMP)
             or row.get("ready_path") != ready or row.get("seed_reclaim", False) is not (label == "reclaim")
@@ -226,6 +239,10 @@ def compare(opts):
                 args.extend(["--pair-frames", label])
             if label == "bounded":
                 args.extend(["--single-wide", label])
+            if label in CYCLE:
+                args.extend(["--turn-cycle", label])
+            if label in CREDIT:
+                args.extend(["--credit-refill", label])
             if label == "gather":
                 args.extend(["--gather-refill", label])
             if label == "reclaim":
@@ -254,14 +271,15 @@ def compare(opts):
     if opts.mode == "refill-grid":
         candidate = "both"
     if opts.mode in READY:
-        candidate = {"ready-screen": "turn", "ready-widths": "pair"}.get(
+        candidate = {"ready-screen": "turn", "ready-widths": "pair",
+                     "ready-cycle-grid": "combined_credit", "ready-timing": "combined_credit"}.get(
             opts.mode, opts.mode.removeprefix("ready-"))
     result = report(rows, candidate, list(mapping), ROUNDS, [case])
     result.update(mode=opts.mode, executables=mapping, seed=seed,
                   sha256={slot: digest for slot, (_, digest) in sources.items()},
                   aggregate_cpu_s_gib=aggregate_cpu(rows, mapping),
                   warm_read_overruns=warm_read_overruns(rows))
-    if opts.mode in READY and opts.workload in PEAK_TARGETS:
+    if opts.mode in READY and "rt" in mapping and opts.workload in PEAK_TARGETS:
         result["memory"] = baseline_memory(
             rows, result["cases"][case], list(mapping), PEAK_TARGETS[opts.workload], 1.02, candidate=candidate)
     (out / "results.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")

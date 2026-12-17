@@ -20,6 +20,9 @@ pub(super) enum Refill {
     /// Wait once more only behind an armed receive threshold, while the
     /// socket is empty or holds a short run of complete Request frames.
     Gather,
+    /// Keep a single TCP refill window open while the next group competes
+    /// for credit. A second send cannot renew the original deadline.
+    Credit,
 }
 
 impl Refill {
@@ -32,6 +35,7 @@ impl Refill {
             Some("1") => Self::Pause,
             Some("overlap") => Self::Overlap,
             Some("gather") => Self::Gather,
+            Some("credit") => Self::Credit,
             _ => return Self::Immediate,
         };
         if plain && complete() {
@@ -42,7 +46,11 @@ impl Refill {
     }
 
     pub(super) fn delay(self) -> std::time::Duration {
-        std::time::Duration::from_millis(if self == Self::Overlap { 3 } else { 1 })
+        std::time::Duration::from_millis(match self {
+            Self::Overlap => 3,
+            Self::Credit => 8,
+            _ => 1,
+        })
     }
 }
 
@@ -569,7 +577,12 @@ fn refill_is_opt_in_and_does_not_scan_bitfields_for_ineligible_peers() {
     for value in [None, Some("0"), Some("unknown")] {
         assert_eq!(Refill::from_setting(value, true, || panic!()), Immediate);
     }
-    for (flag, mode) in [("1", Pause), ("overlap", Overlap), ("gather", Gather)] {
+    for (flag, mode) in [
+        ("1", Pause),
+        ("overlap", Overlap),
+        ("gather", Gather),
+        ("credit", Credit),
+    ] {
         assert_eq!(
             Refill::from_setting(Some(flag), false, || panic!()),
             Immediate
@@ -577,6 +590,7 @@ fn refill_is_opt_in_and_does_not_scan_bitfields_for_ineligible_peers() {
         assert_eq!(Refill::from_setting(Some(flag), true, || false), Immediate);
         assert_eq!(Refill::from_setting(Some(flag), true, || true), mode);
     }
+    assert_eq!(Credit.delay().as_millis(), 8);
     assert_eq!(Pause.delay().as_millis(), 1);
     assert_eq!(Overlap.delay().as_millis(), 3);
 }

@@ -737,6 +737,20 @@ class SweepReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe.storage_gauges(path)
 
+    def test_cycle_and_credit_require_independent_launch_evidence(self):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row.update(next_turn=True, turn_cycle=True, credit_refill=True, rcvlowat=8,
+                           runtime_overrides={"TNG_UPLOAD_REFILL_WAIT": "credit", "TNG_UPLOAD_TURN_WAKE": "cycle"})
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for patch in (dict(credit_refill=1), dict(credit_refill=False), dict(rcvlowat=None),
+                      dict(overlap_refill=True), dict(gather_refill=True), dict(runtime_overrides={}),
+                      dict(turn_pulse=True), dict(turn_cycle=False), dict(next_turn=False)):
+            with self.assertRaises(ValueError):
+                sweep.report([dict(r, **patch) if r["client"] == "new" else r for r in rows],
+                             "new", ["new", "old"], 10, [1])
+
     def test_gather_is_exclusive_and_matches_launch_environment(self):
         rows = sample()
         for r in rows:

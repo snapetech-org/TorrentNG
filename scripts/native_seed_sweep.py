@@ -653,6 +653,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_UPLOAD_REFILL_WAIT"] = "1"
     if label in args.window_progress:
         env["TNG_UPLOAD_PROGRESS"] = "window"
+    if label in args.credit_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "credit"
     if label in args.gather_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
     if label in args.overlap_refill:
@@ -717,7 +719,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
     if label in args.peer_owner:
         env["TNG_UPLOAD_PEER_OWNER"] = "1"
     if label in args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = ("pulse" if label in args.turn_pulse else
+        env["TNG_UPLOAD_TURN_WAKE"] = ("cycle" if label in args.turn_cycle else
+                                       "pulse" if label in args.turn_pulse else
                                        "batch" if label in args.turn_batch else
                                        "round" if label in args.turn_round else
                                        "deadline" if label in args.turn_deadline else "next")
@@ -843,13 +846,14 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     seed_reclaim=label in args.seed_reclaim, image_reclaim=label in args.image_reclaim,
                     reuse_prefetch=label in args.reuse_prefetch,
                     refill_wait=label in args.refill_wait, overlap_refill=label in args.overlap_refill,
+                    credit_refill=label in args.credit_refill,
                     gather_refill=label in args.gather_refill, rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
                     window_progress=label in args.window_progress,
                     next_turn=label in args.next_turn, turn_deadline=label in args.turn_deadline,
                     peer_owner=label in args.peer_owner, owner_admissions=admissions,
                     ready_path=env.get("TNG_UPLOAD_READY"),
                     turn_round=label in args.turn_round, turn_batch=label in args.turn_batch,
-                    turn_pulse=label in args.turn_pulse,
+                    turn_pulse=label in args.turn_pulse, turn_cycle=label in args.turn_cycle,
                     feedback_prefetch=label in args.feedback_prefetch,
                     cluster_prefetch=label in args.cluster_prefetch, extent_prefetch=label in args.extent_prefetch,
                     miss_prefetch=label in args.miss_prefetch, hybrid_nowait=label in args.hybrid_nowait,
@@ -986,6 +990,8 @@ def main():
                    help="Diagnostic only, count peer receive wakes and credit retries, implies --drain-stats")
     p.add_argument("--window-progress", action="append", default=[],
                    help="TorrentNG label to batch seed progress at 1 MiB or 200 ms per peer")
+    p.add_argument("--credit-refill", action="append", default=[],
+                   help="Keep one capped upload eligible during TCP intake for LABEL")
     p.add_argument("--gather-refill", action="append", default=[],
                    help="Allow one bounded extension for an empty or request-only TCP refill")
     p.add_argument("--overlap-refill", action="append", default=[],
@@ -1040,6 +1046,8 @@ def main():
                    help="Also poll eligible paced reads alongside input, commands and timeout")
     p.add_argument("--peer-owner", action="append", default=[],
                    help="run eligible capped TCP seed peers on one task per torrent for the named client")
+    p.add_argument("--turn-cycle", action="append", default=[],
+                   help="Apply the shared refill interval to direct waits as well as peer handoffs")
     p.add_argument("--turn-pulse", action="append", default=[],
                    help="Let competing automatic turns share up to 62.5 ms of refill credit")
     p.add_argument("--turn-batch", action="append", default=[],
@@ -1100,9 +1108,9 @@ def main():
         p.error("Choose only one of --hybrid-nowait, --scatter-nowait, --retained, --recent, --resident, --nowait per client")
     if set(args.pace) & set(args.fair) or set(args.wide) & set(args.pace + args.fair):
         p.error("--pace, --wide and --fair are mutually exclusive for the same client")
-    turns = args.next_turn + args.turn_deadline + args.turn_round + args.turn_batch + args.turn_pulse
+    turns = args.next_turn + args.turn_deadline + args.turn_round + args.turn_batch + args.turn_pulse + args.turn_cycle
     if len(set(turns)) != len(turns):
-        p.error("Choose one of --next-turn, --turn-round, --turn-deadline, --turn-batch and --turn-pulse per client")
+        p.error("Choose one of --next-turn, --turn-round, --turn-deadline, --turn-batch, --turn-pulse and --turn-cycle per client")
     args.next_turn = turns
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
@@ -1113,6 +1121,9 @@ def main():
             or len(set(args.single_wide)) != len(args.single_wide)
             or set(args.single_wide) & set(args.pace + args.fair + args.wide)):
         p.error("Use --single-wide once with --pair-frames on an automatically paced client")
+    if (set(args.credit_refill) - set(args.rcvlowat)
+            or set(args.credit_refill) & set(args.gather_refill + args.overlap_refill)):
+        p.error("--credit-refill needs an exclusive --rcvlowat setting")
     if (set(args.gather_refill) - set(args.rcvlowat)
             or set(args.gather_refill) & set(args.overlap_refill)):
         p.error("--gather-refill requires --rcvlowat without --overlap-refill")
@@ -1153,7 +1164,7 @@ def main():
     if set(args.ready_write) & set(args.ready_turn):
         p.error("Choose one ready path per client")
     controlled = (args.pair_frames + args.ready_write + args.ready_turn + args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
-                  + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait + args.overlap_refill + args.gather_refill + args.window_progress
+                  + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait + args.overlap_refill + args.gather_refill + args.credit_refill + args.window_progress
                   + args.demand_prefetch + args.text_reclaim
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch
                   + args.hybrid_nowait + args.one_arena + args.trim_startup + args.lazy_qbit + args.native_api + args.miss_prefetch

@@ -119,12 +119,15 @@ def trial(args, root):
         env["TNG_UPLOAD_PROGRESS"] = "window"
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
+    if args.credit_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "credit"
     if args.gather_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
     if args.scatter is not None:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter)
     if args.next_turn:
-        env["TNG_UPLOAD_TURN_WAKE"] = ("pulse" if args.turn_pulse else "batch" if args.turn_batch
+        env["TNG_UPLOAD_TURN_WAKE"] = ("cycle" if args.turn_cycle else "pulse" if args.turn_pulse
+                                       else "batch" if args.turn_batch
                                        else "round" if args.turn_round
                                        else "deadline" if args.turn_deadline else "next")
     if args.rcvlowat is not None:
@@ -159,10 +162,10 @@ def trial(args, root):
         if digest != result["sha256"] or child.poll() is not None:
             raise RuntimeError("Bad hash or unexpected daemon exit")
         return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
-                    scatter=args.scatter, overlap_refill=args.overlap_refill, gather_refill=args.gather_refill,
+                    scatter=args.scatter, overlap_refill=args.overlap_refill, credit_refill=args.credit_refill, gather_refill=args.gather_refill,
                     window_progress=args.window_progress, refill_waits=waits,
                     next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch,
-                    turn_pulse=args.turn_pulse, rcvlowat=args.rcvlowat, wake_stats=counters,
+                    turn_cycle=args.turn_cycle, turn_pulse=args.turn_pulse, rcvlowat=args.rcvlowat, wake_stats=counters,
                     binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
     finally:
         child.terminate()
@@ -186,6 +189,8 @@ def main():
     parser.add_argument("--window", type=int, choices=(WINDOW, 96), default=WINDOW,
                         help="Use 96 requests to exercise refills above the shallow queue limit")
     turns = parser.add_mutually_exclusive_group()
+    turns.add_argument("--turn-cycle", action="store_true",
+                       help="apply a shared refill deadline to direct waits and handoffs")
     turns.add_argument("--turn-pulse", action="store_true",
                        help="Let competing automatic turns share a bounded refill")
     turns.add_argument("--turn-batch", action="store_true",
@@ -203,12 +208,14 @@ def main():
     refills = parser.add_mutually_exclusive_group()
     refills.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
+    refills.add_argument("--credit-refill", action="store_true",
+                         help="allow one more credit-checked send during TCP refill")
     refills.add_argument("--gather-refill", action="store_true",
                          help="Allow one bounded extension for an empty or request-only TCP refill")
     options = parser.parse_args()
-    if options.gather_refill and not options.rcvlowat:
-        parser.error("--gather-refill requires --rcvlowat")
-    options.next_turn |= options.turn_deadline or options.turn_round or options.turn_batch or options.turn_pulse
+    if (options.gather_refill or options.credit_refill) and not options.rcvlowat:
+        parser.error("--gather-refill and --credit-refill require --rcvlowat")
+    options.next_turn |= options.turn_deadline or options.turn_round or options.turn_batch or options.turn_pulse or options.turn_cycle
     options.daemon = options.daemon.resolve(strict=True)
     if not 0 <= options.seed < 2**64:
         parser.error("Seed must be an unsigned 64-bit integer")
