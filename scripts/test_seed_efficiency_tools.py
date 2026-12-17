@@ -409,6 +409,14 @@ class MemoryComparisonTests(unittest.TestCase):
         self.assertEqual(memory.treatments("ready-gather", "capped"),
                          dict(collect="build", gather="build", previous="reference", rt="rt"))
         memory.check_row(dict(row, client="previous"), "hash", 42)
+        self.assertEqual(memory.treatments("ready-split", "capped"),
+                         dict(collect="build", split="build", previous="reference", rt="rt"))
+        split = dict(row, client="split", scatter=16, rcvlowat=8,
+                     runtime_overrides=dict(env, TNG_STORAGE_SCATTER_READS="16"))
+        memory.check_row(split, "hash", 42)
+        for change in (dict(rcvlowat=16), dict(scatter=8), dict(runtime_overrides=env), dict(gather_refill=True)):
+            with self.assertRaises(ValueError):
+                memory.check_row({**split, **change}, "hash", 42)
         gather = dict(row, client="gather", gather_refill=True,
                       runtime_overrides=dict(env, TNG_UPLOAD_REFILL_WAIT="gather"))
         memory.check_row(gather, "hash", 42)

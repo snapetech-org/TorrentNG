@@ -19,11 +19,12 @@ from seed_sweep_report import report
 ROUNDS = 4
 READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
          "ready-reclaim": 1716000, "ready-image": 1718000, "ready-combined": 1719000,
-         "ready-pulse": 1722000, "ready-collect": 1725000, "ready-gather": 1732000}
+         "ready-pulse": 1722000, "ready-collect": 1725000, "ready-gather": 1732000,
+         "ready-split": 1736000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, "refill-grid": 1723000, **READY}
 OWNER = {"owner", "trained", "small"}
-SOCKET = {"collect", "previous", "gather"}
+SOCKET = {"collect", "previous", "gather", "split"}
 PULSE = {"pulse", "both", *SOCKET}
 RAMP = {"ramp", "both"}
 SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", *PULSE, *RAMP}
@@ -33,8 +34,9 @@ def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
     if mode == "refill-grid":
         return dict.fromkeys(("control", "pulse", "ramp", "both"), "build")
-    if mode == "ready-gather":
-        return {"collect": "build", "gather": "build", "previous": "reference", "rt": "rt"}
+    if mode in ("ready-gather", "ready-split"):
+        candidate = mode.removeprefix("ready-")
+        return {"collect": "build", candidate: "build", "previous": "reference", "rt": "rt"}
     if mode == "ready-collect":
         return {"control": "build", "pulse": "build", "collect": "build", "rt": "rt"}
     if mode == "ready-screen":
@@ -128,6 +130,10 @@ def inputs(build, trained, rtorrent, mode, reference=None):
 def check_row(row, expected_hash, seed):
     label = row["client"]
     env = {} if label == "rt" else seed_profile(8)[1]
+    if label == "split":
+        env["TNG_STORAGE_SCATTER_READS"] = "16"
+        if row.get("rcvlowat") != 8 or row.get("scatter") != 16:
+            raise ValueError("Expected a sixteen-block read and eight-request threshold")
     if label in SOCKET:
         if label == "gather":
             env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
@@ -196,7 +202,9 @@ def compare(opts):
                 raise ValueError("Executable changed before the comparison")
             arms[slot] = exe
         for label, slot in mapping.items():
-            args.extend(client_options(label, arms[slot], case, label != "rt", group_blocks=8,
+            args.extend(client_options(label, arms[slot], case, label != "rt",
+                                       group_blocks=16 if label == "split" else 8,
+                                       receive_blocks=8 if label == "split" else None,
                                        turn_pulse=label in PULSE, ramp_slow=label in RAMP,
                                        socket_refill=label in SOCKET))
             if label == "gather":

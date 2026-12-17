@@ -861,6 +861,12 @@ class LocalComparisonTests(unittest.TestCase):
                 self.assertEqual(os.environ["TNG_UPLOAD_REFILL_WAIT"], "overlap")
                 launcher.launch(self.root, [], 8, turn_pulse=True, gather_refill=True)
                 self.assertEqual(execute.call_args.args[2]["TNG_UPLOAD_REFILL_WAIT"], "gather")
+                launcher.launch(self.root, [], 16, turn_pulse=True, socket_refill=True, receive_blocks=8)
+                split = execute.call_args.args[2]
+                self.assertEqual((split["TNG_STORAGE_SCATTER_READS"], split["TNG_UPLOAD_RCVLOWAT"]), ("16", "8"))
+                self.assertNotIn("TNG_UPLOAD_REFILL_WAIT", split)
+                with self.assertRaises(ValueError):
+                    launcher.launch(self.root, [], 16, receive_blocks=0)
                 with self.assertRaises(ValueError):
                     launcher.launch(self.root, [], 8, socket_refill=True, gather_refill=True)
             with self.assertRaises(ValueError):
@@ -1000,6 +1006,10 @@ class LocalComparisonTests(unittest.TestCase):
         collect = compare.client_options(**arms, socket_refill=True)
         i = opts.index("--overlap-refill")
         self.assertEqual(collect, opts[:i] + opts[i+2:])
+        split = compare.client_options(**{**arms, "group_blocks": 16}, socket_refill=True, receive_blocks=8)
+        self.assertEqual(split[-4:], ["--scatter", "pulse=16", "--rcvlowat", "pulse=8"])
+        with self.assertRaises(ValueError):
+            compare.client_options(**arms, receive_blocks=1)
         self.assertNotIn("--next-turn", opts)
         for change in (dict(label="rt"), dict(tuned=False), dict(turn_round=True),
                        dict(turn_deadline=True), dict(turn_batch=True)):

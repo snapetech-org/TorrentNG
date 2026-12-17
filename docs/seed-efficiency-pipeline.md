@@ -686,6 +686,28 @@ The sum of first timeouts plus repeat expirations equals final deadline
 restorations plus extensions. Earlier daemons omit these counters.
 The ordinary collect path pays for a peek only when diagnostics are on.
 
+### Vary the read size without changing TCP batching
+
+The split treatment requests up to sixteen blocks from storage while
+keeping the TCP threshold at eight frames. A short or heavily loaded
+queue can produce a smaller read. Compare split to collect on the same
+executable and keep the earlier pulse binary in the previous arm.
+All TorrentNG arms use the pulse deadline and collect timing.
+
+~~~sh
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-split --reference target/prior-pulse \
+  --rtorrent /usr/bin/rtorrent --device-counters \
+  --workload capped --output target/split-capped
+python3 scripts/run_compact_seed.py --group-blocks 16 --receive-blocks 8 \
+  --turn-pulse --socket-refill --tcache-count 1 target/current --version
+~~~
+
+When the receive override is absent, the launcher uses the storage
+size for both settings. Check the PSS and latency columns before
+adopting a larger group. The retained-frame gauge follows completion
+and measures a different instant from peak PSS.
+
 ### Separate CPU placement from changes in the peer loop
 
 Use a Linux host with at least eight allowed logical CPUs. Give the

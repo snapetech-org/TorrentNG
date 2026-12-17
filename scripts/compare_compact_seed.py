@@ -42,13 +42,16 @@ def check_refill_order(rows, labels, repeats, seed):
 
 def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progress=False,
                    turn_round=False, window_progress=False, group_blocks=16, turn_batch=False, ramp_slow=False,
-                   turn_pulse=False, socket_refill=False):
+                   turn_pulse=False, socket_refill=False, receive_blocks=None):
     kind = "rtorrent" if label == "rt" else "torrentngd"
     options = ["--client", f"{label}={kind}:{exe}"]
     turn_round = turn_round or round_progress
     window_progress = window_progress or round_progress
     if (turn_round or window_progress) and (kind != "torrentngd" or turn_deadline or not tuned):
         raise ValueError("Round and progress trials require tuned TorrentNG without a single-turn deadline")
+    if receive_blocks is not None and (not tuned or kind != "torrentngd" or type(receive_blocks) is not int
+                                       or receive_blocks not in (4, 8, 16)):
+        raise ValueError("A receive threshold requires a tuned TorrentNG client and 4, 8 or 16 requests")
     if socket_refill and (not tuned or kind != "torrentngd"):
         raise ValueError("Socket refill requires a tuned TorrentNG client")
     if ramp_slow and (not tuned or kind != "torrentngd"):
@@ -76,7 +79,8 @@ def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progre
             options.extend([flag, label])
         if not socket_refill:
             options.extend(["--overlap-refill", label])
-        options.extend(["--scatter", f"{label}={group_blocks}", "--rcvlowat", f"{label}={group_blocks}"])
+        options.extend(["--scatter", f"{label}={group_blocks}",
+                        "--rcvlowat", f"{label}={receive_blocks or group_blocks}"])
         if case == CASES["warm"]:
             options.extend(["--text-reclaim", label])
     return options

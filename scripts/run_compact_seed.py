@@ -51,7 +51,9 @@ def require_packed(manifest):
 
 def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False, ready=None,
            tcache_count=None, seed_reclaim=False, image_reclaim=False, turn_pulse=False,
-           socket_refill=False, gather_refill=False):
+           socket_refill=False, gather_refill=False, receive_blocks=None):
+    if receive_blocks is not None and (type(receive_blocks) is not int or receive_blocks not in (4, 8, 16)):
+        raise ValueError("Choose 4, 8 or 16 requests for TCP receive batching")
     if socket_refill and gather_refill:
         raise ValueError("Choose one TCP refill mode")
     if turn_batch and turn_pulse:
@@ -64,6 +66,8 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
     # environment, including configuration and network policy. No shell.
     exe = str(paths["compact"])
     _, overrides = seed_profile(group_blocks)
+    if receive_blocks is not None:
+        overrides["TNG_UPLOAD_RCVLOWAT"] = str(receive_blocks)
     if turn_pulse:
         overrides["TNG_UPLOAD_TURN_WAKE"] = "pulse"
     if turn_batch:
@@ -100,6 +104,8 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--receive-blocks", type=int, choices=(4, 8, 16),
+                        help="override the socket threshold independently of the storage group")
     parser.add_argument("--group-blocks", type=int, choices=(8, 16), default=16,
                         help="set the scatter group limit and receive threshold together")
     reclaim = parser.add_mutually_exclusive_group()
@@ -133,7 +139,7 @@ if __name__ == "__main__":
     try:
         launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch, turn_pulse=args.turn_pulse,
                ramp_slow=args.ramp_slow, peer_owner=args.peer_owner, ready=args.ready,
-               socket_refill=args.socket_refill, gather_refill=args.gather_refill,
+               socket_refill=args.socket_refill, gather_refill=args.gather_refill, receive_blocks=args.receive_blocks,
                tcache_count=args.tcache_count, seed_reclaim=args.seed_reclaim, image_reclaim=args.image_reclaim)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
