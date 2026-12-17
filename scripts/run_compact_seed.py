@@ -50,7 +50,7 @@ def require_packed(manifest):
 
 
 def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False, ready=None,
-           tcache_count=None):
+           tcache_count=None, seed_reclaim=False):
     if turn_batch and group_blocks != 8:
         raise ValueError("--turn-batch requires --group-blocks 8")
     paths, manifest = check_build(build.resolve(strict=True))
@@ -65,6 +65,8 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
         if ready not in ("turn", "write"):
             raise ValueError("Unknown ready upload path")
         overrides["TNG_UPLOAD_READY"] = ready
+    if seed_reclaim:
+        overrides["TNG_DAEMON_TEXT_RECLAIM"] = "seed"
     if tcache_count is not None:
         if type(tcache_count) is not int or not 0 <= tcache_count <= 7:
             raise ValueError("Choose a glibc tcache count from 0 through 7")
@@ -83,6 +85,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--group-blocks", type=int, choices=(8, 16), default=16,
                         help="set the scatter group limit and receive threshold together")
+    parser.add_argument("--seed-reclaim", action="store_true",
+                        help="allow one more release of clean executable pages after the first seed")
     parser.add_argument("--tcache-count", type=int, choices=range(8),
                         help="set the glibc per-thread cache depth per size class")
     parser.add_argument("--ready", choices=("write", "turn"),
@@ -101,6 +105,6 @@ if __name__ == "__main__":
     try:
         launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch,
                ramp_slow=args.ramp_slow, peer_owner=args.peer_owner, ready=args.ready,
-               tcache_count=args.tcache_count)
+               tcache_count=args.tcache_count, seed_reclaim=args.seed_reclaim)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

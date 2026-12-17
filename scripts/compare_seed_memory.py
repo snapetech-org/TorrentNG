@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from compare_compact_seed import (CASES, SWEEP, aggregate_cpu, check_refill_order,
+from compare_compact_seed import (CASES, SWEEP, aggregate_cpu, baseline_memory, check_refill_order,
                                   client_options, cpu_sets, warm_read_overruns)
 from native_seed_recheck import private_executable
 from run_compact_seed import check_build, require_packed, seed_profile
@@ -17,17 +17,19 @@ from seed_sweep_report import report
 
 
 ROUNDS = 4
-READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000}
+READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
+         "ready-reclaim": 1716000}
+PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, **READY}
 OWNER = {"owner", "trained", "small"}
-SMALL = {"small", "lean", "control", "write", "turn", "reference"}
+SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim"}
 
 
 def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
     if mode == "ready-screen":
         return {"control": "build", "write": "build", "turn": "build", "rt": "rt"}
-    if mode in ("ready-write", "ready-turn"):
+    if mode in READY:
         candidate = mode.removeprefix("ready-")
         return {"control": "build", candidate: "build", "reference": "reference", "rt": "rt"}
     if mode == "cache":
@@ -90,7 +92,7 @@ def inputs(build, trained, rtorrent, mode, reference=None):
             files["reference"] = (previous, prior)
         return files
     if reference:
-        raise ValueError("--reference requires ready-write or ready-turn")
+        raise ValueError("--reference requires a ready confirmation")
     original, digest, identity = layout(build, False)
     files = {"build": (original, digest)}
     if mode == "cache":
@@ -113,10 +115,13 @@ def check_row(row, expected_hash, seed):
         env["TNG_UPLOAD_PEER_OWNER"] = "1"
     if label in SMALL:
         env["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=1"
+    if label == "reclaim":
+        env["TNG_DAEMON_TEXT_RECLAIM"] = "seed"
     ready = label if label in ("turn", "write") else None
     if ready:
         env["TNG_UPLOAD_READY"] = ready
-    if (row.get("ready_path") != ready or row["binary_sha256"] != expected_hash or row["verified"] is not True
+    if (row.get("ready_path") != ready or row.get("seed_reclaim", False) is not (label == "reclaim")
+            or row["binary_sha256"] != expected_hash or row["verified"] is not True
             or row["seed"] != seed or row["request_seed"] != seed + row["round"] - 1
             or row["kind"] != ("rtorrent" if label == "rt" else "torrentngd")
             or row["runtime_overrides"] != env or row["peer_owner"] is not (label in OWNER)
@@ -157,6 +162,8 @@ def compare(opts):
             arms[slot] = exe
         for label, slot in mapping.items():
             args.extend(client_options(label, arms[slot], case, label != "rt", group_blocks=8))
+            if label == "reclaim":
+                args.extend(["--seed-reclaim", label])
             if label in ("turn", "write"):
                 args.extend([f"--ready-{label}", label])
             if label in OWNER:
@@ -181,6 +188,9 @@ def compare(opts):
                   sha256={slot: digest for slot, (_, digest) in sources.items()},
                   aggregate_cpu_s_gib=aggregate_cpu(rows, mapping),
                   warm_read_overruns=warm_read_overruns(rows))
+    if opts.mode in READY and opts.workload in PEAK_TARGETS:
+        result["memory"] = baseline_memory(
+            rows, result["cases"][case], list(mapping), PEAK_TARGETS[opts.workload], 1.02, candidate=candidate)
     (out / "results.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     return result
 
@@ -204,6 +214,8 @@ def main():
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     print(json.dumps(result["aggregate_cpu_s_gib"], indent=2))
+    if result.get("memory", {}).get("exceeded"):
+        print("Exceeded memory targets", ", ".join(result["memory"]["exceeded"]))
     if result["warm_read_overruns"]:
         print("Storage reads exceeded payload in an initially warm transfer. See results.json.",
               file=sys.stderr)

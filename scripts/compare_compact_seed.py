@@ -73,7 +73,7 @@ def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progre
     return options
 
 
-def baseline_memory(rows, metrics, labels, max_mib, max_ratio, max_build_ratio=None):
+def baseline_memory(rows, metrics, labels, max_mib, max_ratio, max_build_ratio=None, *, candidate="compact"):
     """Separate a change in the daemon's footprint from a changing reference."""
     peaks = {}
     for label in labels:
@@ -86,8 +86,8 @@ def baseline_memory(rows, metrics, labels, max_mib, max_ratio, max_build_ratio=N
             peaks[label][field] = median(values) / 1024
     ratio = metrics["peak_pss_mib"]["candidate_over"]["rt"]["median_ratio"]
     failures = []
-    if max_mib is not None and peaks["compact"]["Pss"] > max_mib:
-        failures.append("median compact peak PSS")
+    if max_mib is not None and peaks[candidate]["Pss"] > max_mib:
+        failures.append(f"median {candidate} peak PSS")
     if max_ratio is not None and ratio > max_ratio:
         failures.append("paired PSS ratio to rTorrent")
     memory = dict(median_peaks_mib=peaks, paired_pss_ratio=ratio, max_pss_mib=max_mib,

@@ -319,7 +319,7 @@ class MemoryComparisonTests(unittest.TestCase):
         self.assertEqual(set(memory.inputs(self.trained, None, self.rt, "ready-screen")), {"build", "rt"})
         previous = self.trained.parent / "reference"
         shutil.copytree(self.trained, previous)
-        for mode in ("ready-write", "ready-turn"):
+        for mode in ("ready-write", "ready-turn", "ready-reclaim"):
             self.assertEqual(list(memory.treatments(mode, "capped")),
                              ["control", mode.removeprefix("ready-"), "reference", "rt"])
             with self.assertRaises(ValueError):
@@ -355,6 +355,30 @@ class MemoryComparisonTests(unittest.TestCase):
                 memory.check_row(dict(row, ready_path="other"), "hash", 42)
             with self.assertRaises(ValueError):
                 memory.check_row(dict(row, runtime_overrides=dict(overrides, TNG_UPLOAD_READY="other")), "hash", 42)
+
+    def test_reclaim_is_independent_and_declared(self):
+        env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1")
+        current = dict(env, TNG_DAEMON_TEXT_RECLAIM="seed")
+        row = dict(client="reclaim", binary_sha256="hash", verified=True, seed=42, request_seed=43,
+                   round=2, kind="torrentngd", runtime_overrides=current, ready_path=None,
+                   peer_owner=False, seed_reclaim=True, tcache_count=1, diagnostic=False,
+                   native_api=False, peer_cache_mib=None)
+        memory.check_row(row, "hash", 42)
+        for invalid in (dict(client="control"), dict(seed_reclaim=False), dict(runtime_overrides=env),
+                        dict(runtime_overrides=dict(current, TNG_UPLOAD_READY="turn"))):
+            with self.assertRaises(ValueError):
+                memory.check_row(dict(row, **invalid), "hash", 42)
+
+    def test_ready_memory_reports_absolute_regression_even_when_rtorrent_grows(self):
+        def row(label, kib):
+            return dict(client=label, peak_kib=dict(Pss=kib, Anonymous=3000, Pss_File=kib-3000, Rss=kib+500))
+        rows = [row("reclaim", 10240), row("reference", 10000), row("rt", 12000)]
+        metrics = {"peak_pss_mib": {"candidate_over": {"rt": {"median_ratio": 10240 / 12000},
+                                                       "reference": {"median_ratio": 1.024}}}}
+        observed = memory.baseline_memory(rows, metrics, ["reclaim", "reference", "rt"],
+                                          memory.PEAK_TARGETS["warm"], 1.02, candidate="reclaim")
+        self.assertEqual(observed["exceeded"], ["median reclaim peak PSS"])
+        self.assertEqual(observed["paired_build_ratio"], 1.024)
 
     def test_rejects_hidden_ownership_or_allocator_changes(self):
         env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1")

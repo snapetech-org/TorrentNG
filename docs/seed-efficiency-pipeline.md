@@ -1632,6 +1632,19 @@ peak PSS, transfer rate and worst receiver p99 together. A lower CPU
 cost against an older executable alone cannot establish that the
 runtime change helped.
 
+The separate `ready-reclaim` confirmation leaves direct writes and
+polling off. It asks the existing Linux startup hook to drop clean code
+pages a second time after the first eligible verified seed. The new
+control uses startup reclaim alone. Use `--seed-reclaim` in the compact launcher to request
+the extra attempt. A session already seeding cannot trigger a second pass.
+
+For warm and sustained capped ready trials, `results.json` reports
+the historical median peak PSS limits of 9.86 and 10.64 MiB and the
+paired 1.02 ratio limit against rTorrent. It also records the ratio to
+the archived build when present. A larger rTorrent footprint cannot
+hide a miss on the absolute target. The runner retains all raw results
+including missed targets.
+
 For manual checks the matching launcher options are `--group-blocks 8
 --tcache-count 1`, with an optional `--ready write` or `--ready turn`
 before the build path. The launcher preserves unrelated glibc tunables.
