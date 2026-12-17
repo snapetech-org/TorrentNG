@@ -699,6 +699,19 @@ class SweepReport(unittest.TestCase):
                 sweep.report([dict(r, **patch) if r["client"] == "new" else r for r in rows],
                              "new", ["new", "old"], 10, [1])
 
+    def test_single_wide_requires_paired_frames_and_an_explicit_limit(self):
+        rows = sample()
+        opts = {"TNG_STORAGE_SCATTER_FRAMES": "pair", "TNG_UPLOAD_WIDE_GRANTS": "1"}
+        for row in rows:
+            if row["client"] == "new":
+                row.update(scatter=16, pair_frames=True, single_wide=True, runtime_overrides=opts)
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for patch in (dict(single_wide=1), dict(single_wide=False), dict(pair_frames=False),
+                      dict(runtime_overrides={"TNG_STORAGE_SCATTER_FRAMES": "pair"})):
+            with self.assertRaises(ValueError):
+                sweep.report([dict(r, **patch) if r["client"] == "new" else r for r in rows],
+                             "new", ["new", "old"], 10, [1])
+
     def test_class_peak_counters_are_distinct_from_retained_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "metrics"

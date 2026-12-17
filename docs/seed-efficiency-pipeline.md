@@ -740,6 +740,33 @@ peaks. The sweep records these as `frame_SIZE_STATE` under `storage_after`.
 The peaks can occur at different times. Use the process PSS samples for
 the total memory comparison. Missing gauges on older builds are unknown.
 
+### Limit overlapping wide grants
+
+The opt-in `TNG_UPLOAD_WIDE_GRANTS=1` policy consults the existing
+automatic rate scheduler. While a peer in a small swarm has more than
+eight full blocks of unsettled credit, new automatic turns can still
+receive up to eight blocks. A waiting peer holds no credit. The
+scheduler checks the ledger again at grant time, preserving the
+unfunded tail for later service. Smaller rates, unpaced connections and
+explicit wide pacing retain their own rules.
+
+The `ready-bounded` comparison runs eight-block, paired and bounded
+paired modes on one executable and includes rTorrent. The launcher
+and sweep require `--pair-frames` for the bounded treatment.
+
+~~~sh
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-bounded --rtorrent /usr/bin/rtorrent --device-counters \
+  --workload capped --output target/bounded-capped
+python3 scripts/run_compact_seed.py --group-blocks 16 --receive-blocks 8 \
+  --turn-pulse --socket-refill --pair-frames --single-wide \
+  --tcache-count 1 target/current --version
+~~~
+
+The limit applies to live credit. Frame lifetimes can extend past
+settlement and the pool has other users. Inspect class peaks and PSS
+separately before drawing a conclusion about memory.
+
 ### Separate CPU placement from changes in the peer loop
 
 Use a Linux host with at least eight allowed logical CPUs. Give the

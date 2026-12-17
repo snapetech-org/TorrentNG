@@ -20,11 +20,12 @@ ROUNDS = 4
 READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
          "ready-reclaim": 1716000, "ready-image": 1718000, "ready-combined": 1719000,
          "ready-pulse": 1722000, "ready-collect": 1725000, "ready-gather": 1732000,
-         "ready-split": 1736000, "ready-pair": 1741000, "ready-widths": 1743000}
+         "ready-split": 1736000, "ready-pair": 1741000, "ready-widths": 1743000,
+         "ready-bounded": 1746000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, "refill-grid": 1723000, **READY}
 OWNER = {"owner", "trained", "small"}
-SOCKET = {"collect", "previous", "gather", "split", "pair"}
+SOCKET = {"collect", "previous", "gather", "split", "pair", "bounded"}
 PULSE = {"pulse", "both", *SOCKET}
 RAMP = {"ramp", "both"}
 SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", *PULSE, *RAMP}
@@ -34,6 +35,8 @@ def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
     if mode == "refill-grid":
         return dict.fromkeys(("control", "pulse", "ramp", "both"), "build")
+    if mode == "ready-bounded":
+        return {"collect": "build", "pair": "build", "bounded": "build", "rt": "rt"}
     if mode == "ready-widths":
         return {"collect": "build", "split": "build", "pair": "build", "rt": "rt"}
     if mode == "ready-pair":
@@ -101,7 +104,7 @@ def inputs(build, trained, rtorrent, mode, reference=None):
         current, digest, _ = layout(build, True)
         return {"build": (current, digest)}
     if mode in READY:
-        confirm = mode not in ("ready-screen", "ready-collect", "ready-widths")
+        confirm = mode not in ("ready-screen", "ready-collect", "ready-widths", "ready-bounded")
         if trained or not rtorrent or bool(reference) != confirm:
             raise ValueError("Ready trials need --rtorrent and only confirmations take --reference")
         current, digest, identity = layout(build, True)
@@ -134,14 +137,16 @@ def inputs(build, trained, rtorrent, mode, reference=None):
 def check_row(row, expected_hash, seed):
     label = row["client"]
     env = {} if label == "rt" else seed_profile(8)[1]
-    if label in ("split", "pair"):
+    if label in ("split", "pair", "bounded"):
         env["TNG_STORAGE_SCATTER_READS"] = "16"
         if row.get("rcvlowat") != 8 or row.get("scatter") != 16:
             raise ValueError("Expected a sixteen-block read and eight-request threshold")
     if label in ("collect", "previous") and (row.get("scatter") != 8 or row.get("rcvlowat") != 8):
         raise ValueError("Expected an eight-block read and eight-request threshold")
-    if label == "pair":
+    if label in ("pair", "bounded"):
         env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
+    if label == "bounded":
+        env["TNG_UPLOAD_WIDE_GRANTS"] = "1"
     if label in SOCKET:
         if label == "gather":
             env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
@@ -165,7 +170,8 @@ def check_row(row, expected_hash, seed):
     ready = "turn" if label == "combined" else label if label in ("turn", "write") else None
     if ready:
         env["TNG_UPLOAD_READY"] = ready
-    if (row.get("pair_frames", False) is not (label == "pair")
+    if (row.get("single_wide", False) is not (label == "bounded")
+            or row.get("pair_frames", False) is not (label in ("pair", "bounded"))
             or row.get("gather_refill", False) is not (label == "gather")
             or row.get("turn_pulse", False) is not (label in PULSE)
             or row.get("ramp_slow", False) is not (label in RAMP)
@@ -212,12 +218,14 @@ def compare(opts):
             arms[slot] = exe
         for label, slot in mapping.items():
             args.extend(client_options(label, arms[slot], case, label != "rt",
-                                       group_blocks=16 if label in ("split", "pair") else 8,
-                                       receive_blocks=8 if label in ("split", "pair") else None,
+                                       group_blocks=16 if label in ("split", "pair", "bounded") else 8,
+                                       receive_blocks=8 if label in ("split", "pair", "bounded") else None,
                                        turn_pulse=label in PULSE, ramp_slow=label in RAMP,
                                        socket_refill=label in SOCKET))
-            if label == "pair":
+            if label in ("pair", "bounded"):
                 args.extend(["--pair-frames", label])
+            if label == "bounded":
+                args.extend(["--single-wide", label])
             if label == "gather":
                 args.extend(["--gather-refill", label])
             if label == "reclaim":

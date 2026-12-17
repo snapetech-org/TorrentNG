@@ -684,6 +684,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                                          "seed" if label in args.seed_reclaim else "1")
     if label in args.trim_startup:
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
+    if label in args.single_wide:
+        env["TNG_UPLOAD_WIDE_GRANTS"] = "1"
     if label in args.pair_frames:
         env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
     if label in args.scatter:
@@ -840,7 +842,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     drain_stats=drain_stats, diagnostic=diagnostic, pages_before=pages,
                     scatter_stats=scatter_stats,
                     storage_after=gauges, peer_cache_mib=args.peer_cache_mib.get(label),
-                    pair_frames=label in args.pair_frames, scatter=args.scatter.get(label),
+                    single_wide=label in args.single_wide, pair_frames=label in args.pair_frames,
+                    scatter=args.scatter.get(label),
                     two_arenas=label in args.two_arenas,
                     vector=label in args.vector, verify_chunks=label in args.verify_chunks,
                     wide=label in args.wide, shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
@@ -1002,6 +1005,8 @@ def main():
                    help="Sample Linux process syscall, storage byte, fault and user/system tick deltas at payload boundaries")
     p.add_argument("--thread-costs", action="store_true",
                    help="Attribute Linux task CPU and context switches between payload boundaries")
+    p.add_argument("--single-wide", action="append", default=[], metavar="LABEL",
+                   help="Use one outstanding wide turn with --pair-frames on an automatically paced client")
     p.add_argument("--pair-frames", action="append", default=[], metavar="LABEL",
                    help="Use two pool frames for wide uploads with --scatter LABEL=16")
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
@@ -1082,6 +1087,10 @@ def main():
     if (len(set(args.pair_frames)) != len(args.pair_frames)
             or any(args.scatter.get(label) != 16 for label in args.pair_frames)):
         p.error("Use --pair-frames once per client with --scatter LABEL=16")
+    if (set(args.single_wide) - set(args.pair_frames)
+            or len(set(args.single_wide)) != len(args.single_wide)
+            or set(args.single_wide) & set(args.pace + args.fair + args.wide)):
+        p.error("Use --single-wide once with --pair-frames on an automatically paced client")
     if (set(args.gather_refill) - set(args.rcvlowat)
             or set(args.gather_refill) & set(args.overlap_refill)):
         p.error("--gather-refill requires --rcvlowat without --overlap-refill")

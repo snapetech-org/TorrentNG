@@ -419,6 +419,15 @@ class MemoryComparisonTests(unittest.TestCase):
         pair = dict(split, client="pair", pair_frames=True,
                     runtime_overrides=dict(split["runtime_overrides"], TNG_STORAGE_SCATTER_FRAMES="pair"))
         memory.check_row(pair, "hash", 42)
+        self.assertEqual(memory.treatments("ready-bounded", "capped"),
+                         dict(collect="build", pair="build", bounded="build", rt="rt"))
+        bounded = dict(pair, client="bounded", single_wide=True,
+                       runtime_overrides=dict(pair["runtime_overrides"], TNG_UPLOAD_WIDE_GRANTS="1"))
+        memory.check_row(bounded, "hash", 42)
+        for change in (dict(single_wide=False), dict(pair_frames=False), dict(client="pair"),
+                       dict(runtime_overrides=pair["runtime_overrides"])):
+            with self.assertRaises(ValueError):
+                memory.check_row({**bounded, **change}, "hash", 42)
         self.assertEqual(memory.treatments("ready-widths", "capped"),
                          dict(collect="build", split="build", pair="build", rt="rt"))
         self.assertEqual(set(memory.inputs(self.trained, None, self.rt, "ready-widths")), {"build", "rt"})
