@@ -1,0 +1,14 @@
+binary,scenario,verified_mib,profile,threshold,cancels,late
+new,refill-32,4,pair,8,7,7
+new,refill-96,11,pair,8,7,1
+new,split-32,4,pair,8,7,3
+new,split-96,11,pair,8,7,0
+new,stalled,32,pair,8,,
+new,free,32,pair,8,,
+new,global,24,pair,8,48,0
+new,torrent,24,pair,8,48,0
+new,join,32,pair,8,0,0
+new,live,32,pair,8,0,0
+new,live-global,64,pair,8,128,0
+new,live-torrent,64,pair,8,128,0
+new,spread,96,pair,8,0,0

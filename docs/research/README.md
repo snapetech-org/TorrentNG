@@ -5,6 +5,16 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 17 pooled upload buffers
+
+The [frame comparison](seed-frames-20261217.md) covers 80 scored
+transfers and 13 live controls. Using two reusable frames for a
+sixteen-block group reduced median peak PSS by 197 KiB across eight
+sustained rounds. Aggregate CPU rose 18.7% versus the single wide
+buffer. The eight-block control reached 10.653 MiB on the second
+fixture, 14 KiB above the historical target. Limit concurrent wide
+grants before considering a rollout.
+
 ## December 17 peer driver, read size and CPU placement
 
 The [peer driver comparison](seed-driver-20261217.md) found that

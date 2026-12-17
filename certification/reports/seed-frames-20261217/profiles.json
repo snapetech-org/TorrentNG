@@ -1,0 +1,112 @@
+{
+  "runtime": {
+    "split": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "16",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "pair": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "16",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1",
+      "TNG_STORAGE_SCATTER_FRAMES": "pair"
+    },
+    "previous": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "rt": {},
+    "collect": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    }
+  },
+  "sha256": {
+    "new": "21295f9d70e35e4b3ba85c2f8ed1af2c2aff88e931e88fcd0ca2fcd3c37b02dd",
+    "previous": "800634dad23f98c014b0ea1184f92a9e12171c330b2229595152d827d656fab6",
+    "rt": "d5103970fcc559adbde431f9a4ca7ac096b60500acd8efd33d0e888585ba1a72"
+  },
+  "sweeps": [
+    [
+      "frames-short",
+      14,
+      1741014,
+      [
+        "split",
+        "pair",
+        "previous",
+        "rt"
+      ]
+    ],
+    [
+      "frames-capped",
+      17,
+      1741017,
+      [
+        "split",
+        "pair",
+        "previous",
+        "rt"
+      ]
+    ],
+    [
+      "frames-warm",
+      12,
+      1741012,
+      [
+        "split",
+        "pair",
+        "previous",
+        "rt"
+      ]
+    ],
+    [
+      "frames-evicted",
+      11,
+      1741011,
+      [
+        "split",
+        "pair",
+        "previous",
+        "rt"
+      ]
+    ],
+    [
+      "widths-capped",
+      17,
+      1743017,
+      [
+        "collect",
+        "split",
+        "pair",
+        "rt"
+      ]
+    ]
+  ]
+}
