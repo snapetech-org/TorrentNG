@@ -240,12 +240,15 @@ fn inspect(io: &PeerIo, blocks: u8) -> Queued {
     }
     let n = n as usize;
     if n == 0 {
-        Queued::Other // EOF
-    } else if n == limit {
-        Queued::Full // wake the decoder regardless of message type
-    } else if n.is_multiple_of(FRAME)
-        && window[..n]
-            .chunks_exact(FRAME)
+        return Queued::Other; // EOF
+    }
+    if n == limit {
+        return Queued::Full; // wake the decoder regardless of message type
+    }
+    let (frames, tail) = window[..n].as_chunks::<FRAME>();
+    if tail.is_empty()
+        && frames
+            .iter()
             .all(|frame| frame.starts_with(&[0, 0, 0, 13, 6]))
     {
         Queued::Requests
