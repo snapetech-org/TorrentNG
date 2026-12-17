@@ -280,6 +280,8 @@ def trial(args, root):
         env["TNG_UPLOAD_PROGRESS"] = "window"
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
+    if args.gather_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
     if args.miss_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "miss"
     if args.hybrid_nowait:
@@ -387,7 +389,8 @@ def trial(args, root):
                     next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch,
                     turn_pulse=args.turn_pulse, drain=args.drain, retained=args.retained, handoff=args.handoff, scatter_nowait=args.scatter_nowait,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
-                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, window_progress=args.window_progress, rcvlowat=args.rcvlowat,
+                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, gather_refill=args.gather_refill,
+                        window_progress=args.window_progress, rcvlowat=args.rcvlowat,
                     session_cpu_ns=elapsed_cpu_ns, threads=threads, process=counters, wide=args.wide,
                     session_cpu_s_gib=elapsed_cpu_ns * 1e-9 * 1024 / (args.mib * args.peers))
     finally:
@@ -470,7 +473,11 @@ def main():
     pacing.add_argument("--fair", action="store_true", help="Enable shared funded upload turns")
     pacing.add_argument("--pace", action="store_true", help="Wait briefly for a funded group on a lone upload")
     p.add_argument("--timeout", type=int, default=60)
+    receive.add_argument("--gather-refill", action="store_true",
+                         help="Allow one bounded extension for an empty or request-only TCP refill")
     a = p.parse_args()
+    if a.gather_refill and not a.rcvlowat:
+        p.error("--gather-refill requires --rcvlowat")
     a.next_turn |= a.turn_deadline or a.turn_round or a.turn_batch or a.turn_pulse
     if a.rcvlowat and a.refill_wait:
         p.error("A TCP threshold conflicts with --refill-wait")

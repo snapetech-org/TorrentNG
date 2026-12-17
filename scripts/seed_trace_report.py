@@ -87,7 +87,8 @@ def report(rows, labels, repeats, candidate=None):
                          row.get("next_turn", False), row.get("drain", False), row.get("retained", False),
                          row.get("scatter_nowait", False), row.get("hybrid_nowait", False),
                          row.get("miss_prefetch", False), row.get("refill_wait", False),
-                         row.get("overlap_refill", False), *turns, row.get("window_progress", False))
+                         row.get("overlap_refill", False), *turns, row.get("window_progress", False),
+                         row.get("gather_refill", False))
             handoff = row.get("handoff")
             if handoff is not None and (handoff not in ("queue", "wake", "both") or identity[0] != "torrentngd"):
                 raise ValueError("Invalid peer handoff mode")
@@ -100,6 +101,8 @@ def report(rows, labels, repeats, candidate=None):
                                           or identity[0] != "torrentngd" or any(identity[4:8])
                                           or row.get("refill_wait", False)):
                 raise ValueError("Invalid TCP receive threshold")
+            if row.get("gather_refill", False) and (threshold is None or row.get("overlap_refill", False)):
+                raise ValueError("Gather requires an exclusive receive threshold")
             treatment = (*identity, handoff, scatter, threshold)
             if (not identity[1] or treatment != identities.setdefault(label, treatment)
                     or any(type(flag) is not bool for flag in identity[2:]) or sum(identity[4:8]) > 1

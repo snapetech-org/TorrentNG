@@ -52,6 +52,8 @@ def trial(root, args):
         env["TNG_UPLOAD_PROGRESS"] = "window"
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
+    if args.gather_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
     if args.demand_prefetch:
         env["TNG_STORAGE_SCATTER_PREFETCH"] = "demand"
     if args.miss_prefetch:
@@ -112,7 +114,8 @@ def trial(root, args):
                         next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch,
                         turn_pulse=args.turn_pulse, demand_prefetch=args.demand_prefetch,
                         hybrid_nowait=args.hybrid_nowait, miss_prefetch=args.miss_prefetch, scatter=args.scatter,
-                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, window_progress=args.window_progress, rcvlowat=args.rcvlowat, limit=args.limit, seed=args.seed, verified=True,
+                        refill_wait=args.refill_wait, overlap_refill=args.overlap_refill, gather_refill=args.gather_refill,
+                        window_progress=args.window_progress, rcvlowat=args.rcvlowat, limit=args.limit, seed=args.seed, verified=True,
                         fixture_sha256=digest, binary_sha256=daemon["binary_sha256"], per_receiver=size,
                         queue_before=before, queue_after=after, healthy_s=fast["payload_elapsed_seconds"],
                         healthy_p99_ms=fast["request_p99_ms"], paused_s=paused,
@@ -175,7 +178,11 @@ if __name__ == "__main__":
     reads.add_argument("--hybrid-nowait", action="store_true")
     reads.add_argument("--scatter-nowait", action="store_true")
     parser.add_argument("--client-cpus", default="1-4")
+    receive.add_argument("--gather-refill", action="store_true",
+                         help="Allow one bounded extension for an empty or request-only TCP refill")
     options = parser.parse_args()
+    if options.gather_refill and not options.rcvlowat:
+        parser.error("--gather-refill requires --rcvlowat")
     options.next_turn |= options.turn_deadline or options.turn_round or options.turn_batch or options.turn_pulse
     if options.rcvlowat and options.refill_wait:
         parser.error("A TCP threshold conflicts with --refill-wait")

@@ -159,6 +159,7 @@ class TransferProbes(unittest.TestCase):
         self.assertEqual((found["gaps"], found["intervals"], found["worst_peer_p99_ms"]), (2, 4, 15))
         for patch in (dict(rcvlowat=4), dict(rcvlowat=True), dict(rcvlowat=5),
                       dict(overlap_refill=True), dict(overlap_refill=1),
+                      dict(gather_refill=1), dict(gather_refill=True, overlap_refill=True),
                       dict(refill_wait=True), dict(refill_wait=1), dict(scatter=8), dict(scatter=True),
                       dict(hybrid_nowait=True), dict(miss_prefetch=True),
                       dict(join_ms=1), dict(request_lag_ms=100), dict(torrent_limit=True),

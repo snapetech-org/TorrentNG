@@ -299,13 +299,17 @@ def report(rows, candidate, labels, repeats, cases):
                 or ((refill_wait or overlap) and (identity[1] != "torrentngd" or any(identity[3:6])))):
             raise ValueError("Refill trials require automatic TorrentNG pacing")
         threshold = row.get("rcvlowat")
+        gather = row.get("gather_refill", False)
+        if (type(gather) is not bool or (gather and (threshold is None or overlap or refill_wait))
+                or gather != ((row.get("runtime_overrides") or {}).get("TNG_UPLOAD_REFILL_WAIT") == "gather")):
+            raise ValueError("Gather requires an exclusive TCP threshold and matching launch setting")
         if threshold is not None and (type(threshold) is not int or threshold not in (4, 8, 16)
                                       or identity[1] != "torrentngd" or any(identity[3:6]) or refill_wait):
             raise ValueError("Invalid TCP receive threshold")
         window_progress = row.get("window_progress", False)
         if type(window_progress) is not bool or (window_progress and identity[1] != "torrentngd"):
             raise ValueError("Invalid TorrentNG upload progress policy")
-        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round, turn_batch, peer_owner, ready_path, turn_pulse)
+        identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round, turn_batch, peer_owner, ready_path, turn_pulse, gather)
         scatter = row.get("scatter")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8, 16)
                                     or identity[1] != "torrentngd"):

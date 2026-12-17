@@ -859,6 +859,10 @@ class LocalComparisonTests(unittest.TestCase):
                 self.assertNotIn("TNG_UPLOAD_REFILL_WAIT", overrides)
                 self.assertEqual(overrides["TNG_UPLOAD_TURN_WAKE"], "pulse")
                 self.assertEqual(os.environ["TNG_UPLOAD_REFILL_WAIT"], "overlap")
+                launcher.launch(self.root, [], 8, turn_pulse=True, gather_refill=True)
+                self.assertEqual(execute.call_args.args[2]["TNG_UPLOAD_REFILL_WAIT"], "gather")
+                with self.assertRaises(ValueError):
+                    launcher.launch(self.root, [], 8, socket_refill=True, gather_refill=True)
             with self.assertRaises(ValueError):
                 launcher.launch(self.root, [], 8, turn_batch=True, turn_pulse=True)
             self.assertEqual((batch["TNG_STORAGE_SCATTER_READS"], batch["TNG_UPLOAD_RCVLOWAT"]), ("8", "8"))

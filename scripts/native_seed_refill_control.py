@@ -119,6 +119,8 @@ def trial(args, root):
         env["TNG_UPLOAD_PROGRESS"] = "window"
     if args.overlap_refill:
         env["TNG_UPLOAD_REFILL_WAIT"] = "overlap"
+    if args.gather_refill:
+        env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
     if args.scatter is not None:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter)
     if args.next_turn:
@@ -157,7 +159,8 @@ def trial(args, root):
         if digest != result["sha256"] or child.poll() is not None:
             raise RuntimeError("Bad hash or unexpected daemon exit")
         return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
-                    scatter=args.scatter, overlap_refill=args.overlap_refill, window_progress=args.window_progress, refill_waits=waits,
+                    scatter=args.scatter, overlap_refill=args.overlap_refill, gather_refill=args.gather_refill,
+                    window_progress=args.window_progress, refill_waits=waits,
                     next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch,
                     turn_pulse=args.turn_pulse, rcvlowat=args.rcvlowat, wake_stats=counters,
                     binary_sha256=item["binary_sha256"], client_cpus=args.client_cpus)
@@ -197,9 +200,14 @@ if __name__ == "__main__":
                         help="Split each full window into two bursts with no trailing wake request")
     parser.add_argument("--scatter", type=int, choices=(4, 8, 16))
     parser.add_argument("--rcvlowat", type=int, choices=(4, 8, 16))
-    parser.add_argument("--overlap-refill", action="store_true",
+    receive = parser.add_mutually_exclusive_group()
+    receive.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
+    receive.add_argument("--gather-refill", action="store_true",
+                         help="Allow one bounded extension for an empty or request-only TCP refill")
     options = parser.parse_args()
+    if options.gather_refill and not options.rcvlowat:
+        parser.error("--gather-refill requires --rcvlowat")
     options.next_turn |= options.turn_deadline or options.turn_round or options.turn_batch or options.turn_pulse
     options.daemon = options.daemon.resolve(strict=True)
     if not 0 <= options.seed < 2**64:

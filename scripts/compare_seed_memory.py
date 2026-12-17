@@ -19,19 +19,22 @@ from seed_sweep_report import report
 ROUNDS = 4
 READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
          "ready-reclaim": 1716000, "ready-image": 1718000, "ready-combined": 1719000,
-         "ready-pulse": 1722000, "ready-collect": 1725000}
+         "ready-pulse": 1722000, "ready-collect": 1725000, "ready-gather": 1732000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, "refill-grid": 1723000, **READY}
 OWNER = {"owner", "trained", "small"}
-SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", "pulse", "ramp", "both", "collect"}
-PULSE = {"pulse", "both", "collect"}
+SOCKET = {"collect", "previous", "gather"}
+PULSE = {"pulse", "both", *SOCKET}
 RAMP = {"ramp", "both"}
+SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", *PULSE, *RAMP}
 
 
 def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
     if mode == "refill-grid":
         return dict.fromkeys(("control", "pulse", "ramp", "both"), "build")
+    if mode == "ready-gather":
+        return {"collect": "build", "gather": "build", "previous": "reference", "rt": "rt"}
     if mode == "ready-collect":
         return {"control": "build", "pulse": "build", "collect": "build", "rt": "rt"}
     if mode == "ready-screen":
@@ -125,10 +128,13 @@ def inputs(build, trained, rtorrent, mode, reference=None):
 def check_row(row, expected_hash, seed):
     label = row["client"]
     env = {} if label == "rt" else seed_profile(8)[1]
-    if label == "collect":
-        del env["TNG_UPLOAD_REFILL_WAIT"]
+    if label in SOCKET:
+        if label == "gather":
+            env["TNG_UPLOAD_REFILL_WAIT"] = "gather"
+        else:
+            del env["TNG_UPLOAD_REFILL_WAIT"]
         if row.get("overlap_refill") is not False or row.get("refill_wait") is not False:
-            raise ValueError("Unexpected refill policy for collect")
+            raise ValueError(f"Unexpected refill policy for {label}")
     if label in RAMP:
         env["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
     if label in PULSE:
@@ -145,7 +151,8 @@ def check_row(row, expected_hash, seed):
     ready = "turn" if label == "combined" else label if label in ("turn", "write") else None
     if ready:
         env["TNG_UPLOAD_READY"] = ready
-    if (row.get("turn_pulse", False) is not (label in PULSE)
+    if (row.get("gather_refill", False) is not (label == "gather")
+            or row.get("turn_pulse", False) is not (label in PULSE)
             or row.get("ramp_slow", False) is not (label in RAMP)
             or row.get("ready_path") != ready or row.get("seed_reclaim", False) is not (label == "reclaim")
             or row.get("image_reclaim", False) is not image
@@ -191,7 +198,9 @@ def compare(opts):
         for label, slot in mapping.items():
             args.extend(client_options(label, arms[slot], case, label != "rt", group_blocks=8,
                                        turn_pulse=label in PULSE, ramp_slow=label in RAMP,
-                                       socket_refill=label == "collect"))
+                                       socket_refill=label in SOCKET))
+            if label == "gather":
+                args.extend(["--gather-refill", label])
             if label == "reclaim":
                 args.extend(["--seed-reclaim", label])
             if label in ("image", "combined"):

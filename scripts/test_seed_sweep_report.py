@@ -672,6 +672,33 @@ class SweepReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe.wake_totals(bad, 1)
 
+        ext = dict(lowat_empty=1, lowat_requests=1, lowat_full=0, lowat_other=0,
+                   lowat_extended=1, lowat_reexpired=0)
+        first = event(**ext)
+        second = event(**dict(ext, lowat_empty=0, lowat_reexpired=1))
+        stats = probe.wake_totals([first, second], 2)
+        self.assertEqual((stats["lowat_extended"], stats["lowat_reexpired"]), (2, 1))
+        for patch in (dict(lowat_other=-1), dict(lowat_requests=False), dict(lowat_full=1),
+                      dict(lowat_empty=0, lowat_requests=0, lowat_full=2),
+                      dict(lowat_reexpired=2, lowat_extended=3), dict(lowat_extended=0)):
+            with self.assertRaises(ValueError):
+                probe.wake_totals([event(**{**ext, **patch})], 1)
+        for entries in ([first, row], [row, first], [event(lowat_empty=1)]):
+            with self.assertRaises(ValueError):
+                probe.wake_totals(entries, len(entries))
+
+    def test_gather_is_exclusive_and_matches_launch_environment(self):
+        rows = sample()
+        for r in rows:
+            if r["client"] == "new":
+                r.update(gather_refill=True, rcvlowat=8, runtime_overrides={"TNG_UPLOAD_REFILL_WAIT": "gather"})
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for patch in (dict(gather_refill=1), dict(gather_refill=False), dict(rcvlowat=None),
+                      dict(overlap_refill=True), dict(refill_wait=True), dict(runtime_overrides={})):
+            with self.assertRaises(ValueError):
+                sweep.report([dict(r, **patch) if r["client"] == "new" else r for r in rows],
+                             "new", ["new", "old"], 10, [1])
+
     def test_overlap_cannot_hide_a_changed_or_conflicting_receive_policy(self):
         rows = sample()
         changed = [r for r in rows if r["client"] == "new"]
