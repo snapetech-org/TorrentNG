@@ -1,0 +1,121 @@
+{
+  "engine": "34d481ae1a203d11b5229487126501e8e90e1cf2",
+  "initial_runner": "086479447a3af5320bbfd16e88b8d85e43eb9b75",
+  "memory_runner": "9cfa96ceef546ec0bece683946fc04887d28db31",
+  "report_validation": "51ee0da0f05e8f92b81c3bb91d7068ec14be8559",
+  "initial": {
+    "format": "torrentng-compact-seed-v1",
+    "link": "ordered-relr",
+    "ordinary_sha256": "1a133e167d0541ff8d3a5fe6011579c19dbc90de77f67de708577e6bae7c35e7",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+    "scope": "Local experiment",
+    "sha256": "d9a456485a966176536e69fea0c172a2593ff4c7ba058456124e8fe6c9775c41",
+    "source_commit": "34d481ae1a203d11b5229487126501e8e90e1cf2",
+    "train_peer_owner": true,
+    "version": "torrentngd 0.1.0-dev",
+    "workspace_digest": "b3a8781595465ebdd162e2d536214086f90491cd6d04bd3ec28c223b302947e6",
+    "order_sha256": "ffda211f9c567df027188b0a612b9710826197be424044610160ca82c6b54ff2",
+    "ordered_functions": 7747
+  },
+  "candidate": {
+    "format": "torrentng-compact-seed-v1",
+    "link": "ordered-relr",
+    "ordinary_sha256": "1e39979dc5ad3a34dc79324b18edb970f9366625befc3c44b43aae36bfb26c88",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+    "scope": "Local experiment",
+    "sha256": "ce55f273aa8d15b1a2a5f1e68cd3f9bff4f1fe5ec4800eef744d0418e15c4424",
+    "source_commit": "6b5cdc1b7e2f269c8a056696a15640f9c2540c61",
+    "train_peer_owner": true,
+    "version": "torrentngd 0.1.0-dev",
+    "workspace_digest": "8cf22e68abb6f204457c73022f53fbf97834ed543a5f8b86588250d15ca53d60",
+    "order_sha256": "122db987011f61a41135571a0dbe85bd34096385c6e5c14e4c0d9787e98cf641",
+    "ordered_functions": 7742
+  },
+  "latest_source": "6b5cdc1b7e2f269c8a056696a15640f9c2540c61",
+  "previous": {
+    "format": "torrentng-compact-seed-v1",
+    "link": "ordered-relr",
+    "ordinary_sha256": "a8c9f9219e2d7f1c1681f3bd72ce4147c13eaa8f4fff2176ed99880895c0de73",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+    "scope": "Local experiment",
+    "sha256": "8a9b794bcaf394f88aa9cfa72d04cdaf32ee2116a4709f520aa214094c3bd328",
+    "source_commit": "e76ace57349b1a38af44c0f37fbe1cb8721d4a78",
+    "train_peer_owner": true,
+    "version": "torrentngd 0.1.0-dev",
+    "workspace_digest": "4d66804f9a890822b971aa0b006d66ce0e562a5ff3bf00b874b84ad2343b2aa9",
+    "order_sha256": "4de6fabd13f73b38c0d375ba6b2545af60f7f41868a537820df36c5cf5fb9d23",
+    "ordered_functions": 7745
+  },
+  "previous_published_source": "6548597e1b134858ad80cce7b92302c49890005b",
+  "rtorrent": {
+    "version": "0.16.28",
+    "source": "0c23d278a7838402d4cec9689bf71e051332be67",
+    "libtorrent": "392030e0fddbe4e423d059d9322382cf44aaaaf6",
+    "configure": [
+      "--disable-debug",
+      "--with-xmlrpc-c"
+    ],
+    "dynamic_library_sha256": "4f0066532838103729359f63f31047d68bf688fd7b673fa81f27cecd1ab79a57",
+    "sha256": "d5103970fcc559adbde431f9a4ca7ac096b60500acd8efd33d0e888585ba1a72"
+  },
+  "platform": "Linux x86_64",
+  "libc": "glibc 2.41",
+  "client_cpus": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "receiver_cpus": [
+    5,
+    6,
+    7,
+    8
+  ],
+  "test_packages": [
+    {
+      "package": "rt-api-qbit",
+      "passed": 116,
+      "ignored": 0
+    },
+    {
+      "package": "rt-db",
+      "passed": 85,
+      "ignored": 0
+    },
+    {
+      "package": "rt-engine",
+      "passed": 867,
+      "ignored": 0
+    },
+    {
+      "package": "rt-peer-wire",
+      "passed": 61,
+      "ignored": 1
+    },
+    {
+      "package": "rt-session",
+      "passed": 44,
+      "ignored": 0
+    },
+    {
+      "package": "rt-storage",
+      "passed": 448,
+      "ignored": 0
+    },
+    {
+      "package": "torrentngd",
+      "passed": 50,
+      "ignored": 1
+    }
+  ],
+  "rust_test_options": "--locked --offline -j1 --features torrentngd/seed-diagnostics --lib --bin torrentngd -- --test-threads=3",
+  "engine_repeats": {
+    "off": 867,
+    "write": 867,
+    "turn": 867
+  },
+  "clippy_warnings_denied": true,
+  "python_tests": 230,
+  "python_passed": true
+}

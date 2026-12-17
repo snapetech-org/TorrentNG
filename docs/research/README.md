@@ -5,6 +5,19 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 17 ready writes and startup pages
+
+The [ready upload study](seed-ready-20261217.md) found no repeatable
+gain from narrower polling and a single immediate vectored write.
+The combined path used 30.5% less CPU than the first control under
+a sustained cap, then 6.3% more in the repeat with a second layout
+and startup policy. On the latest file with image reclaim, the regular
+writer used 5.74 CPU-s/GiB against 2.72 for rTorrent. Worst-peer p99
+was 144 versus 977 ms. Median peak PSS was 10.522 MiB under the cap
+and 10.076 MiB warm. The earlier warm target remains 9.86 MiB.
+The comparison retains the original low-memory file in every
+confirmation series. All new runtime behaviors remain opt-in.
+
 ## December 16 capped peer scheduling and memory
 
 The [160-transfer study](seed-owner-20261216.md) confirmed a profile
