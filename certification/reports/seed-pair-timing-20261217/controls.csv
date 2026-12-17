@@ -1,0 +1,5 @@
+turn_cycle,credit_refill,active_peers,verified_bytes,cancels,late_replies,fragments,serial,half_close,refill_waits,binary_sha256
+False,False,4,46137344,28,0,28,128,True,,79ba6c21b38bff7ab2fa61c3d1a93a4c991e345bc337be7c74f6abdab3586188
+False,True,4,46137344,28,0,28,128,True,119,79ba6c21b38bff7ab2fa61c3d1a93a4c991e345bc337be7c74f6abdab3586188
+True,False,4,46137344,28,0,28,128,True,,79ba6c21b38bff7ab2fa61c3d1a93a4c991e345bc337be7c74f6abdab3586188
+True,True,4,46137344,28,0,28,128,True,120,79ba6c21b38bff7ab2fa61c3d1a93a4c991e345bc337be7c74f6abdab3586188
