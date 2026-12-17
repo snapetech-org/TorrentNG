@@ -5,6 +5,13 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 17 paired upload timing
+
+[Credit overlap](seed-pair-timing-20261217.md) reduced CPU by 9.8%
+versus paired buffers alone in four capped rounds. This ordinary Linux
+build retained a latency advantage. rTorrent used less CPU and memory.
+The paired launcher now selects pread when backend choice is automatic.
+
 ## December 17 concurrent upload credit
 
 The [grant comparison](seed-bounded-20261217.md) found that limiting
