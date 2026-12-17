@@ -815,9 +815,11 @@ class LocalComparisonTests(unittest.TestCase):
         self.manifest["link"] = "ordered-relr"
         (self.root / "manifest.json").write_text(json.dumps(self.manifest))
 
-        for bad in (-1, 2**64 - 3):
-            with self.assertRaisesRegex(ValueError, "64-bit seed"):
-                compare.compare(Namespace(**{**vars(args), "seed": bad}))
+        # Seed validation is independent of the optional rTorrent installation.
+        with patch.object(compare, "find_spec", return_value=True):
+            for bad in (-1, 2**64 - 3):
+                with self.assertRaisesRegex(ValueError, "64-bit seed"):
+                    compare.compare(Namespace(**{**vars(args), "seed": bad}))
 
         def drift(cmd, check):
             self.assertEqual(cmd[cmd.index("--seed")+1], "0")
