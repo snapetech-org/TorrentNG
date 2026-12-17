@@ -7567,10 +7567,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("straddling.bin");
         std::fs::write(&path, b"abcdefghijklmnopqrstuvwx").unwrap();
-        let scheduler = MountScheduler::new_for_path(
+        // This fixture needs an uncontended queue and inline probe eligibility.
+        // A detected HDD elevator would bypass the probe before its fallback.
+        let scheduler = MountScheduler::new(
             StorageRootId::new(),
-            dir.path(),
             &SchedulerConfig {
+                profile: StorageProfile::Ssd,
                 storage_io: StorageIoConfig {
                     peer_read_readahead_bytes: 16,
                     peer_read_readahead_sequential_only: false,
