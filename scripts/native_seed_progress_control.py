@@ -65,10 +65,21 @@ def receive(sock, content, index):
         return
 
 
-def trial(daemon, root, cpus, window, pause, qbit_snapshot):
+def progress_environment(window, collect):
+    env = {}
+    if collect:
+        archive = Path(__file__).resolve().parents[1] / "certification/reports/seed-pulse-20261217"
+        env = json.loads((archive / "profiles.json").read_text())["runtime"]["collect"]
+        env["TNG_STORAGE_BACKEND"] = "pread"
+    if window:
+        env["TNG_UPLOAD_PROGRESS"] = "window"
+    return env
+
+
+def trial(daemon, root, cpus, window, pause, qbit_snapshot, collect=False):
     content_path, torrent, ih, digest = seed.make_fixture(root / "fixture", seed.PIECE, 1613916)
     content = content_path.read_bytes()
-    env = {"TNG_UPLOAD_PROGRESS": "window"} if window else {}
+    env = progress_environment(window, collect)
     item = seed.start_client(("progress", "torrentngd", str(daemon)), root, content_path.parent,
                              torrent, ih, 30, env_overrides=env, client_cpus=cpus)
     child = item["process"]
@@ -99,7 +110,7 @@ def trial(daemon, root, cpus, window, pause, qbit_snapshot):
         if child.poll() is not None:
             raise RuntimeError("Seed daemon exited during accounting checks")
         return dict(verified=True, binary_sha256=item["binary_sha256"], fixture_sha256=digest,
-                    window_progress=window, paused=pause, qbit_snapshot=qbit_snapshot, uploaded=4 * seed.BLOCK,
+                    window_progress=window, collect=collect, paused=pause, qbit_snapshot=qbit_snapshot, uploaded=4 * seed.BLOCK,
                     initial_report_ms=timer_ms, limited_report_ms=limited_ms)
     finally:
         child.terminate()
@@ -117,6 +128,7 @@ def main():
     parser.add_argument("daemon", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--client-cpus")
+    parser.add_argument("--collect", action="store_true", help="Use the archived eight-block collect settings with pread")
     parser.add_argument("--qbit-snapshot", action="store_true",
                         help="observe the cached compatibility view instead of native torrent detail")
     args = parser.parse_args()
@@ -124,7 +136,7 @@ def main():
     for pause in (False, True):
         for window in (False, True):
             with tempfile.TemporaryDirectory(dir=args.scratch.resolve(strict=True)) as folder:
-                result = trial(daemon, Path(folder), args.client_cpus, window, pause, args.qbit_snapshot)
+                result = trial(daemon, Path(folder), args.client_cpus, window, pause, args.qbit_snapshot, args.collect)
                 print(json.dumps(result, sort_keys=True), flush=True)
 
 

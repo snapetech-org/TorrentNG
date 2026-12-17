@@ -9,6 +9,14 @@ import native_seed_progress_control as probe
 class ProgressTests(unittest.TestCase):
     info_hash = bytes(range(20))
 
+    def test_collect_changes_only_notification_batching(self):
+        self.assertEqual(probe.progress_environment(False, False), {})
+        base = probe.progress_environment(False, True)
+        self.assertEqual(base["TNG_STORAGE_SCATTER_READS"], "8")
+        self.assertEqual(base["TNG_UPLOAD_TURN_WAKE"], "pulse")
+        self.assertNotIn("TNG_UPLOAD_REFILL_WAIT", base)
+        self.assertEqual(probe.progress_environment(True, True), dict(base, TNG_UPLOAD_PROGRESS="window"))
+
     def test_native_detail_waits_for_bytes_and_pause(self):
         original = dict(info_hash=self.info_hash.hex(), state="seeding", uploaded=0)
         pending = dict(original, uploaded=probe.seed.BLOCK)

@@ -2158,3 +2158,42 @@ checks the same peaks. A small window or low rate may prevent expansion.
 The compact launcher selects `pread` when `--pair-frames` is set with
 an automatic backend. An explicit backend still takes precedence. Other
 launcher profiles and normal daemon startup retain their backend choices.
+
+### Replay the compact pulse baseline with progress batching
+
+For the four-receiver, 16 MiB/s sustained case, the December 17
+[pulse study](research/seed-pulse-20261217.md) recorded 3.314 CPU-s/GiB,
+10.338 MiB median peak PSS and 179 ms worst p99 for Collect. Use
+`ready-progress` to measure the additional effect of batching progress
+reports. Collect remains the control. Progress changes only
+`TNG_UPLOAD_PROGRESS=window` on that file. Pulse retains the earlier
+overlapping read policy. rTorrent is the fourth client.
+
+Use the archived packed build directory if available. Otherwise build
+the source at `77dd28e1091a7281bae627dbdaac645890a59123` with Rust
+1.100.0 from a separate checkout. Run the comparison and accounting
+control from current main. The example assumes mounted storage eligible
+for cache-only scatter reads. Use a local SSD for the output directory.
+
+```sh
+(cd "$PULSE_CHECKOUT" && RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/build_compact_seed.py \
+  "$BUILD" --pack-relocations --train-peer-owner --parts 4 \
+  --bolt "$BOLT" --merge-fdata "$MERGE_FDATA")
+python3 scripts/compare_seed_memory.py "$BUILD" --mode ready-progress \
+  --workload capped --rtorrent "$RTORRENT" --output "$RESULTS"
+python3 scripts/native_seed_progress_control.py "$BUILD/torrentngd" "$SCRATCH" --collect
+```
+
+The comparison checks the source digest, compiler, training workloads,
+partition count, executable hash against its own manifest, launch order,
+fixture hash, request seeds and runtime flags. All TorrentNG clients
+explicitly use pread so a host with io_uring available cannot silently
+skip scatter reads. The accounting control checks the timer, limit
+changes, pause and disconnect with a small separate fixture. It does
+not measure throughput.
+
+Check `pulse_origin` in results.json. Only the recorded executable hash
+qualifies as `archived`. A `rebuilt` result can differ with the training
+host, linker, loader and libraries. Calculate the effect of progress
+batching against Collect within the new run. Keep historical values
+separate, including when a host misses the 10.64 MiB target.

@@ -716,7 +716,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
     if label in args.single_wide:
         env["TNG_UPLOAD_WIDE_GRANTS"] = "1"
-    if label in args.paired_pread:
+    if label in args.paired_pread or label in args.pread:
         env["TNG_STORAGE_BACKEND"] = "pread"
     if label in args.pair_frames:
         env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
@@ -1045,6 +1045,8 @@ def main():
                    help="Attribute Linux task CPU and context switches between payload boundaries")
     p.add_argument("--single-wide", action="append", default=[], metavar="LABEL",
                    help="Use one outstanding wide turn with --pair-frames on an automatically paced client")
+    p.add_argument("--pread", action="append", default=[], metavar="LABEL",
+                   help="Select pread workers for the scatter read path")
     p.add_argument("--paired-pread", action="append", default=[], metavar="LABEL",
                    help="Require the pread backend and check paired frame class peaks")
     p.add_argument("--pair-frames", action="append", default=[], metavar="LABEL",
@@ -1177,7 +1179,7 @@ def main():
         p.error("--image-reclaim requires --text-reclaim and excludes --seed-reclaim for that client")
     if set(args.ready_write) & set(args.ready_turn):
         p.error("Choose one ready path per client")
-    controlled = (args.pair_frames + args.ready_write + args.ready_turn + args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
+    controlled = (args.pread + args.pair_frames + args.ready_write + args.ready_turn + args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
                   + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait + args.overlap_refill + args.gather_refill + args.credit_refill + args.window_progress
                   + args.demand_prefetch + args.text_reclaim
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch

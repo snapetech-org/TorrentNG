@@ -386,6 +386,42 @@ class MemoryComparisonTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             memory.inputs(self.build, None, self.rt, "ready-screen")
 
+    def test_progress_uses_the_archived_collect_recipe(self):
+        mode = "ready-progress"
+        self.assertEqual(list(memory.treatments(mode, "capped")), ["progress", "pulse", "collect", "rt"])
+        self.assertEqual(memory.READY[mode] + 17, 1725017)
+        with self.assertRaises(ValueError):
+            memory.inputs(self.trained, None, self.rt, mode, ordinary=True)
+        with self.assertRaises(ValueError):
+            memory.progress_origin(self.trained)
+        archive = memory.PULSE_ARCHIVE
+        build = json.loads((archive / "build.json").read_text())
+        path = self.trained / "manifest.json"
+        path.write_text(json.dumps(build))
+        corpus = json.loads((archive.parents[1] / "benchmarks/seed-rate-corpus.json").read_text())
+        training = corpus["training"]
+        for item in training:
+            if item["peers"] > 1 and item.get("upload_limit", 0):
+                item.setdefault("environment", {})["TNG_UPLOAD_PEER_OWNER"] = "1"
+        profile = self.trained / "function-order.txt.manifest.json"
+        profile.write_text(json.dumps(dict(partitions=[{}] * 4, training=training)))
+        self.assertEqual(memory.progress_origin(self.trained), "archived")
+        path.write_text(json.dumps(dict(build, sha256="different")))
+        self.assertEqual(memory.progress_origin(self.trained), "rebuilt")
+        for field in ("workspace_digest", "rustc"):
+            path.write_text(json.dumps({**build, field: "changed"}))
+            with self.assertRaises(ValueError):
+                memory.progress_origin(self.trained)
+        row = dict(client="progress", case=17, round=1, position=1, bytes=268435456,
+                   request_seed=1725017, fixture_sha256="2f128a75e151a7abd5edddf61004140e9b8211839ea9e3879c71bb691d1284a9")
+        env = json.loads((archive / "profiles.json").read_text())["runtime"]["collect"]
+        row["runtime_overrides"] = dict(env, TNG_STORAGE_BACKEND="pread", TNG_UPLOAD_PROGRESS="window")
+        memory.check_progress_replay([row])
+        for patch_row in (dict(position=4), dict(request_seed=1), dict(fixture_sha256="wrong"),
+                          dict(runtime_overrides=env)):
+            with self.assertRaises(ValueError):
+                memory.check_progress_replay([{**row, **patch_row}])
+
     def test_socket_refill_requires_uninterrupted_threshold_on_the_same_executable(self):
         self.assertEqual(memory.treatments("ready-collect", "capped"),
                          {"control": "build", "pulse": "build", "collect": "build", "rt": "rt"})
@@ -406,6 +442,14 @@ class MemoryComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 memory.check_row({**row, **change}, "hash", 42)
 
+        progress = dict(row, client="progress", window_progress=True,
+                        storage={"peer_read_nowait_hits_total": 100},
+                        runtime_overrides=dict(env, TNG_UPLOAD_PROGRESS="window", TNG_STORAGE_BACKEND="pread"))
+        memory.check_row(progress, "hash", 42, progress_trial=True)
+        for change in (dict(client="collect"), dict(storage={}), dict(window_progress=False),
+                       dict(runtime_overrides=env), dict(scatter=16)):
+            with self.assertRaises(ValueError):
+                memory.check_row({**progress, **change}, "hash", 42, progress_trial=True)
         self.assertEqual(memory.treatments("ready-gather", "capped"),
                          dict(collect="build", gather="build", previous="reference", rt="rt"))
         memory.check_row(dict(row, client="previous"), "hash", 42)
