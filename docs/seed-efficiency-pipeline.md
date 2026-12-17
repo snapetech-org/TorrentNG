@@ -625,6 +625,14 @@ hits and lengthens it for an isolated hit of 4 ms or more. Check the
 worst receiver's p99, throughput and CPU per GiB together. A reduction
 in wakeups alone does not establish a CPU improvement.
 
+The sweep report includes `cpu_sensitivity` for each workload and
+comparison. `total_ratio` divides the candidate's total process CPU
+nanoseconds by the comparison client's total for the same payload.
+`leave_one_out_ratios` omits each matched round once in round-number
+order. A range that crosses 1 means one round can change the winner.
+It does not estimate a confidence interval. For a single round the
+list is empty and the range is null.
+
 ### Test upload turn deadlines
 
 Add `--turn-deadline` to the local comparison command to try

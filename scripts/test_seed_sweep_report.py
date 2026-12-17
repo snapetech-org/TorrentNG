@@ -43,6 +43,21 @@ class SweepReport(unittest.TestCase):
                 modified[0].update(change)
                 sweep.report(modified, "new", ["new", "old"], 10, [1])
 
+    def test_cpu_sensitivity_omits_one_matched_round_by_number(self):
+        rows = sample()[:6]
+        for row in rows:
+            cpu = ([1, 2, 10] if row["client"] == "new" else [2, 4, 3])[row["round"] - 1]
+            row.update(cpu_ns=cpu * 10**9, cpu_s_gib=cpu)
+        result = sweep.report(reversed(rows), "new", ["old", "new"], 3, [1])
+        self.assertEqual(result["cpu_sensitivity"][1]["old"], dict(
+            total_ratio=13 / 9, lower_rounds=2, leave_one_out_ratios=[12 / 7, 11 / 5, 3 / 6],
+            leave_one_out_range=[3 / 6, 11 / 5]))
+        single = sweep.report(rows[:2], "new", ["old", "new"], 1, [1])
+        self.assertEqual(single["cpu_sensitivity"][1]["old"], dict(
+            total_ratio=.5, lower_rounds=1, leave_one_out_ratios=[], leave_one_out_range=None))
+        with self.assertRaisesRegex(ValueError, "integer CPU"):
+            sweep.report([dict(rows[0], cpu_ns=1e9), rows[1]], "new", ["old", "new"], 1, [1])
+
     def test_paired_dominance_respects_ties_and_latency(self):
         rows = sample()
         for row in rows:

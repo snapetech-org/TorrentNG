@@ -199,12 +199,25 @@ def paired_outcomes(pairs):
     return result
 
 
+def cpu_sensitivity(pairs):
+    """Compare equal-payload CPU totals with each matched round omitted once."""
+    current, other = zip(*pairs)
+    a, b = sum(current), sum(other)
+    # Work in process nanoseconds. Removing a costly run from a rounded
+    # floating-point total can hide or even erase the remaining small runs.
+    without = [(a - x) / (b - y) for x, y in zip(current, other)] if len(current) > 1 else []
+    return dict(total_ratio=a / b, lower_rounds=sum(x < y for x, y in zip(current, other)),
+                leave_one_out_ratios=without,
+                leave_one_out_range=[min(without), max(without)] if without else None)
+
+
 def report(rows, candidate, labels, repeats, cases):
     if len(labels) != len(set(labels)) or len(labels) < 2 or candidate not in labels:
         raise ValueError("Declare all distinct clients including the candidate")
     if repeats not in range(1, 101) or not cases or len(cases) != len(set(cases)):
         raise ValueError("Declare distinct cases and a valid round count")
     by_client, config, groups = {}, {}, {}
+    cpu_times = {}
     interleaved = None
     last_slot = 0
     case_positions = {}
@@ -388,6 +401,9 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Different fixture or workload in the same case")
         if row["bytes"] != spec["mib"] * 2**20 * spec["peers"]:
             raise ValueError("Wrong verified byte count")
+        if type(row.get("cpu_ns")) is not int or row["cpu_ns"] <= 0:
+            raise ValueError("Expected positive integer CPU nanoseconds")
+        cpu_times[case, pair, label] = row["cpu_ns"]
         metrics = {"cpu_s_gib": row["cpu_s_gib"], "peak_pss_mib": peak_pss_mib(row.get("peak_kib")),
                    "mib_s": row["mib_s"]}
         if timings is not None:
@@ -433,7 +449,14 @@ def report(rows, candidate, labels, repeats, cases):
             for label in labels if label != candidate
         } for case in cases
     }
-    output = dict(candidate=candidate, rounds=repeats, family=family, cases=result, paired_outcomes=outcomes)
+    sensitivity = {
+        case: {
+            label: cpu_sensitivity((cpu_times[case, i, candidate], cpu_times[case, i, label]) for i in order)
+            for label in labels if label != candidate
+        } for case in cases
+    }
+    output = dict(candidate=candidate, rounds=repeats, family=family, cases=result,
+                  paired_outcomes=outcomes, cpu_sensitivity=sensitivity)
     if interleaved:
         specs = [config[k][1] for k in cases]
         grouped = len({spec.get("request_burst", 1) for spec in specs}) > 1
