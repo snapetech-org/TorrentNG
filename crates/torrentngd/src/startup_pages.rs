@@ -1,6 +1,5 @@
-//! Optional release of the main executable's clean, immutable text
-//! after bootstrap. This drops this process's page table entries. It
-//! neither purges the file cache nor changes the mapping's protections.
+//! Optionally release clean pages of the main executable at startup.
+//! Linux keeps the file cache and the mapping's original protections.
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
@@ -14,11 +13,16 @@ use tokio::sync::RwLock;
 
 pub(super) async fn configure(registry: &Arc<RwLock<SessionRegistry>>) {
     let mode = std::env::var("TNG_DAEMON_TEXT_RECLAIM");
-    if !matches!(mode.as_deref(), Ok("1" | "seed")) {
+    if !matches!(mode.as_deref(), Ok("1" | "seed" | "image")) {
         return;
     }
-    let released = release().unwrap_or(false);
-    tracing::info!(component = "startup", released, "executable text reclaim");
+    let (released, prefix) = release(mode.as_deref() == Ok("image")).unwrap_or_default();
+    tracing::info!(
+        component = "startup",
+        released,
+        prefix,
+        "executable text reclaim"
+    );
     if mode.as_deref() != Ok("seed") || registry.read().await.stats().torrents_seeding != 0 {
         return;
     }
@@ -32,9 +36,9 @@ pub(super) async fn configure(registry: &Arc<RwLock<SessionRegistry>>) {
             tokio::time::timeout(Duration::from_secs(30), first_seed(&registry)).await,
             Ok(true)
         ) {
-            let released = tokio::task::spawn_blocking(release)
+            let released = tokio::task::spawn_blocking(|| release(false))
                 .await
-                .is_ok_and(|result| result.unwrap_or(false));
+                .is_ok_and(|result| result.unwrap_or_default().0);
             tracing::info!(
                 component = "startup",
                 released,
@@ -63,13 +67,29 @@ async fn first_seed(registry: &RwLock<SessionRegistry>) -> bool {
     false
 }
 
-fn text_range(
+#[derive(Clone, Copy)]
+enum Segment {
+    Text,
+    // Never touch the relocated read-only segment after .text. It holds
+    // live loader state even though its final permissions are read-only.
+    Prefix { text_start: usize },
+}
+
+fn clean_segment(
     maps: impl BufRead,
     anchor: usize,
     entry: usize,
     device: (u32, u32),
     inode: u64,
+    segment: Segment,
 ) -> Option<Range<usize>> {
+    if anchor == 0 || entry == 0 {
+        return None;
+    }
+    let permissions = match segment {
+        Segment::Text => "r-xp",
+        Segment::Prefix { .. } => "r--p",
+    };
     let mut lines = maps.lines();
     let range = loop {
         let line = lines.next()?.ok()?;
@@ -77,14 +97,19 @@ fn text_range(
         let Some((start, end)) = fields.next()?.split_once('-') else {
             continue;
         };
-        if fields.next() != Some("r-xp") {
+        if fields.next() != Some(permissions) {
             continue;
         }
         let range = usize::from_str_radix(start, 16).ok()?..usize::from_str_radix(end, 16).ok()?;
         if !range.contains(&anchor) || !range.contains(&entry) {
             continue;
         }
-        fields.next()?; // file offset
+        let offset = fields.next()?;
+        if let Segment::Prefix { text_start } = segment {
+            if range.end > text_start || u64::from_str_radix(offset, 16).ok()? != 0 {
+                return None;
+            }
+        }
         let (major, minor) = fields.next()?.split_once(':')?;
         if (
             u32::from_str_radix(major, 16).ok()?,
@@ -97,8 +122,10 @@ fn text_range(
         }
         break range;
     };
-    // Require all four fields on this mapping. Fail closed on older
+    // Require all fields on this mapping. Fail closed on older
     // kernels, partial reads, private patches, swapping or memory locks.
+    let prefix = matches!(segment, Segment::Prefix { .. });
+    let required = if prefix { 31 } else { 15 };
     let mut clean = 0;
     for line in lines {
         let line = line.ok()?;
@@ -108,7 +135,8 @@ fn text_range(
             "Private_Dirty:" => 2,
             "Locked:" => 4,
             "Swap:" => 8,
-            "VmFlags:" => return (clean == 15).then_some(range),
+            "Shared_Dirty:" if prefix => 16,
+            "VmFlags:" => return (clean == required).then_some(range),
             key if key.contains('-') => return None,
             _ => continue,
         };
@@ -120,43 +148,71 @@ fn text_range(
     None
 }
 
-pub(super) fn release() -> io::Result<bool> {
+const SMAPS: &str = "/proc/self/smaps";
+
+fn release(include_prefix: bool) -> io::Result<(bool, bool)> {
     if !fs::read_to_string("/proc/self/status")?.lines().any(|s| {
         s.strip_prefix("TracerPid:")
             .is_some_and(|pid| pid.trim() == "0")
     }) {
-        return Ok(false);
+        return Ok((false, false));
     }
     let exe = fs::metadata("/proc/self/exe")?;
     let dev = exe.dev();
     // SAFETY: AT_ENTRY reads the loader-provided entry point, with no
     // pointer argument. A missing value cannot match our mapping.
     let entry = unsafe { libc::getauxval(libc::AT_ENTRY) } as usize;
-    let Some(text) = text_range(
-        BufReader::new(File::open("/proc/self/smaps")?),
+    let Some(text) = clean_segment(
+        BufReader::new(File::open(SMAPS)?),
         release as *const () as usize,
         entry,
         (libc::major(dev), libc::minor(dev)),
         exe.ino(),
+        Segment::Text,
     ) else {
-        return Ok(false);
+        return Ok((false, false));
     };
-    // SAFETY: the range is the private, non-writable file mapping of
-    // this function and the program entry point, checked by device and
-    // inode. The process never remaps or writes its own ELF text. No
-    // private data can be lost. Linux keeps the mapping and refaults
-    // the same executable bytes, even when a thread is executing here.
-    let rc = unsafe {
+    let prefix = if include_prefix {
+        // SAFETY: AT_PHDR returns the address of the program headers of
+        // the main executable. A missing value must not select any VMA.
+        let phdr = unsafe { libc::getauxval(libc::AT_PHDR) } as usize;
+        File::open(SMAPS).ok().and_then(|maps| {
+            if phdr == 0 {
+                return None;
+            }
+            clean_segment(
+                BufReader::new(maps),
+                SMAPS.as_ptr() as usize,
+                phdr,
+                (libc::major(dev), libc::minor(dev)),
+                exe.ino(),
+                Segment::Prefix {
+                    text_start: text.start,
+                },
+            )
+        })
+    } else {
+        None
+    };
+
+    // SAFETY: both ranges must be clean, private, non-writable mappings
+    // of our main executable, identified by device and inode. The code
+    // contains this function and AT_ENTRY. The optional first segment
+    // contains AT_PHDR and a static byte string, starts at file offset
+    // zero and ends before the code. Neither can contain the relocated
+    // data after the code. The daemon never writes or remaps these two
+    // regions. Linux keeps the VMAs and refaults the same file bytes.
+    let discard = |range: Range<usize>| unsafe {
         libc::madvise(
-            text.start as *mut libc::c_void,
-            text.len(),
+            range.start as *mut libc::c_void,
+            range.len(),
             libc::MADV_DONTNEED,
-        )
+        ) == 0
     };
-    if rc != 0 {
+    if !discard(text) {
         return Err(io::Error::last_os_error());
     }
-    Ok(true)
+    Ok((true, prefix.is_some_and(discard)))
 }
 
 #[cfg(test)]
@@ -213,7 +269,56 @@ mod tests {
     const FIELDS: &str = "Rss: 8 kB\nAnonymous: 0 kB\nPrivate_Dirty: 0 kB\nLocked: 0 kB\nSwap: 0 kB\nVmFlags: rd ex\n";
 
     fn parse(input: &str) -> Option<Range<usize>> {
-        text_range(input.as_bytes(), 0x1111, 0x3030, (253, 3), 42)
+        clean_segment(
+            input.as_bytes(),
+            0x1111,
+            0x3030,
+            (253, 3),
+            42,
+            Segment::Text,
+        )
+    }
+
+    #[test]
+    fn prefix_must_cover_static_bytes_and_program_headers_before_code() {
+        let mapping = format!(
+            "1000-4000 r--p 00000000 fd:03 42 /build/my daemon\nShared_Dirty: 0 kB\n{FIELDS}"
+        )
+        .replace("rd ex", "rd mr mw me sd");
+        let parse_prefix = |maps: &str, start| {
+            clean_segment(
+                maps.as_bytes(),
+                0x3333,
+                0x1040,
+                (253, 3),
+                42,
+                Segment::Prefix { text_start: start },
+            )
+        };
+        assert_eq!(parse_prefix(&mapping, 0x4000), Some(0x1000..0x4000));
+        assert_eq!(parse_prefix(&mapping, 0x3000), None);
+        for (old, new) in [
+            ("r--p", "rw-p"),
+            ("r--p", "r-xp"),
+            ("r--p", "r--s"),
+            ("00000000", "00001000"),
+            ("fd:03", "fd:04"),
+            ("42", "87"),
+            ("1000-", "2000-"),
+            ("-4000", "-3000"),
+            ("Shared_Dirty: 0", "Shared_Dirty: 8"),
+            ("Anonymous: 0", "Anonymous: 4"),
+            ("Private_Dirty: 0", "Private_Dirty: 4"),
+            ("Locked: 0", "Locked: 4"),
+            ("Swap: 0", "Swap: 1"),
+            ("Shared_Dirty: 0 kB\n", ""),
+            ("VmFlags:", "Unknown:"),
+        ] {
+            assert!(
+                parse_prefix(&mapping.replace(old, new), 0x4000).is_none(),
+                "{old} {new}"
+            );
+        }
     }
 
     #[test]

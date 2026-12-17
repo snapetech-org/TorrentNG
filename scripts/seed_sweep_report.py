@@ -313,6 +313,10 @@ def report(rows, candidate, labels, repeats, cases):
         seed_reclaim = row.get("seed_reclaim", False)
         if type(seed_reclaim) is not bool or (seed_reclaim and not text_reclaim):
             raise ValueError("Seed reclaim requires startup text reclaim")
+        image_reclaim = row.get("image_reclaim", False)
+        if (type(image_reclaim) is not bool or (image_reclaim and (not text_reclaim or seed_reclaim))
+                or image_reclaim != ((row.get("runtime_overrides") or {}).get("TNG_DAEMON_TEXT_RECLAIM") == "image")):
+            raise ValueError("Invalid image reclaim setting")
         lazy_qbit = row.get("lazy_qbit", False)
         if type(lazy_qbit) is not bool or (lazy_qbit and identity[1] != "torrentngd"):
             raise ValueError("Invalid deferred qBittorrent route setting")
@@ -330,7 +334,7 @@ def report(rows, candidate, labels, repeats, cases):
                 (ramp_slow and (confirm_slow or not row.get("hybrid_nowait") or not row.get("demand_prefetch")))):
             raise ValueError("Slow hit ramp requires hybrid demand reads without confirmation")
         identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api,
-                     confirm_slow, text_reclaim, seed_reclaim, retry_slow, ramp_slow)
+                     confirm_slow, text_reclaim, seed_reclaim, retry_slow, ramp_slow, image_reclaim)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
         spec = row["workload"]

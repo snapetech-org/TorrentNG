@@ -640,7 +640,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
     if label in args.lazy_qbit:
         env["TNG_DAEMON_LAZY_QBIT"] = "1"
     if label in args.text_reclaim:
-        env["TNG_DAEMON_TEXT_RECLAIM"] = "seed" if label in args.seed_reclaim else "1"
+        env["TNG_DAEMON_TEXT_RECLAIM"] = ("image" if label in args.image_reclaim else
+                                         "seed" if label in args.seed_reclaim else "1")
     if label in args.trim_startup:
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
     if label in args.scatter:
@@ -772,7 +773,7 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     prefetch=label in args.prefetch, adaptive_prefetch=label in args.adaptive_prefetch,
                     merge_prefetch=label in args.merge_prefetch, window_prefetch=label in args.window_prefetch,
                     demand_prefetch=label in args.demand_prefetch, text_reclaim=label in args.text_reclaim,
-                    seed_reclaim=label in args.seed_reclaim,
+                    seed_reclaim=label in args.seed_reclaim, image_reclaim=label in args.image_reclaim,
                     reuse_prefetch=label in args.reuse_prefetch,
                     refill_wait=label in args.refill_wait, overlap_refill=label in args.overlap_refill,
                     rcvlowat=args.rcvlowat.get(label), wake_stats=wake_stats, work_stats=work_stats,
@@ -895,6 +896,8 @@ def main():
                    help="Merge overlapping hints and read adjacent misses directly into their wire slots")
     p.add_argument("--text-reclaim", action="append", default=[],
                    help="Release clean executable pages once after daemon setup on Linux")
+    p.add_argument("--image-reclaim", action="append", default=[], metavar="LABEL",
+                   help="also reclaim the validated clean ELF prefix at startup")
     p.add_argument("--seed-reclaim", action="append", default=[],
                    help="Allow one more text release after initial seed verification on Linux")
     p.add_argument("--demand-prefetch", action="append", default=[],
@@ -1057,6 +1060,8 @@ def main():
         p.error("--feedback-prefetch requires --scatter-nowait or --hybrid-nowait on the same client")
     if set(args.seed_reclaim) - set(args.text_reclaim):
         p.error("--seed-reclaim requires --text-reclaim on the same client")
+    if set(args.image_reclaim) - set(args.text_reclaim) or set(args.image_reclaim) & set(args.seed_reclaim):
+        p.error("--image-reclaim requires --text-reclaim and excludes --seed-reclaim for that client")
     if set(args.ready_write) & set(args.ready_turn):
         p.error("Choose one ready path per client")
     controlled = (args.ready_write + args.ready_turn + args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained

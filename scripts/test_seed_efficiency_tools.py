@@ -319,7 +319,7 @@ class MemoryComparisonTests(unittest.TestCase):
         self.assertEqual(set(memory.inputs(self.trained, None, self.rt, "ready-screen")), {"build", "rt"})
         previous = self.trained.parent / "reference"
         shutil.copytree(self.trained, previous)
-        for mode in ("ready-write", "ready-turn", "ready-reclaim"):
+        for mode in ("ready-write", "ready-turn", "ready-reclaim", "ready-image"):
             self.assertEqual(list(memory.treatments(mode, "capped")),
                              ["control", mode.removeprefix("ready-"), "reference", "rt"])
             with self.assertRaises(ValueError):
@@ -368,6 +368,22 @@ class MemoryComparisonTests(unittest.TestCase):
                         dict(runtime_overrides=dict(current, TNG_UPLOAD_READY="turn"))):
             with self.assertRaises(ValueError):
                 memory.check_row(dict(row, **invalid), "hash", 42)
+
+    def test_combined_changes_only_turns_after_image_reclaim(self):
+        self.assertEqual(memory.treatments("ready-combined", "capped"),
+                         dict(image="build", combined="build", reference="reference", rt="rt"))
+        env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1",
+                   TNG_DAEMON_TEXT_RECLAIM="image")
+        row = dict(client="image", binary_sha256="hash", verified=True, seed=42, request_seed=43,
+                   round=2, kind="torrentngd", runtime_overrides=env, ready_path=None, peer_owner=False,
+                   image_reclaim=True, seed_reclaim=False, tcache_count=1, diagnostic=False,
+                   native_api=False, peer_cache_mib=None)
+        memory.check_row(row, "hash", 42)
+        for invalid in (dict(client="combined"), dict(image_reclaim=False), dict(seed_reclaim=True)):
+            with self.assertRaises(ValueError):
+                memory.check_row(dict(row, **invalid), "hash", 42)
+        memory.check_row(dict(row, client="combined", ready_path="turn",
+                              runtime_overrides=dict(env, TNG_UPLOAD_READY="turn")), "hash", 42)
 
     def test_ready_memory_reports_absolute_regression_even_when_rtorrent_grows(self):
         def row(label, kib):

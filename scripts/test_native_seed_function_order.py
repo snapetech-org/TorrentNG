@@ -761,6 +761,10 @@ class LocalComparisonTests(unittest.TestCase):
             self.assertEqual(default["GLIBC_TUNABLES"], old)
             launcher.launch(self.root, [], 8, seed_reclaim=True)
             self.assertEqual(run.call_args.args[-1], {**default, "TNG_DAEMON_TEXT_RECLAIM": "seed"})
+            launcher.launch(self.root, [], 8, image_reclaim=True)
+            self.assertEqual(run.call_args.args[-1], {**default, "TNG_DAEMON_TEXT_RECLAIM": "image"})
+            with self.assertRaises(ValueError):
+                launcher.launch(self.root, [], 8, image_reclaim=True, seed_reclaim=True)
             for mode, count in (("turn", 1), ("write", 0)):
                 launcher.launch(self.root, [], 8, ready=mode, tcache_count=count)
                 self.assertEqual(run.call_args.args[-1], {**default, "TNG_UPLOAD_READY": mode,
@@ -769,7 +773,7 @@ class LocalComparisonTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     launcher.launch(self.root, [], 8, **invalid)
             self.assertEqual(os.environ["GLIBC_TUNABLES"], old)
-            self.assertEqual(run.call_count, 4)
+            self.assertEqual(run.call_count, 5)
 
     def test_peer_owner_leaves_rate_wakes_and_ordinary_launch_unchanged(self):
         import run_compact_seed as launcher

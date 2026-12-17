@@ -18,17 +18,19 @@ from seed_sweep_report import report
 
 ROUNDS = 4
 READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
-         "ready-reclaim": 1716000}
+         "ready-reclaim": 1716000, "ready-image": 1718000, "ready-combined": 1719000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, **READY}
 OWNER = {"owner", "trained", "small"}
-SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim"}
+SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined"}
 
 
 def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
     if mode == "ready-screen":
         return {"control": "build", "write": "build", "turn": "build", "rt": "rt"}
+    if mode == "ready-combined":
+        return {"image": "build", "combined": "build", "reference": "reference", "rt": "rt"}
     if mode in READY:
         candidate = mode.removeprefix("ready-")
         return {"control": "build", candidate: "build", "reference": "reference", "rt": "rt"}
@@ -117,10 +119,14 @@ def check_row(row, expected_hash, seed):
         env["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=1"
     if label == "reclaim":
         env["TNG_DAEMON_TEXT_RECLAIM"] = "seed"
-    ready = label if label in ("turn", "write") else None
+    image = label in ("image", "combined")
+    if image:
+        env["TNG_DAEMON_TEXT_RECLAIM"] = "image"
+    ready = "turn" if label == "combined" else label if label in ("turn", "write") else None
     if ready:
         env["TNG_UPLOAD_READY"] = ready
     if (row.get("ready_path") != ready or row.get("seed_reclaim", False) is not (label == "reclaim")
+            or row.get("image_reclaim", False) is not image
             or row["binary_sha256"] != expected_hash or row["verified"] is not True
             or row["seed"] != seed or row["request_seed"] != seed + row["round"] - 1
             or row["kind"] != ("rtorrent" if label == "rt" else "torrentngd")
@@ -164,6 +170,10 @@ def compare(opts):
             args.extend(client_options(label, arms[slot], case, label != "rt", group_blocks=8))
             if label == "reclaim":
                 args.extend(["--seed-reclaim", label])
+            if label in ("image", "combined"):
+                args.extend(["--image-reclaim", label])
+            if label == "combined":
+                args.extend(["--ready-turn", label])
             if label in ("turn", "write"):
                 args.extend([f"--ready-{label}", label])
             if label in OWNER:

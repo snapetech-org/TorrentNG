@@ -30,6 +30,19 @@ class SweepReport(unittest.TestCase):
                 rows[0]["peak_kib"] = {**baseline, **change}
                 sweep.report(rows, "new", ["new", "old"], 10, [1])
 
+    def test_image_reclaim_must_be_declared_and_constant(self):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row.update(text_reclaim=True, image_reclaim=True, runtime_overrides={"TNG_DAEMON_TEXT_RECLAIM": "image"})
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for change in (dict(image_reclaim=False), dict(seed_reclaim=True), dict(text_reclaim=False),
+                       dict(runtime_overrides={}), dict(image_reclaim=False, runtime_overrides={})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                modified = copy.deepcopy(rows)
+                modified[0].update(change)
+                sweep.report(modified, "new", ["new", "old"], 10, [1])
+
     def test_paired_dominance_respects_ties_and_latency(self):
         rows = sample()
         for row in rows:

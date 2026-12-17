@@ -1638,6 +1638,24 @@ pages a second time after the first eligible verified seed. The new
 control uses startup reclaim alone. Use `--seed-reclaim` in the compact launcher to request
 the extra attempt. A session already seeding cannot trigger a second pass.
 
+The `ready-image` comparison changes only the startup mapping policy
+on the new build. The image arm requests `TNG_DAEMON_TEXT_RECLAIM=image`.
+It attempts to release a clean read-only mapping at file offset zero
+along with the ordinary text release. It must cover both the program
+headers and a static string and end before the executable code. The
+daemon checks /proc/self/smaps for the executable device and inode,
+private mapping, no shared or private dirt, no anonymous or swapped
+pages and no memory locks. It skips the later read-only mapping where
+the dynamic loader keeps relocated state. This option does not unmap
+memory or drop file cache. Previously released pages can fault back in.
+
+Use `ready-combined` to keep this mapping policy fixed for the new
+build and compare the ordinary writer with the turn experiment.
+Both comparisons include the earlier build with its original startup
+policy and rTorrent. For a manual check add `--image-reclaim` to the
+compact launcher. It cannot be combined with `--seed-reclaim`.
+The native sweep accepts `--text-reclaim LABEL --image-reclaim LABEL`.
+
 For warm and sustained capped ready trials, `results.json` reports
 the historical median peak PSS limits of 9.86 and 10.64 MiB and the
 paired 1.02 ratio limit against rTorrent. It also records the ratio to
