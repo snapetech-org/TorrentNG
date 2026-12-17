@@ -687,6 +687,29 @@ class SweepReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe.wake_totals(entries, len(entries))
 
+    def test_paired_frames_require_a_matching_wide_read_and_launch_setting(self):
+        rows = sample()
+        for row in rows:
+            if row["client"] == "new":
+                row.update(pair_frames=True, scatter=16, runtime_overrides={"TNG_STORAGE_SCATTER_FRAMES": "pair"})
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for patch in (dict(pair_frames=1), dict(pair_frames=False), dict(scatter=8),
+                      dict(runtime_overrides={}), dict(runtime_overrides={"TNG_STORAGE_SCATTER_FRAMES": "bad"})):
+            with self.assertRaises(ValueError):
+                sweep.report([dict(r, **patch) if r["client"] == "new" else r for r in rows],
+                             "new", ["new", "old"], 10, [1])
+
+    def test_class_peak_counters_are_distinct_from_retained_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "metrics"
+            path.write_text('torrentng_storage_frame_class_bytes{size="131072",state="active_peak"} 524288\n'
+                            'torrentng_storage_frame_class_bytes{size="262144",state="idle"} 0\n')
+            self.assertEqual(probe.storage_gauges(path), {"frame_131072_active_peak": 524288,
+                                                        "frame_262144_idle": 0})
+            path.write_text(path.read_text() * 2)
+            with self.assertRaises(ValueError):
+                probe.storage_gauges(path)
+
     def test_gather_is_exclusive_and_matches_launch_environment(self):
         rows = sample()
         for r in rows:

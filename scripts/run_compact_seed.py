@@ -51,7 +51,9 @@ def require_packed(manifest):
 
 def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False, ready=None,
            tcache_count=None, seed_reclaim=False, image_reclaim=False, turn_pulse=False,
-           socket_refill=False, gather_refill=False, receive_blocks=None):
+           socket_refill=False, gather_refill=False, receive_blocks=None, pair_frames=False):
+    if pair_frames and group_blocks != 16:
+        raise ValueError("--pair-frames requires --group-blocks 16")
     if receive_blocks is not None and (type(receive_blocks) is not int or receive_blocks not in (4, 8, 16)):
         raise ValueError("Choose 4, 8 or 16 requests for TCP receive batching")
     if socket_refill and gather_refill:
@@ -96,6 +98,10 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
     if gather_refill:
         overrides["TNG_UPLOAD_REFILL_WAIT"] = "gather"
     env = {**os.environ, **overrides}
+    if pair_frames:
+        env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
+    else:
+        env.pop("TNG_STORAGE_SCATTER_FRAMES", None)
     if socket_refill:
         # Drop an inherited overlap request as well as the profile default.
         env.pop("TNG_UPLOAD_REFILL_WAIT", None)
@@ -119,6 +125,8 @@ if __name__ == "__main__":
                         help="test direct paced writes or the combined paced peer loop")
     parser.add_argument("--peer-owner", action="store_true",
                         help="share one task per torrent among eligible capped TCP seed peers")
+    parser.add_argument("--pair-frames", action="store_true",
+                        help="back a wide scatter write with two pooled frames")
     refills = parser.add_mutually_exclusive_group()
     refills.add_argument("--gather-refill", action="store_true",
                          help="allow one extra millisecond on empty or request-only TCP refills")
@@ -139,6 +147,7 @@ if __name__ == "__main__":
     try:
         launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch, turn_pulse=args.turn_pulse,
                ramp_slow=args.ramp_slow, peer_owner=args.peer_owner, ready=args.ready,
+               pair_frames=args.pair_frames,
                socket_refill=args.socket_refill, gather_refill=args.gather_refill, receive_blocks=args.receive_blocks,
                tcache_count=args.tcache_count, seed_reclaim=args.seed_reclaim, image_reclaim=args.image_reclaim)
     except (OSError, ValueError, KeyError) as exc:

@@ -414,6 +414,15 @@ class MemoryComparisonTests(unittest.TestCase):
         split = dict(row, client="split", scatter=16, rcvlowat=8,
                      runtime_overrides=dict(env, TNG_STORAGE_SCATTER_READS="16"))
         memory.check_row(split, "hash", 42)
+        self.assertEqual(memory.treatments("ready-pair", "capped"),
+                         dict(split="build", pair="build", previous="reference", rt="rt"))
+        pair = dict(split, client="pair", pair_frames=True,
+                    runtime_overrides=dict(split["runtime_overrides"], TNG_STORAGE_SCATTER_FRAMES="pair"))
+        memory.check_row(pair, "hash", 42)
+        for change in (dict(pair_frames=False), dict(scatter=8), dict(rcvlowat=16),
+                       dict(runtime_overrides=split["runtime_overrides"]), dict(client="split")):
+            with self.assertRaises(ValueError):
+                memory.check_row({**pair, **change}, "hash", 42)
         for change in (dict(rcvlowat=16), dict(scatter=8), dict(runtime_overrides=env), dict(gather_refill=True)):
             with self.assertRaises(ValueError):
                 memory.check_row({**split, **change}, "hash", 42)

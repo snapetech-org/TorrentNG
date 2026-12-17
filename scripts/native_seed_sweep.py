@@ -175,10 +175,19 @@ def storage_delta(item):
 
 def storage_gauges(path):
     """Values at the post-transfer metrics refresh, independent of peak PSS."""
-    return {key: int(value) for key, value in re.findall(
+    text = path.read_text()
+    gauges = {key: int(value) for key, value in re.findall(
         r"^torrentng_storage_(frame_bytes_(?:in_use|retained|cap)|"
         r"peer_read_cache_(?:bytes|entries|global_backing_bytes|global_budget_bytes)) +([0-9]+)$",
-        path.read_text(), re.M)}
+        text, re.M)}
+    for size, state, value in re.findall(
+            r'^torrentng_storage_frame_class_bytes\{size="([0-9]+)",state="(active|idle|active_peak|idle_peak)"\} +([0-9]+)$',
+            text, re.M):
+        key = f"frame_{size}_{state}"
+        if key in gauges:
+            raise ValueError("Duplicate frame class gauge")
+        gauges[key] = int(value)
+    return gauges
 
 
 def cache_limits(options, clients):
@@ -675,6 +684,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                                          "seed" if label in args.seed_reclaim else "1")
     if label in args.trim_startup:
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
+    if label in args.pair_frames:
+        env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
     if label in args.scatter:
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter[label])
     if label in args.ready_write or label in args.ready_turn:
@@ -829,7 +840,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
                     drain_stats=drain_stats, diagnostic=diagnostic, pages_before=pages,
                     scatter_stats=scatter_stats,
                     storage_after=gauges, peer_cache_mib=args.peer_cache_mib.get(label),
-                    scatter=args.scatter.get(label), two_arenas=label in args.two_arenas,
+                    pair_frames=label in args.pair_frames, scatter=args.scatter.get(label),
+                    two_arenas=label in args.two_arenas,
                     vector=label in args.vector, verify_chunks=label in args.verify_chunks,
                     wide=label in args.wide, shared=label in args.share, paced=label in args.pace, fair=label in args.fair,
                     nowait=label in args.nowait, resident=label in args.resident, recent=label in args.recent,
@@ -990,6 +1002,8 @@ def main():
                    help="Sample Linux process syscall, storage byte, fault and user/system tick deltas at payload boundaries")
     p.add_argument("--thread-costs", action="store_true",
                    help="Attribute Linux task CPU and context switches between payload boundaries")
+    p.add_argument("--pair-frames", action="append", default=[], metavar="LABEL",
+                   help="Use two pool frames for wide uploads with --scatter LABEL=16")
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
                    help="Set a named TorrentNG client's scattered read group size to 0, 2, 4, 8 or 16")
     p.add_argument("--wide", action="append", default=[], help="Allow 16-block groups for a named TorrentNG client")
@@ -1065,6 +1079,9 @@ def main():
     args.next_turn = turns
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
+    if (len(set(args.pair_frames)) != len(args.pair_frames)
+            or any(args.scatter.get(label) != 16 for label in args.pair_frames)):
+        p.error("Use --pair-frames once per client with --scatter LABEL=16")
     if (set(args.gather_refill) - set(args.rcvlowat)
             or set(args.gather_refill) & set(args.overlap_refill)):
         p.error("--gather-refill requires --rcvlowat without --overlap-refill")
@@ -1104,7 +1121,7 @@ def main():
         p.error("--image-reclaim requires --text-reclaim and excludes --seed-reclaim for that client")
     if set(args.ready_write) & set(args.ready_turn):
         p.error("Choose one ready path per client")
-    controlled = (args.ready_write + args.ready_turn + args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
+    controlled = (args.pair_frames + args.ready_write + args.ready_turn + args.scatter_nowait + args.prefetch + args.adaptive_prefetch + args.drain + args.retained
                   + args.merge_prefetch + args.window_prefetch + args.reuse_prefetch + args.refill_wait + args.overlap_refill + args.gather_refill + args.window_progress
                   + args.demand_prefetch + args.text_reclaim
                   + args.cluster_prefetch + args.extent_prefetch + args.feedback_prefetch

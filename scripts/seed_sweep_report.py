@@ -311,6 +311,11 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Invalid TorrentNG upload progress policy")
         identity += (drain, retained, *modes, handoff, next_turn, turn_deadline, refill_wait, overlap, threshold, window_progress, turn_round, turn_batch, peer_owner, ready_path, turn_pulse, gather)
         scatter = row.get("scatter")
+        paired = row.get("pair_frames", False)
+        frames = (row.get("runtime_overrides") or {}).get("TNG_STORAGE_SCATTER_FRAMES")
+        if (type(paired) is not bool or frames != ("pair" if paired else None)
+                or (paired and (scatter != 16 or identity[1] != "torrentngd"))):
+            raise ValueError("Paired frames require an explicit sixteen-block TorrentNG read")
         if scatter is not None and (type(scatter) is not int or scatter not in (0, 2, 4, 8, 16)
                                     or identity[1] != "torrentngd"):
             raise ValueError("Invalid scattered read setting")
@@ -353,7 +358,7 @@ def report(rows, candidate, labels, repeats, cases):
         if (type(ramp_slow) is not bool or
                 (ramp_slow and (confirm_slow or not row.get("hybrid_nowait") or not row.get("demand_prefetch")))):
             raise ValueError("Slow hit ramp requires hybrid demand reads without confirmation")
-        identity += (scatter, *allocator, cache, tcache, lazy_qbit, native_api,
+        identity += (scatter, paired, *allocator, cache, tcache, lazy_qbit, native_api,
                      confirm_slow, text_reclaim, seed_reclaim, retry_slow, ramp_slow, image_reclaim)
         if not identity[0] or identity != by_client.setdefault(label, identity):
             raise ValueError("Client changed during sweep")
