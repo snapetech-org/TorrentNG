@@ -2110,3 +2110,26 @@ The four additional CPU clock reads on a hit are inside the measured
 interval and can perturb cooldown. The clocks are diagnostic only.
 The sweep accepts whole runs from older daemons without stage fields
 and rejects partial, mixed or inconsistent records.
+
+### Isolate rate timing and send overlap with paired buffers
+
+Use `ready-pair-grid` to compare the two scheduler changes on the same
+executable with sixteen-block scatter reads, two frames and an
+eight-request TCP threshold. The four labels are `pair` (pulse timing),
+`pair_cycle` (shared deadlines), `pair_credit` (one extra credit-checked
+send) and `pair_combined` (both changes). All use unrestricted pairing.
+Each label runs once per launch position across four rounds.
+
+```sh
+python3 scripts/compare_seed_memory.py target/release/torrentngd --ordinary \
+  --mode ready-pair-grid --workload capped --output target/pair-timing
+python3 scripts/native_seed_refill_control.py target/debug/torrentngd /tmp \
+  --active-peers 4 --window 96 --scatter 16 --pair-frames --rcvlowat 8 \
+  --turn-cycle --credit-refill
+```
+
+Use a release build for scoring and a separate `seed-diagnostics` build
+for the live control. Omit either or both timing flags in the control
+and specify `--turn-pulse` wherever `--turn-cycle` is absent. For compact
+measurements, replace the executable with an owner-trained build directory
+and omit `--ordinary`. Compare absolute memory only within a build recipe.

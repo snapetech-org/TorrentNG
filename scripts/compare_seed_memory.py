@@ -22,13 +22,16 @@ READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
          "ready-pulse": 1722000, "ready-collect": 1725000, "ready-gather": 1732000,
          "ready-split": 1736000, "ready-pair": 1741000, "ready-widths": 1743000,
          "ready-bounded": 1746000, "ready-cycle": 1763000, "ready-credit": 1768000,
-         "ready-cycle-grid": 1770000, "ready-timing": 1779000}
+         "ready-cycle-grid": 1770000, "ready-timing": 1779000, "ready-pair-grid": 1780000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, "refill-grid": 1723000, **READY}
 OWNER = {"owner", "trained", "small"}
-SOCKET = {"collect", "previous", "gather", "split", "pair", "bounded", "cycle", "credit", "combined_credit"}
-CYCLE = {"cycle", "combined_credit"}
-CREDIT = {"credit", "combined_credit"}
+PAIR_GRID = ("pair", "pair_cycle", "pair_credit", "pair_combined")
+PAIRED = {*PAIR_GRID, "bounded"}
+WIDE = {*PAIRED, "split"}
+SOCKET = {*WIDE, "collect", "previous", "gather", "cycle", "credit", "combined_credit"}
+CYCLE = {"pair_cycle", "pair_combined", "cycle", "combined_credit"}
+CREDIT = {"pair_credit", "pair_combined", "credit", "combined_credit"}
 PULSE = {"pulse", "both", *SOCKET} - CYCLE
 RAMP = {"ramp", "both"}
 SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", *PULSE, *RAMP, *CYCLE}
@@ -38,6 +41,8 @@ def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
     if mode == "refill-grid":
         return dict.fromkeys(("control", "pulse", "ramp", "both"), "build")
+    if mode == "ready-pair-grid":
+        return dict.fromkeys(PAIR_GRID, "build")
     if mode == "ready-cycle-grid":
         return dict.fromkeys(("collect", "cycle", "credit", "combined_credit"), "build")
     if mode == "ready-timing":
@@ -104,8 +109,15 @@ def layout(folder, owner):
     return paths["compact"], manifest["sha256"], identity
 
 
-def inputs(build, trained, rtorrent, mode, reference=None):
-    if mode in ("refill-grid", "ready-cycle-grid"):
+def inputs(build, trained, rtorrent, mode, reference=None, *, ordinary=False):
+    if ordinary:
+        if mode != "ready-pair-grid" or trained or rtorrent or reference:
+            raise ValueError("An ordinary executable requires a standalone ready-pair-grid")
+        binary = build.resolve(strict=True)
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ValueError("Expected an executable daemon")
+        return {"build": (binary, sha256(binary))}
+    if mode in ("refill-grid", "ready-cycle-grid", "ready-pair-grid"):
         if trained or rtorrent or reference:
             raise ValueError("The refill grid needs only one owner-trained compact build")
         current, digest, _ = layout(build, True)
@@ -144,13 +156,13 @@ def inputs(build, trained, rtorrent, mode, reference=None):
 def check_row(row, expected_hash, seed):
     label = row["client"]
     env = {} if label == "rt" else seed_profile(8)[1]
-    if label in ("split", "pair", "bounded"):
+    if label in WIDE:
         env["TNG_STORAGE_SCATTER_READS"] = "16"
         if row.get("rcvlowat") != 8 or row.get("scatter") != 16:
             raise ValueError("Expected a sixteen-block read and eight-request threshold")
-    if label in {"collect", "previous", *CYCLE, *CREDIT} and (row.get("scatter") != 8 or row.get("rcvlowat") != 8):
+    elif label in {"collect", "previous", *CYCLE, *CREDIT} and (row.get("scatter") != 8 or row.get("rcvlowat") != 8):
         raise ValueError("Expected an eight-block read and eight-request threshold")
-    if label in ("pair", "bounded"):
+    if label in PAIRED:
         env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
     if label == "bounded":
         env["TNG_UPLOAD_WIDE_GRANTS"] = "1"
@@ -182,7 +194,7 @@ def check_row(row, expected_hash, seed):
     if ready:
         env["TNG_UPLOAD_READY"] = ready
     if (row.get("single_wide", False) is not (label == "bounded")
-            or row.get("pair_frames", False) is not (label in ("pair", "bounded"))
+            or row.get("pair_frames", False) is not (label in PAIRED)
             or row.get("gather_refill", False) is not (label == "gather")
             or row.get("turn_cycle", False) is not (label in CYCLE)
             or row.get("credit_refill", False) is not (label in CREDIT)
@@ -200,7 +212,7 @@ def check_row(row, expected_hash, seed):
 
 
 def compare(opts):
-    sources = inputs(opts.build, opts.trained, opts.rtorrent, opts.mode, opts.reference)
+    sources = inputs(opts.build, opts.trained, opts.rtorrent, opts.mode, opts.reference, ordinary=opts.ordinary)
     mapping = treatments(opts.mode, opts.workload)
     case = CASES[opts.workload]
     seed = opts.seed if opts.seed is not None else SEEDS[opts.mode] + case
@@ -231,12 +243,12 @@ def compare(opts):
             arms[slot] = exe
         for label, slot in mapping.items():
             args.extend(client_options(label, arms[slot], case, label != "rt",
-                                       group_blocks=16 if label in ("split", "pair", "bounded") else 8,
-                                       receive_blocks=8 if label in ("split", "pair", "bounded") else None,
+                                       group_blocks=16 if label in WIDE else 8,
+                                       receive_blocks=8 if label in WIDE else None,
                                        turn_pulse=label in PULSE, turn_cycle=label in CYCLE,
                                        ramp_slow=label in RAMP,
                                        socket_refill=label in SOCKET))
-            if label in ("pair", "bounded"):
+            if label in PAIRED:
                 args.extend(["--pair-frames", label])
             if label == "bounded":
                 args.extend(["--single-wide", label])
@@ -271,10 +283,11 @@ def compare(opts):
         candidate = "both"
     if opts.mode in READY:
         candidate = {"ready-screen": "turn", "ready-widths": "pair",
-                     "ready-cycle-grid": "combined_credit", "ready-timing": "combined_credit"}.get(
+                     "ready-pair-grid": "pair_combined", "ready-cycle-grid": "combined_credit",
+                     "ready-timing": "combined_credit"}.get(
             opts.mode, opts.mode.removeprefix("ready-"))
     result = report(rows, candidate, list(mapping), ROUNDS, [case])
-    result.update(mode=opts.mode, executables=mapping, seed=seed,
+    result.update(ordinary=opts.ordinary, mode=opts.mode, executables=mapping, seed=seed,
                   sha256={slot: digest for slot, (_, digest) in sources.items()},
                   aggregate_cpu_s_gib=aggregate_cpu(rows, mapping),
                   warm_read_overruns=warm_read_overruns(rows))
@@ -288,6 +301,8 @@ def compare(opts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="Use --train-peer-owner for ready modes and refill-grid")
+    parser.add_argument("--ordinary", action="store_true",
+                        help="Use a daemon executable instead of a compact directory for ready-pair-grid")
     parser.add_argument("--trained", type=Path, help="Matched build trained with --train-peer-owner")
     parser.add_argument("--reference", type=Path, help="Previous owner-trained build in ready confirmations")
     parser.add_argument("--rtorrent", type=Path)

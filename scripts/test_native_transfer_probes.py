@@ -36,6 +36,7 @@ class TransferProbes(unittest.TestCase):
             self.assertTrue(options.next_turn)
             self.assertIs(options.turn_cycle, flag == "--credit-refill")
             self.assertIs(options.turn_pulse, flag != "--credit-refill")
+            self.assertIs(options.pair_frames, flag == "--credit-refill")
             self.assertIs(options.credit_refill, flag == "--credit-refill")
             self.assertEqual(options.rcvlowat, 8)
             self.assertIs(options.gather_refill, flag == "--gather-refill")
@@ -46,6 +47,8 @@ class TransferProbes(unittest.TestCase):
             for flag in (None, "--gather-refill", "--overlap-refill", "--credit-refill"):
                 args = ["probe", sys.executable, path, "--rcvlowat", "8",
                         "--turn-cycle" if flag == "--credit-refill" else "--turn-pulse"]
+                if flag == "--credit-refill":
+                    args.extend(["--pair-frames", "--scatter", "16"])
                 if flag:
                     args.append(flag)
                 with patch.object(sys, "argv", args), patch("builtins.print"), patch.object(

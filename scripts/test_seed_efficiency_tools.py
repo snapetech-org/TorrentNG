@@ -461,6 +461,29 @@ class MemoryComparisonTests(unittest.TestCase):
                            dict(overlap_refill=True), dict(scatter=16)):
                 with self.assertRaises(ValueError):
                     memory.check_row({**trial, **change}, "hash", 42)
+        mode = "ready-pair-grid"
+        binary = Path(sys.executable).resolve()
+        self.assertEqual(memory.inputs(binary, None, None, mode, ordinary=True),
+                         {"build": (binary, tools.sha256(binary))})
+        for invalid, rt in (("ready-cycle-grid", None), (mode, self.rt)):
+            with self.assertRaises(ValueError):
+                memory.inputs(binary, None, rt, invalid, ordinary=True)
+        self.assertEqual(set(memory.inputs(self.trained, None, None, mode)), {"build"})
+        self.assertEqual(list(memory.treatments(mode, "capped")),
+                         ["pair", "pair_cycle", "pair_credit", "pair_combined"])
+        for label, cycle, credit in (("pair_cycle", True, False), ("pair_credit", False, True),
+                                     ("pair_combined", True, True)):
+            overrides = dict(pair["runtime_overrides"], TNG_UPLOAD_TURN_WAKE="cycle" if cycle else "pulse")
+            if credit:
+                overrides["TNG_UPLOAD_REFILL_WAIT"] = "credit"
+            trial = dict(pair, client=label, turn_pulse=not cycle, turn_cycle=cycle,
+                         credit_refill=credit, runtime_overrides=overrides)
+            memory.check_row(trial, "hash", 42)
+            for change in (dict(scatter=8), dict(rcvlowat=16), dict(pair_frames=False),
+                           dict(turn_cycle=not cycle), dict(credit_refill=not credit),
+                           dict(runtime_overrides=pair["runtime_overrides"])):
+                with self.assertRaises(ValueError):
+                    memory.check_row({**trial, **change}, "hash", 42)
         gather = dict(row, client="gather", gather_refill=True,
                       runtime_overrides=dict(env, TNG_UPLOAD_REFILL_WAIT="gather"))
         memory.check_row(gather, "hash", 42)
