@@ -584,6 +584,47 @@ rechecks the existing Linux safeguards before asking the kernel to drop
 clean private executable pages. Rechecks and later torrents cannot
 rearm it. Future use of that code may incur page faults.
 
+### Separate shared upload timing from storage pauses
+
+Try `TNG_UPLOAD_TURN_WAKE=pulse` only on a daemon that supports it
+([engine change](https://github.com/snapetech-org/TorrentNG/commit/77dd28e1091a7281bae627dbdaac645890a59123)).
+Older versions can silently ignore it. The compact launcher accepts
+`--turn-pulse`. The sweep accepts `--turn-pulse LABEL`, and the live,
+stall and refill controls accept `--turn-pulse`. Use automatic pacing.
+
+With at most four peers on one eligible torrent, the current sender
+can pass a deadline to a single waiting peer. If at least two peers
+are waiting only for progress and the next group lacks credit, the
+target is 1/16 second of the lower rate. Existing credit counts
+toward that target. The longer wait leaves headroom in the 100 ms
+bucket for late timers. Already funded groups, single waiters,
+short tails and mixed sizes get no extra wait. The hint never
+reserves bytes, admits extra peers, or changes the burst ceiling.
+Cancellation, refunds and rate changes can interrupt it.
+
+Build with `--pack-relocations --parts 4 --train-peer-owner`. Use
+the same compiler and training recipe for the reference. Runtime
+owner scheduling stays off. Choose fresh output directories.
+
+```sh
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-pulse --reference target/previous \
+  --rtorrent /usr/bin/rtorrent --device-counters \
+  --workload capped --output target/pulse-capped
+python3 scripts/compare_seed_memory.py target/current \
+  --mode refill-grid --device-counters \
+  --workload short --output target/refill-grid
+```
+
+The first command compares timing settings on one executable alongside
+the archived build and rTorrent. The second runs four settings on one
+file. Compare pulse against control and both against ramp to isolate
+timing. Compare ramp against control and both against pulse to isolate
+the storage pause. Ramp shortens the pause for repeated moderately slow
+hits and lengthens it for an isolated hit of 4 ms or more. Check the
+worst receiver's p99, throughput and CPU per GiB together. A reduction
+in wakeups alone does not establish a CPU improvement.
+
 ### Test upload turn deadlines
 
 Add `--turn-deadline` to the local comparison command to try

@@ -485,6 +485,17 @@ class SweepReport(unittest.TestCase):
         self.assertEqual((result["slow_hits"], result["slow_misses"]), (2, 1))
         self.assertEqual((result["slow_cpu_ge_1ms"], result["slow_preempted"]), (1, 1))
         self.assertEqual(result["slow_cpu_ns"], 1_089_000)
+        self.assertEqual(result["repeat_moderate_hits"], 0)
+        # The third probe is skipped. A late second log line still belongs
+        # before it. Do not break a streak until another read ran.
+        for middle, expected in (({}, 1), (dict(ordinary=0, admitted=0, hit=0), 1),
+                                 (dict(hit=0), 0), (dict(elapsed_ns=999_999), 0)):
+            for elapsed in (1_000_000, 3_999_999, 4_000_000):
+                lines = [sample(sequence=4, elapsed_ns=elapsed), skipped, sample(sequence=2, **middle),
+                         sample(elapsed_ns=4_000_000)]
+                # A successful slow second hit counts in its own right.
+                count = int(not middle) + expected * (elapsed < 4_000_000)
+                self.assertEqual(probe.scatter_totals(lines, 64)["repeat_moderate_hits"], count)
         for bad in (dict(clock_errors=1), dict(hit=True), dict(elapsed_ns=0), dict(blocks=17),
                     dict(blocks=1), dict(cpu_ns=-1), dict(admitted=0), dict(sequence=0)):
             with self.assertRaises(ValueError, msg=bad):

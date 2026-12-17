@@ -363,7 +363,7 @@ def scatter_totals(lines, frames):
                             "voluntary", "involuntary", "slow_hits", "slow_cpu_ge_1ms",
                             "slow_switched", "slow_preempted", "slow_elapsed_ns", "slow_cpu_ns",
                             "slow_misses", "max_elapsed_ns", "max_cpu_ns"), 0)
-    seen = set()
+    seen = {}
     staged = None
     buckets = {}
     for row in upload_events(lines, "scatter"):
@@ -383,7 +383,10 @@ def scatter_totals(lines, frames):
         staged = present
         if staged:
             scatter_stage_costs(row, buckets)
-        seen.add(row["sequence"])
+        # A skipped or denied group never observed the cache. A real miss
+        # or fast completion breaks a run of slow hits. Order by the emitted
+        # sequence because the logging threads may flush out of order.
+        seen[row["sequence"]] = (row["elapsed_ns"] if row["hit"] else 0) if row["admitted"] else None
         totals["groups"] += 1
         totals["blocks"] += row["blocks"]
         if totals["blocks"] > frames:
@@ -416,6 +419,15 @@ def scatter_totals(lines, frames):
                 totals["slow_cpu_ns"] += row["cpu_ns"]
     if not seen or max(seen) != len(seen) or not totals["attempts"]:
         raise ValueError("Expected consecutive Linux scatter samples from a seed-diagnostics build")
+    previous_slow = False
+    totals["repeat_moderate_hits"] = 0
+    for sequence in range(1, len(seen) + 1):
+        elapsed = seen[sequence]
+        if elapsed is None:
+            continue
+        if previous_slow and 1_000_000 <= elapsed < 4_000_000:
+            totals["repeat_moderate_hits"] += 1
+        previous_slow = elapsed >= 1_000_000
     if staged:
         totals["stage_costs"] = [buckets[key] for key in sorted(buckets)]
     return totals
