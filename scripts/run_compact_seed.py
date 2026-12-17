@@ -50,7 +50,8 @@ def require_packed(manifest):
 
 
 def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, peer_owner=False, ready=None,
-           tcache_count=None, seed_reclaim=False, image_reclaim=False, turn_pulse=False):
+           tcache_count=None, seed_reclaim=False, image_reclaim=False, turn_pulse=False,
+           socket_refill=False):
     if turn_batch and turn_pulse:
         raise ValueError("Choose only one upload timing mode")
     if turn_batch and group_blocks != 8:
@@ -86,7 +87,11 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
         overrides["TNG_UPLOAD_PEER_OWNER"] = "1"
     if ramp_slow:
         overrides["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
-    os.execve(exe, [exe, *argv], {**os.environ, **overrides})
+    env = {**os.environ, **overrides}
+    if socket_refill:
+        # Drop an inherited overlap request as well as the profile default.
+        env.pop("TNG_UPLOAD_REFILL_WAIT", None)
+    os.execve(exe, [exe, *argv], env)
 
 
 if __name__ == "__main__":
@@ -104,6 +109,8 @@ if __name__ == "__main__":
                         help="test direct paced writes or the combined paced peer loop")
     parser.add_argument("--peer-owner", action="store_true",
                         help="share one task per torrent among eligible capped TCP seed peers")
+    parser.add_argument("--socket-refill", action="store_true",
+                        help="let the bounded TCP receive threshold finish before starting another read")
     turns = parser.add_mutually_exclusive_group()
     turns.add_argument("--turn-pulse", action="store_true",
                        help="let competing automatic turns share up to 62.5 ms of refill credit")
@@ -119,6 +126,7 @@ if __name__ == "__main__":
     try:
         launch(args.build, args.args, args.group_blocks, turn_batch=args.turn_batch, turn_pulse=args.turn_pulse,
                ramp_slow=args.ramp_slow, peer_owner=args.peer_owner, ready=args.ready,
+               socket_refill=args.socket_refill,
                tcache_count=args.tcache_count, seed_reclaim=args.seed_reclaim, image_reclaim=args.image_reclaim)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

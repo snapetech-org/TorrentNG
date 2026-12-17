@@ -342,6 +342,26 @@ class MemoryComparisonTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             memory.inputs(self.build, None, self.rt, "ready-screen")
 
+    def test_socket_refill_requires_uninterrupted_threshold_on_the_same_executable(self):
+        self.assertEqual(memory.treatments("ready-collect", "capped"),
+                         {"control": "build", "pulse": "build", "collect": "build", "rt": "rt"})
+        files = memory.inputs(self.trained, None, self.rt, "ready-collect")
+        self.assertEqual(set(files), {"build", "rt"})
+        with self.assertRaises(ValueError):
+            memory.inputs(self.trained, None, self.rt, "ready-collect", self.build)
+        env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1",
+                   TNG_UPLOAD_TURN_WAKE="pulse")
+        del env["TNG_UPLOAD_REFILL_WAIT"]
+        row = dict(client="collect", binary_sha256="hash", verified=True, seed=42, request_seed=42,
+                   round=1, kind="torrentngd", runtime_overrides=env, turn_pulse=True, ramp_slow=False,
+                   overlap_refill=False, refill_wait=False, peer_owner=False, tcache_count=1,
+                   diagnostic=False, native_api=False, peer_cache_mib=None)
+        memory.check_row(row, "hash", 42)
+        for change in (dict(overlap_refill=True), dict(refill_wait=True), dict(turn_pulse=False),
+                       dict(runtime_overrides=dict(env, TNG_UPLOAD_REFILL_WAIT="overlap"))):
+            with self.assertRaises(ValueError):
+                memory.check_row({**row, **change}, "hash", 42)
+
     def test_refill_grid_keeps_one_executable_and_identifies_each_factor(self):
         arms = memory.treatments("refill-grid", "capped")
         self.assertEqual(list(arms), ["control", "pulse", "ramp", "both"])

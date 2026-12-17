@@ -853,6 +853,12 @@ class LocalComparisonTests(unittest.TestCase):
             self.assertEqual(batch, {**normal, "TNG_UPLOAD_TURN_WAKE": "batch"})
             launcher.launch(self.root, ["--version"], 8, turn_pulse=True)
             self.assertEqual(execute.call_args.args[2], {**normal, "TNG_UPLOAD_TURN_WAKE": "pulse"})
+            with patch.dict(os.environ, TNG_UPLOAD_REFILL_WAIT="overlap"):
+                launcher.launch(self.root, [], 8, turn_pulse=True, socket_refill=True)
+                overrides = execute.call_args.args[2]
+                self.assertNotIn("TNG_UPLOAD_REFILL_WAIT", overrides)
+                self.assertEqual(overrides["TNG_UPLOAD_TURN_WAKE"], "pulse")
+                self.assertEqual(os.environ["TNG_UPLOAD_REFILL_WAIT"], "overlap")
             with self.assertRaises(ValueError):
                 launcher.launch(self.root, [], 8, turn_batch=True, turn_pulse=True)
             self.assertEqual((batch["TNG_STORAGE_SCATTER_READS"], batch["TNG_UPLOAD_RCVLOWAT"]), ("8", "8"))
@@ -987,6 +993,9 @@ class LocalComparisonTests(unittest.TestCase):
         arms = dict(label="pulse", exe="daemon", case=17, tuned=True, turn_pulse=True, group_blocks=8)
         opts = compare.client_options(**arms)
         self.assertEqual(opts[2:4], ["--turn-pulse", "pulse"])
+        collect = compare.client_options(**arms, socket_refill=True)
+        i = opts.index("--overlap-refill")
+        self.assertEqual(collect, opts[:i] + opts[i+2:])
         self.assertNotIn("--next-turn", opts)
         for change in (dict(label="rt"), dict(tuned=False), dict(turn_round=True),
                        dict(turn_deadline=True), dict(turn_batch=True)):

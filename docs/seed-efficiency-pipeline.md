@@ -625,6 +625,21 @@ hits and lengthens it for an isolated hit of 4 ms or more. Check the
 worst receiver's p99, throughput and CPU per GiB together. A reduction
 in wakeups alone does not establish a CPU improvement.
 
+A second trial keeps the ordinary and pulse arms, adds rTorrent and
+replaces the archive with `collect`. This uses the same pulse deadline
+and eight-request receive threshold, with `TNG_UPLOAD_REFILL_WAIT`
+unset. On an eligible plaintext seed this lets the socket threshold
+complete, expire or yield to a control message before starting another
+read. Compare collect directly with pulse. Both use one executable.
+
+```sh
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-collect --rtorrent /usr/bin/rtorrent --device-counters \
+  --workload capped --output target/pulse-collect
+python3 scripts/run_compact_seed.py --group-blocks 8 --tcache-count 1 \
+  --turn-pulse --socket-refill target/current --version
+```
+
 The sweep report includes `cpu_sensitivity` for each workload and
 comparison. `total_ratio` divides the candidate's total process CPU
 nanoseconds by the comparison client's total for the same payload.
