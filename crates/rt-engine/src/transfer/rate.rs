@@ -1209,6 +1209,27 @@ impl RateTree {
             .min(single.saturating_add(31_250_000))
     }
 
+    /// If several peers are parked behind an unfunded turn, let the more
+    /// restrictive bucket accumulate up to 1/16 s of payload before waking
+    /// one successor. Leave headroom inside the 100 ms burst ceiling for
+    /// timer jitter. Only a hint: the next owner still competes for and
+    /// pays for its own prefix. No periodic timer and no advance grants.
+    pub(crate) fn next_pulse_funded_at(&self, torrent: TorrentKey, group: usize) -> Nanos {
+        let node = &self.torrents[&torrent];
+        let single = self.next_turn_funded_at(torrent, group);
+        if node.change_waiters < 2 || single <= self.global.last.max(node.bucket.last) {
+            return single;
+        }
+        let Some(rate) = self.global.limit.into_iter().chain(node.bucket.limit).min() else {
+            return single;
+        };
+        let target = rate / 16;
+        self.global
+            .funded_at(target, self.global.last)
+            .max(node.bucket.funded_at(target, node.bucket.last))
+            .clamp(single, single.saturating_add(62_500_000))
+    }
+
     /// Whether progress in `torrent` should notify parked fairness waiters.
     pub fn has_change_waiters(&self, torrent: TorrentKey) -> bool {
         self.torrents
@@ -1411,6 +1432,40 @@ mod tests {
                 .bucket
                 .refill(15_625_000);
             assert_eq!(tree.next_round_funded_at(p.torrent, 16), 15_625_000);
+        }
+    }
+
+    #[test]
+    fn pulse_uses_actual_credit_and_only_coalesces_competing_unfunded_turns() {
+        for (global, local) in [(16, 32), (32, 16), (16, 0)] {
+            let mut tree = RateTree::new(None, 0);
+            let p = peer(1, 0);
+            tree.add_torrent(p.torrent, None, 0);
+            tree.set_global_limit(Some(global << 20), 0);
+            tree.set_torrent_limit(p.torrent, Some(local << 20), 0);
+            tree.add_peer(p, 1);
+            for n in 1..=2 {
+                let q = peer(1, n as u32);
+                tree.add_peer(q, 1);
+                tree.set_waiting_for(q, WaitOwner::Demand(n), CHANGE_ONLY_WAKE);
+                let due = if n == 1 { 7_812_500 } else { 62_500_000 };
+                assert_eq!(tree.next_pulse_funded_at(p.torrent, 8), due);
+            }
+            assert_eq!(tree.global.credit, 0);
+            assert_eq!(tree.torrents[&p.torrent].bucket.credit, 0);
+            // Partial funding moves the absolute deadline by zero. A full
+            // narrow turn stays immediate even if a wide one would wait.
+            for now in [5_000_000, 7_812_500] {
+                tree.global.refill(now);
+                tree.torrents
+                    .get_mut(&p.torrent)
+                    .unwrap()
+                    .bucket
+                    .refill(now);
+                assert_eq!(tree.next_pulse_funded_at(p.torrent, 16), 62_500_000);
+            }
+            assert_eq!(tree.next_pulse_funded_at(p.torrent, 8), 7_812_500);
+            assert_eq!(tree.next_wake(), None);
         }
     }
 

@@ -118,13 +118,14 @@ impl GlobalNetworkBudget {
             turn_signals: (pace_upload_batches == UploadPacing::Auto
                 && matches!(
                     turn_wake.as_deref(),
-                    Ok("next" | "deadline" | "round" | "batch")
+                    Ok("next" | "deadline" | "round" | "batch" | "pulse")
                 ))
             .then(Mutex::default),
             turn_deadline: match turn_wake.as_deref() {
                 Ok("deadline") => Some(TurnTiming::Single),
                 Ok("round") => Some(TurnTiming::Round),
                 Ok("batch") => Some(TurnTiming::Batch),
+                Ok("pulse") => Some(TurnTiming::Pulse),
                 _ => None,
             },
             next_torrent: AtomicU64::new(1),
@@ -1048,6 +1049,7 @@ enum TurnTiming {
     Single,
     Round,
     Batch,
+    Pulse,
 }
 
 // One owner plus at most two already parked successors per pass.
@@ -1266,6 +1268,7 @@ impl HierarchicalRateService {
                 let hint = self.turn_deadline.map(|timing| {
                     let funded_at = |blocks| match timing {
                         TurnTiming::Single => tree.next_turn_funded_at(peer.torrent, blocks),
+                        TurnTiming::Pulse => tree.next_pulse_funded_at(peer.torrent, blocks),
                         TurnTiming::Round | TurnTiming::Batch => {
                             tree.next_round_funded_at(peer.torrent, blocks)
                         }
@@ -2218,7 +2221,8 @@ mod tests {
     async fn check_funding_handoff(width: usize) {
         use crate::upload_probe::UploadProbe;
         let batch = &([16384; 16])[..width];
-        for timing in [TurnTiming::Single, TurnTiming::Round] {
+        for timing in [TurnTiming::Single, TurnTiming::Round, TurnTiming::Pulse] {
+            let shared = timing != TurnTiming::Single;
             for event in ["deadline", "cancel", "unlimit", "refund", "remove"] {
                 let mut budget = GlobalNetworkBudget::new(4, None, None);
                 budget.pace_upload_batches = UploadPacing::Auto;
@@ -2240,7 +2244,7 @@ mod tests {
                 budget.register_transfer_peer(a);
                 budget.register_transfer_peer(b);
                 let c = rate_peer(torrent, 2);
-                if timing == TurnTiming::Round {
+                if shared {
                     budget.register_transfer_peer(c);
                 }
                 budget.set_upload_limit(Some(16 << 20));
@@ -2257,7 +2261,7 @@ mod tests {
                 assert!(futures::poll!(&mut first).is_pending());
                 assert!(futures::poll!(&mut next).is_pending());
                 let mut last = Box::pin(budget.acquire_upload_batch(c, batch, &cancel, 0));
-                if timing == TurnTiming::Round {
+                if shared {
                     assert!(futures::poll!(&mut last).is_pending());
                 }
                 let mut grant = first.await.unwrap().unwrap();
@@ -2287,7 +2291,7 @@ mod tests {
                 } else {
                     // Removing the cap restores ordinary batching. With a
                     // third waiter, fairness admits exactly one block.
-                    let expected = if event == "unlimit" && timing == TurnTiming::Round {
+                    let expected = if event == "unlimit" && shared {
                         16384
                     } else {
                         width as u64 * 16384
@@ -2296,8 +2300,12 @@ mod tests {
                     assert_eq!(probe.retries.load(Ordering::Relaxed), 1);
                 }
                 if event == "deadline" {
-                    let turns = if timing == TurnTiming::Round { 2 } else { 1 };
-                    let due = Duration::from_nanos(width as u64 * turns * 1_000_000_000 / 1024);
+                    let turns = if shared { 2 } else { 1 };
+                    let due = if timing == TurnTiming::Pulse {
+                        Duration::from_micros(62_500)
+                    } else {
+                        Duration::from_nanos(width as u64 * turns * 1_000_000_000 / 1024)
+                    };
                     // The first timer and this timer each round to Tokio ticks.
                     assert!(
                         now.elapsed().abs_diff(due) < Duration::from_millis(3),
