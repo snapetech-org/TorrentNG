@@ -27,6 +27,28 @@ import seed_phase_symbols as symbols
 
 
 class TransferProbes(unittest.TestCase):
+    def test_refill_cli_preserves_the_socket_receiver_for_each_policy(self):
+        receiver = refill.receive
+        self.assertTrue(callable(receiver))
+
+        def check_trial(options, _folder):
+            self.assertIs(refill.receive, receiver)
+            self.assertTrue(options.next_turn and options.turn_pulse)
+            self.assertEqual(options.rcvlowat, 8)
+            self.assertIs(options.gather_refill, flag == "--gather-refill")
+            self.assertIs(options.overlap_refill, flag == "--overlap-refill")
+            return {}
+
+        with tempfile.TemporaryDirectory() as path:
+            for flag in (None, "--gather-refill", "--overlap-refill"):
+                args = ["probe", sys.executable, path, "--rcvlowat", "8", "--turn-pulse"]
+                if flag:
+                    args.append(flag)
+                with patch.object(sys, "argv", args), patch("builtins.print"), patch.object(
+                        refill, "trial", side_effect=check_trial) as run:
+                    refill.main()
+                    run.assert_called_once()
+
     def test_split_refill_rejects_valid_bytes_from_unsent_half(self):
         sent = []
         peer = SimpleNamespace(sendall=sent.append)

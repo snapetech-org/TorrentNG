@@ -175,7 +175,7 @@ def trial(args, root):
             item["log"].close()
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--window-progress", action="store_true",
                         help="Batch seed progress at 1 MiB or 200 ms per peer")
@@ -200,10 +200,10 @@ if __name__ == "__main__":
                         help="Split each full window into two bursts with no trailing wake request")
     parser.add_argument("--scatter", type=int, choices=(4, 8, 16))
     parser.add_argument("--rcvlowat", type=int, choices=(4, 8, 16))
-    receive = parser.add_mutually_exclusive_group()
-    receive.add_argument("--overlap-refill", action="store_true",
+    refills = parser.add_mutually_exclusive_group()
+    refills.add_argument("--overlap-refill", action="store_true",
                          help="Keep paced upload work live while collecting replacement requests")
-    receive.add_argument("--gather-refill", action="store_true",
+    refills.add_argument("--gather-refill", action="store_true",
                          help="Allow one bounded extension for an empty or request-only TCP refill")
     options = parser.parse_args()
     if options.gather_refill and not options.rcvlowat:
@@ -214,3 +214,7 @@ if __name__ == "__main__":
         parser.error("Seed must be an unsigned 64-bit integer")
     with tempfile.TemporaryDirectory(dir=options.scratch) as folder:
         print(json.dumps(trial(options, Path(folder).resolve()), sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
