@@ -9238,6 +9238,30 @@ fn render_metrics_with_health(
             "Frame-pool byte cap for storage I/O",
             storage.cap_bytes(),
         );
+        let name = "torrentng_storage_frame_class_bytes";
+        metric_family_header(
+            &mut out,
+            name,
+            "gauge",
+            "Pooled vector charges by size and state, with independent lifetime peaks",
+        );
+        for usage in storage.class_usage() {
+            let size = usage.class_bytes.to_string();
+            for (state, bytes) in [
+                ("active", usage.active),
+                ("idle", usage.idle),
+                ("active_peak", usage.active_peak),
+                ("idle_peak", usage.idle_peak),
+            ] {
+                metric_sample_with_two_labels(
+                    &mut out,
+                    name,
+                    ("size", &size),
+                    ("state", state),
+                    bytes,
+                );
+            }
+        }
     }
     let utp = rt_utp::stats_snapshot();
     metric(
@@ -11513,6 +11537,18 @@ mod tests {
                 "torrentng_storage_frame_bytes_cap {}",
                 pool.cap_bytes()
             )));
+            assert_eq!(
+                rendered
+                    .matches("# TYPE torrentng_storage_frame_class_bytes gauge")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                rendered
+                    .matches("torrentng_storage_frame_class_bytes{size=")
+                    .count(),
+                20
+            );
             assert!(StorageRuntime::initialized().is_none());
             return;
         }

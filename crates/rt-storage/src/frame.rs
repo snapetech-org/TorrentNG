@@ -44,6 +44,12 @@ struct PoolInner {
     /// Free lists, one per size class, parallel to `SIZE_CLASSES`.
     free: [Vec<Vec<u8>>; SIZE_CLASSES.len()],
     retained_bytes: u64,
+    // Counts protected by the same lock as the free lists. No extra
+    // lock, timer or allocation per checkout. Anonymous, registered and
+    // oversize frames do not use these lists.
+    active: [u64; SIZE_CLASSES.len()],
+    active_peak: [u64; SIZE_CLASSES.len()],
+    idle_peak: [u64; SIZE_CLASSES.len()],
     #[cfg(target_os = "linux")]
     anonymous_scopes: usize,
     #[cfg(target_os = "linux")]
@@ -86,6 +92,17 @@ impl AnonymousPolicy {
             Self::AllOversize => FramePool::class_for(len).is_none(),
         }
     }
+}
+
+/// Class charges in bytes. Peaks are independent lifetime high-water
+/// marks, so summing them does not give the peak across all classes.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameClassUsage {
+    pub class_bytes: usize,
+    pub active: u64,
+    pub idle: u64,
+    pub active_peak: u64,
+    pub idle_peak: u64,
 }
 
 /// Process-wide bounded buffer pool. Cheap to clone (`Arc` inside).
@@ -197,6 +214,21 @@ impl FramePool {
     /// Bytes held in idle size-class buffers for reuse.
     pub fn retained_bytes(&self) -> u64 {
         self.lock_inner().retained_bytes
+    }
+
+    /// Snapshot the pooled vector classes together, without retaining the lock.
+    pub fn class_usage(&self) -> [FrameClassUsage; SIZE_CLASSES.len()] {
+        let inner = self.lock_inner();
+        std::array::from_fn(|i| {
+            let size = SIZE_CLASSES[i] as u64;
+            FrameClassUsage {
+                class_bytes: SIZE_CLASSES[i],
+                active: inner.active[i] * size,
+                idle: inner.free[i].len() as u64 * size,
+                active_peak: inner.active_peak[i] * size,
+                idle_peak: inner.idle_peak[i] * size,
+            }
+        })
     }
 
     /// Drop idle reusable buffers until at least `target_bytes` have been
@@ -374,6 +406,8 @@ impl FramePool {
         let (mut buf, reused) = match class {
             Some(ci) => {
                 let mut guard = self.lock_inner();
+                guard.active[ci] += 1;
+                guard.active_peak[ci] = guard.active_peak[ci].max(guard.active[ci]);
                 match guard.free[ci].pop() {
                     Some(buf) => {
                         guard.retained_bytes =
@@ -410,6 +444,8 @@ impl FramePool {
             // complete requested range before they become observable.
             debug_assert!(buf.len() >= SIZE_CLASSES[ci]);
             let mut guard = self.lock_inner();
+            // A poisoned pool may have reset its ancillary counts.
+            guard.active[ci] = guard.active[ci].saturating_sub(1);
             let retained = buf.capacity() as u64;
             let class_retention_limit = if SIZE_CLASSES[ci] > 256 * 1024 {
                 2
@@ -421,6 +457,7 @@ impl FramePool {
             {
                 guard.retained_bytes = guard.retained_bytes.saturating_add(retained);
                 guard.free[ci].push(buf);
+                guard.idle_peak[ci] = guard.idle_peak[ci].max(guard.free[ci].len() as u64);
             }
         }
         // Oversize buffers are simply dropped.

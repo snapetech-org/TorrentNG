@@ -2381,7 +2381,7 @@ enum UploadPayloadBatch {
     Packed {
         file_ordinal: usize,
         missed: bool,
-        data: bytes::Bytes,
+        data: rt_storage::scheduler::PeerScatter<bytes::Bytes>,
         _lease: MemoryLease,
         _read_permit: UploadReadPermit,
     },
@@ -2469,10 +2469,7 @@ impl UploadBatchCompletion {
                 let start = (self.requests[index].begin - self.requests[0].begin) as usize;
                 &data[start..start + self.requests[index].length as usize]
             }
-            UploadPayloadBatch::Packed { data, .. } => {
-                let size = MAX_BLOCK_SIZE as usize;
-                &data[index * size..(index + 1) * size]
-            }
+            UploadPayloadBatch::Packed { data, .. } => data.block(index, MAX_BLOCK_SIZE as usize),
             #[cfg(target_os = "linux")]
             UploadPayloadBatch::Retained { data, .. } => data.block(index),
             UploadPayloadBatch::Individual(blocks) => &blocks[index].data,

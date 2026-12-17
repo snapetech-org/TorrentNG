@@ -139,6 +139,7 @@ pub(super) struct Read {
     path: PathBuf,
     offsets: [u64; MAX_PEER_SCATTER_BLOCKS],
     count: usize,
+    pair_frames: bool,
     block_len: usize,
     started: Instant,
     #[cfg(target_os = "linux")]
@@ -153,16 +154,110 @@ pub(super) struct Read {
     submission: DiskSubmission,
 }
 
+/// A packed transfer may span two independently charged pool frames.
+/// Keep the ordinary representation inline. Neither backing can be
+/// recycled until the last slice has left the socket writer.
+#[derive(Debug)]
+pub enum PeerScatter<T> {
+    Single(T),
+    Pair(Box<[Frame; 2]>),
+}
+
+impl<T> PeerScatter<T> {
+    fn map_single<U>(self, f: impl FnOnce(T) -> U) -> PeerScatter<U> {
+        match self {
+            Self::Single(data) => PeerScatter::Single(f(data)),
+            Self::Pair(frames) => PeerScatter::Pair(frames),
+        }
+    }
+}
+
+impl PeerScatter<bytes::Bytes> {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Single(data) => data.len(),
+            Self::Pair(pair) => pair[0].len() + pair[1].len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Blocks always fall entirely within one frame.
+    pub fn block(&self, slot: usize, block_len: usize) -> &[u8] {
+        let start = slot * block_len;
+        let (data, offset) = match self {
+            Self::Single(data) => (data.as_ref(), start),
+            Self::Pair(pair) if start < pair[0].len() => (pair[0].as_slice(), start),
+            Self::Pair(pair) => (pair[1].as_slice(), start - pair[0].len()),
+        };
+        &data[offset..offset + block_len]
+    }
+}
+
+struct Destinations<'a>(&'a mut [u8], &'a mut [u8]);
+
+impl<'a> Destinations<'a> {
+    fn blocks(self, size: usize) -> impl Iterator<Item = &'a mut [u8]> {
+        self.0
+            .chunks_exact_mut(size)
+            .chain(self.1.chunks_exact_mut(size))
+    }
+}
+
+impl PeerScatter<Frame> {
+    fn acquire(pool: &crate::frame::FramePool, len: usize, pair: bool) -> Option<Self> {
+        const HALF: usize = AUTO_SCATTER_BLOCKS * MAX_BLOCK_BYTES;
+        if pair && len > HALF {
+            // A failed second reservation drops the first before returning.
+            let first = pool.try_acquire_for_overwrite(HALF)?;
+            let last = pool.try_acquire_for_overwrite(len - HALF)?;
+            Some(Self::Pair(Box::new([first, last])))
+        } else {
+            pool.try_acquire_for_overwrite(len).map(Self::Single)
+        }
+    }
+
+    fn destinations(&mut self) -> Destinations<'_> {
+        match self {
+            Self::Single(frame) => Destinations(frame.as_mut_slice(), &mut []),
+            Self::Pair(frames) => {
+                let [first, last] = frames.as_mut();
+                Destinations(first.as_mut_slice(), last.as_mut_slice())
+            }
+        }
+    }
+
+    fn record_charge(&self, submission: &mut DiskSubmission) {
+        let total = match self {
+            Self::Single(frame) => frame.charged_bytes(),
+            Self::Pair(frames) => frames[0].charged_bytes() + frames[1].charged_bytes(),
+        };
+        submission
+            .operation
+            .resource_credit
+            .include_frame_pool_charge(total);
+    }
+
+    fn mark_initialized(&mut self) {
+        match self {
+            Self::Single(frame) => frame.mark_initialized(),
+            Self::Pair(frames) => frames.iter_mut().for_each(Frame::mark_initialized),
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn probe_ranges(
-    bytes: &mut [u8],
+    bytes: Destinations<'_>,
     offsets: &[u64],
     block_len: usize,
     mut read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
 ) -> usize {
-    debug_assert_eq!(bytes.len(), offsets.len() * block_len);
+    debug_assert_eq!(bytes.0.len() + bytes.1.len(), offsets.len() * block_len);
     let mut done = 0;
-    for (block, &offset) in bytes.chunks_exact_mut(block_len).zip(offsets) {
+    for (block, &offset) in bytes.blocks(block_len).zip(offsets) {
         if !matches!(read(block, offset), Ok(n) if n == block_len) {
             break;
         }
@@ -184,16 +279,16 @@ struct WorkerProbe {
 
 #[cfg(target_os = "linux")]
 fn probe_worker(
-    bytes: &mut [u8],
+    bytes: Destinations<'_>,
     offsets: &[u64],
     block_len: usize,
     mut read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
     mut hint: impl FnMut(u64) -> bool,
 ) -> WorkerProbe {
-    debug_assert_eq!(bytes.len(), offsets.len() * block_len);
+    debug_assert_eq!(bytes.0.len() + bytes.1.len(), offsets.len() * block_len);
     debug_assert!(offsets.len() <= ReadyMask::BITS as usize);
     let mut probe = WorkerProbe::default();
-    for (i, (block, &offset)) in bytes.chunks_exact_mut(block_len).zip(offsets).enumerate() {
+    for (i, (block, &offset)) in bytes.blocks(block_len).zip(offsets).enumerate() {
         match read(block, offset) {
             Ok(n) if n == block_len => probe.ready |= 1 << i,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -255,12 +350,12 @@ impl AdvicePlan {
 #[cfg(target_os = "linux")]
 fn combine_pending(
     file: &File,
-    bytes: &mut [u8],
+    bytes: Destinations<'_>,
     offsets: &[u64],
     block_len: usize,
     mut ready: ReadyMask,
 ) -> ReadyMask {
-    debug_assert_eq!(bytes.len(), offsets.len() * block_len);
+    debug_assert_eq!(bytes.0.len() + bytes.1.len(), offsets.len() * block_len);
     let mut order = [(0u64, 0usize); MAX_PEER_SCATTER_BLOCKS];
     let mut n = 0;
     for (slot, &offset) in offsets.iter().enumerate() {
@@ -294,7 +389,13 @@ fn combine_pending(
         let mut mask: ReadyMask = 0;
         for (vector, &mut (_, slot)) in vectors.iter_mut().zip(run) {
             let offset = slot * block_len;
-            vector.iov_base = bytes[offset..offset + block_len].as_mut_ptr().cast();
+            let dst = if offset < bytes.0.len() {
+                &mut bytes.0[offset..offset + block_len]
+            } else {
+                let offset = offset - bytes.0.len();
+                &mut bytes.1[offset..offset + block_len]
+            };
+            vector.iov_base = dst.as_mut_ptr().cast();
             mask |= 1 << slot;
         }
         // SAFETY: each index occurs once, so these slices are disjoint.
@@ -319,7 +420,7 @@ impl Read {
         generation: u64,
         admitted: &mut bool,
         #[cfg(feature = "seed-diagnostics")] sample: &mut Option<probe::Sample>,
-    ) -> Option<StorageRead> {
+    ) -> Option<PeerScatter<StorageRead>> {
         let offsets = &self.offsets[..self.count];
         let end = offsets.iter().max()?.checked_add(self.block_len as u64)?;
         let recovery = !*admitted;
@@ -338,12 +439,15 @@ impl Read {
             })?;
         #[cfg(feature = "seed-diagnostics")]
         probe::advance(sample);
-        let mut frame =
-            global_frame_pool().try_acquire_for_overwrite(self.block_len * self.count)?;
+        let mut frame = PeerScatter::acquire(
+            global_frame_pool(),
+            self.block_len * self.count,
+            self.pair_frames,
+        )?;
         #[cfg(feature = "seed-diagnostics")]
         probe::advance(sample);
         let done = probe_ranges(
-            frame.as_mut_slice(),
+            frame.destinations(),
             offsets,
             self.block_len,
             |block, offset| preadv2_nowait(file.as_file(), block, offset),
@@ -369,7 +473,7 @@ impl Read {
         // Only bind the successful operation. On a miss a worker may need
         // to open a different descriptor. It inherits the existing permits.
         self.submission.retain_file(Arc::new(file));
-        self.submission.record_frame_pool_charge(&frame);
+        frame.record_charge(&mut self.submission);
         for &offset in offsets {
             self.submission.trace_dispatch_range(
                 "scattered_peer_read_nowait",
@@ -382,7 +486,7 @@ impl Read {
             );
         }
         self.complete(&mut frame);
-        Some(StorageRead::Frame(frame))
+        Some(frame.map_single(StorageRead::Frame))
     }
 
     // A late error still counts each completed positioned read, including
@@ -395,7 +499,7 @@ impl Read {
             .fetch_add((blocks * self.block_len) as u64, Ordering::Relaxed);
     }
 
-    fn complete(&self, frame: &mut Frame) {
+    fn complete(&self, frame: &mut PeerScatter<Frame>) {
         let counters = &self.submission._queued_bytes.counters;
         let index = class_index(IoClass::PeerRead);
         let total = self.count * self.block_len;
@@ -409,7 +513,7 @@ impl Read {
         record_latency_observations(&counters.read_latency_buckets, latency, self.count as u64);
     }
 
-    pub(super) fn execute(mut self) -> Result<(StorageRead, bool), StorageError> {
+    pub(super) fn execute(mut self) -> Result<(PeerScatter<StorageRead>, bool), StorageError> {
         // Begin on the disk thread, after queueing. Never subtract this
         // interval from the submitting peer's poll time.
         #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
@@ -435,12 +539,11 @@ impl Read {
                 )
             })
         });
-        let mut frame = global_frame_pool()
-            .try_acquire_for_overwrite(total)
+        let mut frame = PeerScatter::acquire(global_frame_pool(), total, self.pair_frames)
             .ok_or_else(|| StorageError::QueueFull {
                 mount: "scheduler-read-frame".to_string(),
             })?;
-        self.submission.record_frame_pool_charge(&frame);
+        frame.record_charge(&mut self.submission);
         #[cfg(target_os = "linux")]
         let counters = &self.submission._queued_bytes.counters;
         // Submit the whole funded group to the kernel before blocking on
@@ -477,7 +580,7 @@ impl Read {
             let merge = matches!(self.prefetch, Prefetch::Merge | Prefetch::Window);
             let mut plan = AdvicePlan::default();
             let result = probe_worker(
-                frame.as_mut_slice(),
+                frame.destinations(),
                 &self.offsets[..self.count],
                 self.block_len,
                 |block, offset| preadv2_nowait(file.as_file(), block, offset),
@@ -529,7 +632,7 @@ impl Read {
             let ready = if merge {
                 combine_pending(
                     file.as_file(),
-                    frame.as_mut_slice(),
+                    frame.destinations(),
                     &self.offsets[..self.count],
                     self.block_len,
                     result.ready,
@@ -570,8 +673,8 @@ impl Read {
         #[cfg(target_os = "linux")]
         let sample = (self.prefetch == Prefetch::Adaptive && !hint).then(Instant::now);
         for (i, (block, &offset)) in frame
-            .as_mut_slice()
-            .chunks_exact_mut(self.block_len)
+            .destinations()
+            .blocks(self.block_len)
             .zip(&self.offsets[..self.count])
             .enumerate()
         {
@@ -625,6 +728,9 @@ impl Read {
         #[cfg(target_os = "linux")]
         if let (Some(owner), Some(stamp)) = (self.retain, stamp) {
             if stamp.current(owner.epoch.load(Ordering::Acquire)) {
+                let PeerScatter::Single(frame) = frame else {
+                    unreachable!("retained groups require one backing")
+                };
                 let backing_bytes = frame.charged_bytes();
                 let data = frame.into_bytes();
                 let cached = peer_read_cache_store_parts(
@@ -647,10 +753,13 @@ impl Read {
                         result_len: total,
                     },
                 );
-                return Ok((StorageRead::Bytes(cached.unwrap_or(data)), missed));
+                return Ok((
+                    PeerScatter::Single(StorageRead::Bytes(cached.unwrap_or(data))),
+                    missed,
+                ));
             }
         }
-        Ok((StorageRead::Frame(frame), missed))
+        Ok((frame.map_single(StorageRead::Frame), missed))
     }
 }
 
@@ -728,6 +837,47 @@ impl MountScheduler {
         priority: IoRequestPriority,
         reused_regions: bool,
     ) -> Result<(StorageRead, bool), StorageError> {
+        let (data, missed) = self
+            .read_scatter_inner(path, offsets, block_len, priority, reused_regions, false)
+            .await?;
+        let PeerScatter::Single(data) = data else {
+            unreachable!("contiguous scatter requested")
+        };
+        Ok((data, missed))
+    }
+
+    /// Allow the socket writer to use two pool frames for one admission,
+    /// descriptor generation, readiness mask and worker submission.
+    pub async fn read_packed_peer_scatter(
+        &self,
+        path: &Path,
+        offsets: &[u64],
+        block_len: usize,
+        priority: IoRequestPriority,
+        reused_regions: bool,
+    ) -> Result<(PeerScatter<bytes::Bytes>, bool), StorageError> {
+        let (data, missed) = self
+            .read_scatter_inner(
+                path,
+                offsets,
+                block_len,
+                priority,
+                reused_regions,
+                self.pair_scatter_frames,
+            )
+            .await?;
+        Ok((data.map_single(StorageRead::into_bytes), missed))
+    }
+
+    async fn read_scatter_inner(
+        &self,
+        path: &Path,
+        offsets: &[u64],
+        block_len: usize,
+        priority: IoRequestPriority,
+        reused_regions: bool,
+        pair_frames: bool,
+    ) -> Result<(PeerScatter<StorageRead>, bool), StorageError> {
         #[cfg(not(target_os = "linux"))]
         let _ = reused_regions;
         if !(2..=self.peer_scatter_limit()).contains(&offsets.len())
@@ -766,14 +916,21 @@ impl MountScheduler {
         let mut admitted = self.warm_read.probe_scatter();
         #[cfg(target_os = "linux")]
         let demand = !priority.is_urgent() && self.scatter_prefetch == Prefetch::Demand;
+        let pair_frames =
+            pair_frames && block_len == MAX_BLOCK_BYTES && offsets.len() > AUTO_SCATTER_BLOCKS;
+        #[cfg(target_os = "linux")]
+        let retain = self.retain_group(path, offsets.len() * block_len);
+        #[cfg(target_os = "linux")]
+        let pair_frames = pair_frames && retain.is_none();
         let read = Read {
+            pair_frames,
             #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
             cpu: meter.clone(),
             path: normalized_key(path),
             pool: Arc::clone(&self.file_pool),
             offsets: positions,
             #[cfg(target_os = "linux")]
-            retain: self.retain_group(path, offsets.len() * block_len),
+            retain,
             #[cfg(target_os = "linux")]
             retry: if !admitted && demand {
                 self.warm_read
@@ -1039,6 +1196,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paired_scatter_shares_the_eight_block_pool_and_rolls_back_denial() {
+        use crate::frame::FramePool;
+        const HALF: usize = 128 * 1024;
+        let pool = FramePool::new((HALF * 2) as u64);
+        let usage = || {
+            pool.class_usage()
+                .into_iter()
+                .find(|c| c.class_bytes == HALF)
+                .unwrap()
+        };
+        let held = pool.try_acquire(HALF).unwrap();
+        assert!(PeerScatter::acquire(&pool, 2 * HALF, true).is_none());
+        assert_eq!(pool.in_use_bytes(), HALF as u64);
+        assert_eq!(usage().active, HALF as u64);
+        drop(held);
+        let pair = PeerScatter::acquire(&pool, 2 * HALF, true).unwrap();
+        assert_eq!(usage().active, (2 * HALF) as u64);
+        assert_eq!(usage().idle, 0);
+        drop(pair);
+        assert_eq!(pool.in_use_bytes(), 0);
+        assert_eq!(usage().active, 0);
+        assert_eq!(usage().active_peak, (2 * HALF) as u64);
+        assert_eq!(usage().idle_peak, (2 * HALF) as u64);
+        let single = PeerScatter::acquire(&pool, HALF, true).unwrap();
+        assert!(matches!(single, PeerScatter::Single(_)));
+        assert_eq!(usage().idle, HALF as u64);
+        assert_eq!(pool.retained_bytes(), HALF as u64);
+    }
+
+    #[test]
+    fn scatter_merge_across_two_frames_keeps_wire_slots() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        let data: Vec<u8> = (0..64).collect();
+        file.write_all(&data).unwrap();
+        let offsets: [u64; 16] = std::array::from_fn(|i| 4 * (15 - i) as u64);
+        let (mut first, mut second) = ([0; 32], [0; 32]);
+        let ready = combine_pending(&file, Destinations(&mut first, &mut second), &offsets, 4, 0);
+        assert_eq!(ready, u16::MAX);
+        for (slot, block) in first
+            .chunks_exact(4)
+            .chain(second.chunks_exact(4))
+            .enumerate()
+        {
+            let offset = offsets[slot] as usize;
+            assert_eq!(block, &data[offset..offset + 4]);
+        }
+    }
+
+    #[test]
     fn reuse_only_widens_full_eight_block_groups_after_recent_locality() {
         assert_eq!(Prefetch::new(Some("reuse"), None), Prefetch::Off);
         for n in 2..=MAX_PEER_SCATTER_BLOCKS {
@@ -1084,23 +1291,33 @@ mod tests {
         ] {
             let mut frame = [0u8; 12];
             let mut calls = vec![];
-            let done = probe_ranges(&mut frame, &[12, 0, 4], 4, |block, offset| {
-                calls.push(offset);
-                if offset == 0 {
-                    return miss.map_err(io::Error::from);
-                }
-                block.fill(offset as u8);
-                Ok(block.len())
-            });
+            let done = probe_ranges(
+                Destinations(&mut frame, &mut []),
+                &[12, 0, 4],
+                4,
+                |block, offset| {
+                    calls.push(offset);
+                    if offset == 0 {
+                        return miss.map_err(io::Error::from);
+                    }
+                    block.fill(offset as u8);
+                    Ok(block.len())
+                },
+            );
             assert_eq!(done, 1);
             assert_eq!(calls, [12, 0]);
             assert_eq!(frame, [12, 12, 12, 12, 0, 0, 0, 0, 0, 0, 0, 0]);
         }
         let mut frame = [0u8; 12];
-        let done = probe_ranges(&mut frame, &[12, 0, 4], 4, |block, offset| {
-            block.fill(offset as u8);
-            Ok(block.len())
-        });
+        let done = probe_ranges(
+            Destinations(&mut frame, &mut []),
+            &[12, 0, 4],
+            4,
+            |block, offset| {
+                block.fill(offset as u8);
+                Ok(block.len())
+            },
+        );
         assert_eq!(done, 3);
         assert_eq!(frame, [12, 12, 12, 12, 0, 0, 0, 0, 4, 4, 4, 4]);
     }
@@ -1182,12 +1399,21 @@ mod worker_tests {
         file.write_all(b"aaaabbbbccccddddeeeeffffgggghhhh").unwrap();
         let mut bytes = [b'_'; 32];
         let offsets = [20, 8, 16, 0, 4, 28, 12, 20];
-        let mask = combine_pending(&file, &mut bytes, &offsets, 4, 1 << 1);
+        let mask = combine_pending(
+            &file,
+            Destinations(&mut bytes, &mut []),
+            &offsets,
+            4,
+            1 << 1,
+        );
         // 0 and 4 form one run, 12 through 20 another. The duplicate
         // at 20 and the isolated block at 28 still need exact reads.
         assert_eq!(mask, 0b0101_1111);
         assert_eq!(&bytes, b"ffff____eeeeaaaabbbb____dddd____");
-        assert_eq!(combine_pending(&file, &mut bytes, &offsets, 4, 255), 255);
+        assert_eq!(
+            combine_pending(&file, Destinations(&mut bytes, &mut []), &offsets, 4, 255),
+            255
+        );
     }
 
     #[test]
@@ -1201,7 +1427,7 @@ mod worker_tests {
         let offsets: [u64; 16] = std::array::from_fn(|i| 4 * (15 - i) as u64);
         let mut frame = [0; 64];
         let result = probe_worker(
-            &mut frame,
+            Destinations(&mut frame, &mut []),
             &offsets,
             4,
             |block, offset| {
@@ -1217,7 +1443,13 @@ mod worker_tests {
         assert_eq!(result.ready, 0x80ff);
         assert_eq!((result.missing, result.issued), (7, 7));
         assert_eq!(
-            combine_pending(&file, &mut frame, &offsets, 4, result.ready),
+            combine_pending(
+                &file,
+                Destinations(&mut frame, &mut []),
+                &offsets,
+                4,
+                result.ready
+            ),
             0xffff
         );
         for (i, block) in frame.as_chunks::<4>().0.iter().enumerate() {
@@ -1237,9 +1469,15 @@ mod worker_tests {
         file.write_all(b"aaaabbbbccccdd").unwrap();
         let mut bytes = [0; 16];
         let offsets = [12, 4, 8, 0];
-        assert_eq!(combine_pending(&file, &mut bytes, &offsets, 4, 0), 0);
+        assert_eq!(
+            combine_pending(&file, Destinations(&mut bytes, &mut []), &offsets, 4, 0),
+            0
+        );
         file.write_all(b"dd").unwrap();
-        assert_eq!(combine_pending(&file, &mut bytes, &offsets, 4, 0), 15);
+        assert_eq!(
+            combine_pending(&file, Destinations(&mut bytes, &mut []), &offsets, 4, 0),
+            15
+        );
         assert_eq!(&bytes, b"ddddbbbbccccaaaa");
     }
 
@@ -1291,7 +1529,7 @@ mod worker_tests {
         let mut data = [0; 32];
         let mut hints = Vec::new();
         let probe = probe_worker(
-            &mut data,
+            Destinations(&mut data, &mut []),
             &[12, 0, 8, 16, 4, 20, 24, 28],
             4,
             |out, offset| {
@@ -1317,7 +1555,7 @@ mod worker_tests {
         for short in [true, false] {
             let mut data = [0; 12];
             let probe = probe_worker(
-                &mut data,
+                Destinations(&mut data, &mut []),
                 &[4, 0, 8],
                 4,
                 |out, offset| match offset {

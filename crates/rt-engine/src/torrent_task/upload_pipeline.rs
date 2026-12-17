@@ -495,7 +495,7 @@ pub(super) async fn read_upload_batch_blocks(
                 _read_permit: read_permits,
             });
         }
-        let scatter = upload.storage.read_peer_scatter_observed(
+        let scatter = upload.storage.read_packed_peer_scatter(
             &path,
             &offsets[..specs.len()],
             MAX_BLOCK_SIZE as usize,
@@ -512,7 +512,7 @@ pub(super) async fn read_upload_batch_blocks(
         return Ok(UploadPayloadBatch::Packed {
             file_ordinal: first_span.file_ordinal,
             missed,
-            data: data.into_bytes(),
+            data,
             _lease: lease,
             _read_permit: read_permits,
         });

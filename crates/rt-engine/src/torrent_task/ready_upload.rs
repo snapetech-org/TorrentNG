@@ -95,7 +95,11 @@ pub(super) fn try_group(
     cursor: &mut UploadWriteCursor,
     _probe: Option<&crate::upload_probe::UploadProbe>,
 ) -> io::Result<Prefix> {
-    let Ok(UploadPayloadBatch::Packed { data, .. }) = &batch.result else {
+    let Ok(UploadPayloadBatch::Packed {
+        data: rt_storage::scheduler::PeerScatter::Single(data),
+        ..
+    }) = &batch.result
+    else {
         return Ok(Prefix::default());
     };
     if batch.admitted != UPLOAD_GROUP_BLOCKS

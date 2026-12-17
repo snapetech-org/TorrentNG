@@ -1229,6 +1229,7 @@ impl FileSyncFenceRegistry {
 #[derive(Debug, Clone)]
 pub struct MountScheduler {
     peer_scatter_limit: scatter::Limit,
+    pair_scatter_frames: bool,
     #[cfg(target_os = "linux")]
     scatter_prefetch: scatter::Prefetch,
     #[cfg(target_os = "linux")]
@@ -2272,7 +2273,7 @@ mod scatter;
 pub mod upload_cpu;
 #[cfg(target_os = "linux")]
 pub use scatter::RetainedPeerGroup;
-pub use scatter::MAX_PEER_SCATTER_BLOCKS;
+pub use scatter::{PeerScatter, MAX_PEER_SCATTER_BLOCKS};
 
 struct PreparedPread {
     #[cfg(target_os = "linux")]
@@ -2300,7 +2301,7 @@ enum PreadPreparation {
     #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
     Mapped(Option<crate::mapped_upload::MappedUploadRead>),
     Complete(StorageRead),
-    Scatter(StorageRead, bool),
+    Scatter(PeerScatter<StorageRead>, bool),
     /// Only a contended cache miss allocates this continuation. Never block
     /// a disk worker waiting for a device slot held by another worker job.
     AwaitDevice(Box<DeferredPread>),
@@ -4281,6 +4282,8 @@ impl MountScheduler {
         }
 
         MountScheduler {
+            pair_scatter_frames: std::env::var("TNG_STORAGE_SCATTER_FRAMES").as_deref()
+                == Ok("pair"),
             peer_scatter_limit: scatter::limit(
                 &profile,
                 topology.as_ref(),
@@ -11489,10 +11492,36 @@ mod tests {
         }
         assert_eq!(frame.len(), data.len());
         drop(frame);
+        scheduler.pair_scatter_frames = true;
+        for width in 8..=16 {
+            let (packed, _) = scheduler
+                .read_packed_peer_scatter(&path, &offsets[..width], 16384, priority, false)
+                .await
+                .unwrap();
+            assert_eq!(matches!(packed, PeerScatter::Pair(_)), width > 8);
+            assert_eq!(packed.len(), width * 16384);
+            for (slot, &offset) in offsets[..width].iter().enumerate() {
+                let i = offset as usize;
+                assert_eq!(packed.block(slot, 16384), &data[i..i + 16384]);
+            }
+        }
+        // Contiguous callers always receive a single buffer, even in pair mode.
+        assert_eq!(
+            scheduler
+                .read_peer_scatter(&path, &offsets, 16384, priority)
+                .await
+                .unwrap()
+                .len(),
+            data.len()
+        );
         let mut invalid = offsets;
         invalid[15] = data.len() as u64;
         assert!(scheduler
             .read_peer_scatter(&path, &invalid, 16384, priority)
+            .await
+            .is_err());
+        assert!(scheduler
+            .read_packed_peer_scatter(&path, &invalid, 16384, priority, false)
             .await
             .is_err());
         assert_storage_admission_released(&scheduler);
