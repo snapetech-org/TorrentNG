@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import compare_seed_memory as memory
 import native_seed_pgo as pgo
 import seed_efficiency_tools as tools
 
@@ -245,6 +246,83 @@ class QualificationTests(unittest.TestCase):
                 with self.assertRaises(ValueError): pgo.validate_profile(profile)
             with patch.object(pgo, "source_digest", return_value="different"):
                 with self.assertRaises(ValueError): pgo.validate_profile(profile)
+
+
+class MemoryComparisonTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.build = root / "orig"
+        self.trained = root / "trained"
+        self.rt = root / "rtorrent"
+        self.rt.write_bytes(b"rtorrent")
+        for owner, folder in enumerate((self.build, self.trained)):
+            folder.mkdir()
+            (folder / "ordinary").write_bytes(b"same")
+            (folder / "torrentngd").write_bytes(folder.name.encode())
+            (folder / "function-order.txt").write_text(folder.name)
+            order = tools.sha256(folder / "function-order.txt")
+            program = tools.sha256(folder / "torrentngd")
+            ordinary = tools.sha256(folder / "ordinary")
+            training = [{"peers": 1}, {"peers": 2, "upload_limit": 4096}]
+            if owner:
+                training[1]["environment"] = {"TNG_UPLOAD_PEER_OWNER": "1"}
+            (folder / "manifest.json").write_text(json.dumps(dict(
+                format="torrentng-compact-seed-v1", link="ordered-relr", workspace_digest="src",
+                ordinary_sha256=ordinary, sha256=program, rustc="same", train_peer_owner=bool(owner))))
+            (folder / "comparison.json").write_text(json.dumps({
+                "format": "torrentng-layout-comparison-v1", "ordinary_sha256": ordinary,
+                "ordered-relr_sha256": program, "required_planner_sha256": "planner",
+                "planner_order_sha256": order, "selected_sha256": order}))
+            (folder / "function-order.txt.manifest.json").write_text(json.dumps(dict(
+                format="torrentng-exact-layout-v1", input_binary_sha256="planner",
+                order_sha256=order, partitions=[{"symbols_sha256": "a"}], training=training)))
+
+    def test_isolates_cache_and_scheduler_on_the_exact_same_file(self):
+        self.assertEqual(set(memory.inputs(self.build, self.trained, self.rt, "layout")),
+                         {"build", "trained", "rt"})
+        self.assertEqual(set(memory.inputs(self.build, None, None, "cache")), {"build"})
+        self.assertEqual(memory.treatments("cache", "warm"), {"selective": "build", "lean": "build"})
+        self.assertEqual(memory.treatments("confirmation", "capped"),
+                         dict(selective="trained", lean="trained", small="trained", rt="rt"))
+        self.assertEqual(memory.treatments("confirmation", "warm"),
+                         dict(selective="trained", lean="trained", original="build", rt="rt"))
+        with self.assertRaises(ValueError):
+            memory.inputs(self.build, None, self.rt, "cache")
+
+    def test_rejects_wrong_training_flag_and_unmatched_workload(self):
+        path = self.trained / "function-order.txt.manifest.json"
+        original = json.loads(path.read_text())
+        for key, value in (("environment", {}), ("peers", 5), ("upload_limit", 0)):
+            profile = copy.deepcopy(original)
+            profile["training"][1][key] = value
+            path.write_text(json.dumps(profile))
+            with self.assertRaises(ValueError):
+                memory.inputs(self.build, self.trained, self.rt, "layout")
+
+    def test_rejects_source_and_order_drift(self):
+        path = self.trained / "manifest.json"
+        original = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(original, workspace_digest="changed")))
+        with self.assertRaisesRegex(ValueError, "matched code"):
+            memory.inputs(self.build, self.trained, self.rt, "confirmation")
+        path.write_text(json.dumps(original))
+        (self.trained / "function-order.txt").write_text("modified")
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            memory.inputs(self.build, self.trained, self.rt, "layout")
+
+    def test_rejects_hidden_ownership_or_allocator_changes(self):
+        env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1")
+        row = dict(client="lean", binary_sha256="hash", verified=True, seed=42, request_seed=43,
+                   round=2, kind="torrentngd", runtime_overrides=env, peer_owner=False, tcache_count=1,
+                   diagnostic=False, native_api=False, peer_cache_mib=None)
+        memory.check_row(row, "hash", 42)
+        for field, value in (("runtime_overrides", dict(env, TNG_UPLOAD_PEER_OWNER="1")),
+                             ("peer_owner", True), ("tcache_count", 0), ("diagnostic", True),
+                             ("verified", False), ("request_seed", 42), ("binary_sha256", "other")):
+            with self.assertRaises(ValueError):
+                memory.check_row(dict(row, **{field: value}), "hash", 42)
 
 
 if __name__ == "__main__":

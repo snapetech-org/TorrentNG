@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Separate code layout, glibc thread caching and peer scheduling on Linux."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from compare_compact_seed import (CASES, SWEEP, aggregate_cpu, check_refill_order,
+                                  client_options, cpu_sets, warm_read_overruns)
+from native_seed_recheck import private_executable
+from run_compact_seed import check_build, require_packed, seed_profile
+from seed_efficiency_tools import sha256
+from seed_sweep_report import report
+
+
+ROUNDS = 4
+SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000}
+OWNER = {"owner", "trained", "small"}
+SMALL = {"small", "lean"}
+
+
+def treatments(mode, workload):
+    """Values identify executable copies. Reuse the same inode for runtime changes."""
+    if mode == "cache":
+        return {"selective": "build", "lean": "build"}
+    if mode == "confirmation":
+        extra = {"small": "trained"} if workload == "capped" else {"original": "build"}
+        return {"selective": "trained", "lean": "trained", **extra, "rt": "rt"}
+    if mode == "layout":
+        return {"owner": "build", "trained": "trained", "small": "trained", "rt": "rt"}
+    raise ValueError("Unknown comparison")
+
+
+def layout(folder, owner):
+    paths, manifest = check_build(folder)
+    require_packed(manifest)
+    record = json.loads((folder / "comparison.json").read_text())
+    profile = json.loads((folder / "function-order.txt.manifest.json").read_text())
+    order = sha256(folder / "function-order.txt")
+    if (profile["format"] != "torrentng-exact-layout-v1"
+            or record["format"] != "torrentng-layout-comparison-v1"
+            or manifest.get("train_peer_owner", False) is not owner
+            or manifest["ordinary_sha256"] != record["ordinary_sha256"]
+            or manifest["sha256"] != record["ordered-relr_sha256"]
+            or profile["input_binary_sha256"] != record["required_planner_sha256"]
+            or order != profile["order_sha256"] or order != record["planner_order_sha256"]
+            or order != record["selected_sha256"]):
+        raise ValueError("Inconsistent compact layout provenance")
+    # Normalize only the treatment. Compare the remaining training recipes exactly.
+    capped = 0
+    for entry in profile["training"]:
+        eligible = entry["peers"] > 1 and entry.get("upload_limit", 0) > 0
+        capped += int(eligible)
+        env = entry.setdefault("environment", {})
+        if owner and eligible:
+            if env.pop("TNG_UPLOAD_PEER_OWNER", None) != "1":
+                raise ValueError("Missing peer owner training")
+        elif "TNG_UPLOAD_PEER_OWNER" in env:
+            raise ValueError("Unexpected peer owner training")
+    if not capped:
+        raise ValueError("Missing capped multi-peer training")
+    identity = {field: manifest[field] for field in ("workspace_digest", "ordinary_sha256", "rustc")}
+    identity.update(planner=profile["input_binary_sha256"], training=profile["training"],
+                    parts=[part["symbols_sha256"] for part in profile["partitions"]])
+    return paths["compact"], manifest["sha256"], identity
+
+
+def inputs(build, trained, rtorrent, mode):
+    original, digest, identity = layout(build, False)
+    files = {"build": (original, digest)}
+    if mode == "cache":
+        if trained or rtorrent:
+            raise ValueError("The allocator control uses only the original build")
+        return files
+    if not trained or not rtorrent:
+        raise ValueError("Pass --trained and --rtorrent for this comparison")
+    alternate, packed, other = layout(trained, True)
+    if identity != other or digest == packed:
+        raise ValueError("Expected distinct layouts from matched code, planner and training")
+    files.update(trained=(alternate, packed), rt=(rtorrent.resolve(strict=True), sha256(rtorrent)))
+    return files
+
+
+def check_row(row, expected_hash, seed):
+    label = row["client"]
+    env = {} if label == "rt" else seed_profile(8)[1]
+    if label in OWNER:
+        env["TNG_UPLOAD_PEER_OWNER"] = "1"
+    if label in SMALL:
+        env["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=1"
+    if (row["binary_sha256"] != expected_hash or row["verified"] is not True
+            or row["seed"] != seed or row["request_seed"] != seed + row["round"] - 1
+            or row["kind"] != ("rtorrent" if label == "rt" else "torrentngd")
+            or row["runtime_overrides"] != env or row["peer_owner"] is not (label in OWNER)
+            or row["tcache_count"] != (1 if label in SMALL else None)
+            or row["diagnostic"] or row["native_api"] or row["peer_cache_mib"] is not None):
+        raise ValueError(f"Unexpected binary, seed, profile or payload for {label}")
+
+
+def compare(opts):
+    sources = inputs(opts.build, opts.trained, opts.rtorrent, opts.mode)
+    mapping = treatments(opts.mode, opts.workload)
+    case = CASES[opts.workload]
+    seed = opts.seed if opts.seed is not None else SEEDS[opts.mode] + case
+    if not 0 <= seed <= 2**64 - ROUNDS:
+        raise ValueError("Choose a seed with room for four request sequences")
+    client_cpus, receiver = cpu_sets(os.sched_getaffinity(0))
+    out = opts.output.resolve()
+    out.mkdir(parents=True, exist_ok=False, mode=0o700)
+    raw = out / "raw.jsonl"
+    args = ["taskset", "-c", receiver, sys.executable, str(SWEEP),
+            "--output", str(raw), "--case", str(case), "--repeats", str(ROUNDS),
+            "--seed", str(seed), "--client-cpus", client_cpus, "--os-counters",
+            "--thread-costs", "--request-timings", "--cpu-steal", "--vary-requests",
+            "--balanced-pairs"]
+    if opts.device_counters:
+        args.append("--device-counters")
+    if opts.workload == "warm":
+        args.extend(["--read-checkpoint-mib", "4"])
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        arms = {}
+        for slot in dict.fromkeys(mapping.values()):
+            folder = Path(tmp) / slot
+            folder.mkdir()
+            source, digest = sources[slot]
+            exe, copied = private_executable(source, folder, "4k")
+            if copied != digest:
+                raise ValueError("Executable changed before the comparison")
+            arms[slot] = exe
+        for label, slot in mapping.items():
+            args.extend(client_options(label, arms[slot], case, label != "rt", group_blocks=8))
+            if label in OWNER:
+                args.extend(["--peer-owner", label])
+            if label != "rt" and opts.workload != "warm":
+                args.extend(["--text-reclaim", label])
+            if label in SMALL:
+                args.extend(["--tcache-count", f"{label}=1"])
+        subprocess.run(args, check=True)
+        if any(sha256(exe) != sources[slot][1] for slot, exe in arms.items()):
+            raise ValueError("Executable changed during the comparison")
+
+    rows = [json.loads(line) for line in raw.read_text().splitlines()]
+    check_refill_order(rows, list(mapping), ROUNDS, seed + case)
+    for row in rows:
+        check_row(row, sources[mapping[row["client"]]][1], seed)
+    candidate = "trained" if opts.mode == "layout" else "lean"
+    result = report(rows, candidate, list(mapping), ROUNDS, [case])
+    result.update(mode=opts.mode, executables=mapping, seed=seed,
+                  sha256={slot: digest for slot, (_, digest) in sources.items()},
+                  aggregate_cpu_s_gib=aggregate_cpu(rows, mapping),
+                  warm_read_overruns=warm_read_overruns(rows))
+    (out / "results.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path, help="Compact build trained without peer ownership")
+    parser.add_argument("--trained", type=Path, help="Matched build trained with --train-peer-owner")
+    parser.add_argument("--rtorrent", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--workload", choices=("capped", "warm"), default="capped")
+    parser.add_argument("--mode", choices=SEEDS, default="layout")
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--device-counters", action="store_true")
+    opts = parser.parse_args()
+    if sys.platform != "linux":
+        parser.error("This comparison requires Linux")
+    try:
+        result = compare(opts)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result["aggregate_cpu_s_gib"], indent=2))
+    if result["warm_read_overruns"]:
+        print("Storage reads exceeded payload in an initially warm transfer. See results.json.",
+              file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

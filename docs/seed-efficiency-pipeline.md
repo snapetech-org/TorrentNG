@@ -433,6 +433,43 @@ layout. The flag changes training and leaves the daemon's default
 scheduler unchanged. Enable `--peer-owner` explicitly for both
 executables when measuring the effect of the new order.
 
+### Verify the memory gain with independent peer tasks
+
+`compare_seed_memory.py` checks the two packed executables against
+their build and training records. The two inputs must share the Rust
+source digest, ordinary executable, compiler, planner, symbol partitions
+and training recipe apart from peer ownership. Use a new output directory
+for each command. All cases use groups of eight blocks, four balanced
+rounds and the same file for all treatments of each executable.
+
+```sh
+python3 scripts/compare_seed_memory.py build --trained trained --mode layout \
+    --rtorrent /usr/bin/rtorrent --workload capped --device-counters \
+    --output /var/tmp/seed-layout-cap
+python3 scripts/compare_seed_memory.py build --mode cache --workload warm \
+    --device-counters --output /var/tmp/seed-cache-warm
+python3 scripts/compare_seed_memory.py build --trained trained --mode confirmation \
+    --rtorrent /usr/bin/rtorrent --workload capped --device-counters \
+    --output /var/tmp/seed-confirm-cap
+```
+
+Repeat with the other workload and a fresh path. The default seeds are
+1628000, 1629000 and 1630000 plus 17 for capped or 12 for warm. Use
+`--seed` for a new fixture. Review the raw observations in `raw.jsonl`
+and the aggregate CPU costs and read warnings in `results.json`.
+
+- In `layout`, compare `owner` on the original layout with `trained` on
+  the new layout. Both request the owner. The third arm, `small`, uses
+  the same new file and limits the glibc thread cache to one allocation
+  per size class.
+- In `cache`, `selective` and `lean` both use independent tasks and the
+  original layout. Only `lean` limits the cache. This is a two-arm test.
+- In `confirmation`, repeat that pair on the new layout alongside
+  rTorrent. The fourth arm is `small` under a cap or the original
+  layout with independent tasks and the normal cache when warm.
+  Compare `lean` with `small` to isolate scheduling under the cap.
+  Compare `selective` with `original` to isolate layout when warm.
+
 ### Test a gradual pause after successful cache reads
 
 Use `--hybrid-nowait LABEL --demand-prefetch LABEL --ramp-slow LABEL`
