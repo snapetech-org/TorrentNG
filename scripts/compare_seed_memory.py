@@ -21,13 +21,17 @@ READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
          "ready-reclaim": 1716000, "ready-image": 1718000, "ready-combined": 1719000,
          "ready-pulse": 1722000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
-SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, **READY}
+SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, "refill-grid": 1723000, **READY}
 OWNER = {"owner", "trained", "small"}
-SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", "pulse"}
+SMALL = {"small", "lean", "control", "write", "turn", "reference", "reclaim", "image", "combined", "pulse", "ramp", "both"}
+PULSE = {"pulse", "both"}
+RAMP = {"ramp", "both"}
 
 
 def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
+    if mode == "refill-grid":
+        return dict.fromkeys(("control", "pulse", "ramp", "both"), "build")
     if mode == "ready-screen":
         return {"control": "build", "write": "build", "turn": "build", "rt": "rt"}
     if mode == "ready-combined":
@@ -80,6 +84,11 @@ def layout(folder, owner):
 
 
 def inputs(build, trained, rtorrent, mode, reference=None):
+    if mode == "refill-grid":
+        if trained or rtorrent or reference:
+            raise ValueError("The refill grid needs only one owner-trained compact build")
+        current, digest, _ = layout(build, True)
+        return {"build": (current, digest)}
     if mode in READY:
         confirm = mode != "ready-screen"
         if trained or not rtorrent or bool(reference) != confirm:
@@ -114,7 +123,9 @@ def inputs(build, trained, rtorrent, mode, reference=None):
 def check_row(row, expected_hash, seed):
     label = row["client"]
     env = {} if label == "rt" else seed_profile(8)[1]
-    if label == "pulse":
+    if label in RAMP:
+        env["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
+    if label in PULSE:
         env["TNG_UPLOAD_TURN_WAKE"] = "pulse"
     if label in OWNER:
         env["TNG_UPLOAD_PEER_OWNER"] = "1"
@@ -128,7 +139,8 @@ def check_row(row, expected_hash, seed):
     ready = "turn" if label == "combined" else label if label in ("turn", "write") else None
     if ready:
         env["TNG_UPLOAD_READY"] = ready
-    if (row.get("turn_pulse", False) is not (label == "pulse")
+    if (row.get("turn_pulse", False) is not (label in PULSE)
+            or row.get("ramp_slow", False) is not (label in RAMP)
             or row.get("ready_path") != ready or row.get("seed_reclaim", False) is not (label == "reclaim")
             or row.get("image_reclaim", False) is not image
             or row["binary_sha256"] != expected_hash or row["verified"] is not True
@@ -172,7 +184,7 @@ def compare(opts):
             arms[slot] = exe
         for label, slot in mapping.items():
             args.extend(client_options(label, arms[slot], case, label != "rt", group_blocks=8,
-                                       turn_pulse=label == "pulse"))
+                                       turn_pulse=label in PULSE, ramp_slow=label in RAMP))
             if label == "reclaim":
                 args.extend(["--seed-reclaim", label])
             if label in ("image", "combined"):
@@ -196,6 +208,8 @@ def compare(opts):
     for row in rows:
         check_row(row, sources[mapping[row["client"]]][1], seed)
     candidate = "trained" if opts.mode == "layout" else "lean"
+    if opts.mode == "refill-grid":
+        candidate = "both"
     if opts.mode in READY:
         candidate = "turn" if opts.mode == "ready-screen" else opts.mode.removeprefix("ready-")
     result = report(rows, candidate, list(mapping), ROUNDS, [case])
@@ -212,7 +226,7 @@ def compare(opts):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("build", type=Path, help="Use --train-peer-owner only for ready modes")
+    parser.add_argument("build", type=Path, help="Use --train-peer-owner for ready modes and refill-grid")
     parser.add_argument("--trained", type=Path, help="Matched build trained with --train-peer-owner")
     parser.add_argument("--reference", type=Path, help="Previous owner-trained build in ready confirmations")
     parser.add_argument("--rtorrent", type=Path)

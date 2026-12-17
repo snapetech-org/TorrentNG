@@ -342,6 +342,29 @@ class MemoryComparisonTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             memory.inputs(self.build, None, self.rt, "ready-screen")
 
+    def test_refill_grid_keeps_one_executable_and_identifies_each_factor(self):
+        arms = memory.treatments("refill-grid", "capped")
+        self.assertEqual(list(arms), ["control", "pulse", "ramp", "both"])
+        self.assertEqual(set(arms.values()), {"build"})
+        self.assertEqual(set(memory.inputs(self.trained, None, None, "refill-grid")), {"build"})
+        with self.assertRaises(ValueError):
+            memory.inputs(self.trained, None, self.rt, "refill-grid")
+        for label in arms:
+            pulse, ramp = label in ("pulse", "both"), label in ("ramp", "both")
+            env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1")
+            if pulse:
+                env["TNG_UPLOAD_TURN_WAKE"] = "pulse"
+            if ramp:
+                env["TNG_STORAGE_PEER_READ_NOWAIT"] = "hybrid-ramp"
+            row = dict(client=label, binary_sha256="hash", verified=True, seed=42, request_seed=42,
+                       round=1, kind="torrentngd", runtime_overrides=env, turn_pulse=pulse, ramp_slow=ramp,
+                       peer_owner=False, tcache_count=1, diagnostic=False, native_api=False, peer_cache_mib=None)
+            memory.check_row(row, "hash", 42)
+            for mutation in (dict(turn_pulse=not pulse), dict(ramp_slow=not ramp),
+                             dict(runtime_overrides=dict(env, TNG_STORAGE_PEER_READ_NOWAIT="hybrid"))):
+                with self.assertRaises(ValueError):
+                    memory.check_row({**row, **mutation}, "hash", 42)
+
     def test_ready_trials_reject_undeclared_settings(self):
         env = dict(memory.seed_profile(8)[1], GLIBC_TUNABLES="glibc.malloc.tcache_count=1")
         for client in ("control", "write", "turn", "reference", "pulse"):
