@@ -461,6 +461,16 @@ class MemoryComparisonTests(unittest.TestCase):
                            dict(overlap_refill=True), dict(scatter=16)):
                 with self.assertRaises(ValueError):
                     memory.check_row({**trial, **change}, "hash", 42)
+        timing = "ready-pair-timing"
+        self.assertEqual(list(memory.treatments(timing, "capped")),
+                         ["pair", "pair_credit", "pair_combined", "rt"])
+        self.assertEqual(set(memory.inputs(self.trained, None, self.rt, timing)), {"build", "rt"})
+        with self.assertRaises(ValueError):
+            memory.inputs(self.trained, None, None, timing)
+        with self.assertRaises(ValueError):
+            memory.check_row(pair, "hash", 42, paired_pread=True)
+        forced = dict(pair["runtime_overrides"], TNG_STORAGE_BACKEND="pread")
+        memory.check_row(dict(pair, runtime_overrides=forced), "hash", 42, paired_pread=True)
         mode = "ready-pair-grid"
         binary = Path(sys.executable).resolve()
         self.assertEqual(memory.inputs(binary, None, None, mode, ordinary=True),

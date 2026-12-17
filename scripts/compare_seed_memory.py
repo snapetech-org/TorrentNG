@@ -22,7 +22,8 @@ READY = {"ready-screen": 1710000, "ready-write": 1711000, "ready-turn": 1712000,
          "ready-pulse": 1722000, "ready-collect": 1725000, "ready-gather": 1732000,
          "ready-split": 1736000, "ready-pair": 1741000, "ready-widths": 1743000,
          "ready-bounded": 1746000, "ready-cycle": 1763000, "ready-credit": 1768000,
-         "ready-cycle-grid": 1770000, "ready-timing": 1779000, "ready-pair-grid": 1780000}
+         "ready-cycle-grid": 1770000, "ready-timing": 1779000, "ready-pair-grid": 1780000,
+         "ready-pair-timing": 1781000}
 PEAK_TARGETS = {"warm": 9.86, "capped": 10.64}
 SEEDS = {"layout": 1628000, "cache": 1629000, "confirmation": 1630000, "refill-grid": 1723000, **READY}
 OWNER = {"owner", "trained", "small"}
@@ -41,6 +42,8 @@ def treatments(mode, workload):
     """Values identify executable copies. Reuse the same inode for runtime changes."""
     if mode == "refill-grid":
         return dict.fromkeys(("control", "pulse", "ramp", "both"), "build")
+    if mode == "ready-pair-timing":
+        return {"pair": "build", "pair_credit": "build", "pair_combined": "build", "rt": "rt"}
     if mode == "ready-pair-grid":
         return dict.fromkeys(PAIR_GRID, "build")
     if mode == "ready-cycle-grid":
@@ -110,14 +113,23 @@ def layout(folder, owner):
 
 
 def inputs(build, trained, rtorrent, mode, reference=None, *, ordinary=False):
-    if ordinary:
-        if mode != "ready-pair-grid" or trained or rtorrent or reference:
-            raise ValueError("An ordinary executable requires a standalone ready-pair-grid")
+    if mode in ("ready-pair-grid", "ready-pair-timing"):
+        timing = mode == "ready-pair-timing"
+        if trained or reference or bool(rtorrent) != timing:
+            raise ValueError("Only ready-pair-timing requires --rtorrent. Neither mode takes another build")
+        files = {}
+        if timing:
+            files["rt"] = (rtorrent.resolve(strict=True), sha256(rtorrent))
+        if not ordinary:
+            current, digest, _ = layout(build, True)
+            return dict(files, build=(current, digest))
         binary = build.resolve(strict=True)
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError("Expected an executable daemon")
-        return {"build": (binary, sha256(binary))}
-    if mode in ("refill-grid", "ready-cycle-grid", "ready-pair-grid"):
+        return dict(files, build=(binary, sha256(binary)))
+    if ordinary:
+        raise ValueError("--ordinary requires ready-pair-grid or ready-pair-timing")
+    if mode in ("refill-grid", "ready-cycle-grid"):
         if trained or rtorrent or reference:
             raise ValueError("The refill grid needs only one owner-trained compact build")
         current, digest, _ = layout(build, True)
@@ -153,9 +165,11 @@ def inputs(build, trained, rtorrent, mode, reference=None, *, ordinary=False):
     return files
 
 
-def check_row(row, expected_hash, seed):
+def check_row(row, expected_hash, seed, *, paired_pread=False):
     label = row["client"]
     env = {} if label == "rt" else seed_profile(8)[1]
+    if paired_pread and label in PAIRED:
+        env["TNG_STORAGE_BACKEND"] = "pread"
     if label in WIDE:
         env["TNG_STORAGE_SCATTER_READS"] = "16"
         if row.get("rcvlowat") != 8 or row.get("scatter") != 16:
@@ -213,6 +227,7 @@ def check_row(row, expected_hash, seed):
 
 def compare(opts):
     sources = inputs(opts.build, opts.trained, opts.rtorrent, opts.mode, opts.reference, ordinary=opts.ordinary)
+    paired_pread = opts.mode in ("ready-pair-grid", "ready-pair-timing")
     mapping = treatments(opts.mode, opts.workload)
     case = CASES[opts.workload]
     seed = opts.seed if opts.seed is not None else SEEDS[opts.mode] + case
@@ -250,6 +265,8 @@ def compare(opts):
                                        socket_refill=label in SOCKET))
             if label in PAIRED:
                 args.extend(["--pair-frames", label])
+                if paired_pread:
+                    args.extend(["--paired-pread", label])
             if label == "bounded":
                 args.extend(["--single-wide", label])
             if label in CREDIT:
@@ -277,13 +294,14 @@ def compare(opts):
     rows = [json.loads(line) for line in raw.read_text().splitlines()]
     check_refill_order(rows, list(mapping), ROUNDS, seed + case)
     for row in rows:
-        check_row(row, sources[mapping[row["client"]]][1], seed)
+        check_row(row, sources[mapping[row["client"]]][1], seed, paired_pread=paired_pread)
     candidate = "trained" if opts.mode == "layout" else "lean"
     if opts.mode == "refill-grid":
         candidate = "both"
     if opts.mode in READY:
         candidate = {"ready-screen": "turn", "ready-widths": "pair",
-                     "ready-pair-grid": "pair_combined", "ready-cycle-grid": "combined_credit",
+                     "ready-pair-grid": "pair_combined", "ready-pair-timing": "pair_credit",
+                     "ready-cycle-grid": "combined_credit",
                      "ready-timing": "combined_credit"}.get(
             opts.mode, opts.mode.removeprefix("ready-"))
     result = report(rows, candidate, list(mapping), ROUNDS, [case])
@@ -293,7 +311,7 @@ def compare(opts):
                   warm_read_overruns=warm_read_overruns(rows))
     if opts.mode in READY and "rt" in mapping and opts.workload in PEAK_TARGETS:
         result["memory"] = baseline_memory(
-            rows, result["cases"][case], list(mapping), PEAK_TARGETS[opts.workload], 1.02, candidate=candidate)
+            rows, result["cases"][case], list(mapping), None if opts.ordinary else PEAK_TARGETS[opts.workload], 1.02, candidate=candidate)
     (out / "results.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     return result
 
@@ -302,7 +320,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="Use --train-peer-owner for ready modes and refill-grid")
     parser.add_argument("--ordinary", action="store_true",
-                        help="Use a daemon executable instead of a compact directory for ready-pair-grid")
+                        help="Use a daemon executable instead of a compact directory for ready-pair-grid or ready-pair-timing")
     parser.add_argument("--trained", type=Path, help="Matched build trained with --train-peer-owner")
     parser.add_argument("--reference", type=Path, help="Previous owner-trained build in ready confirmations")
     parser.add_argument("--rtorrent", type=Path)

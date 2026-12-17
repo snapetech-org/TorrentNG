@@ -110,6 +110,10 @@ def launch(build, argv, group_blocks=16, *, turn_batch=False, ramp_slow=False, p
     else:
         env.pop("TNG_UPLOAD_WIDE_GRANTS", None)
     if pair_frames:
+        # The io_uring backend bypasses grouped scatter reads entirely.
+        # Keep explicit backend choices, including a forced io_uring control.
+        if env.get("TNG_STORAGE_BACKEND", "auto").strip().lower() in ("", "auto"):
+            env["TNG_STORAGE_BACKEND"] = "pread"
         env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
     else:
         env.pop("TNG_STORAGE_SCATTER_FRAMES", None)
@@ -139,7 +143,7 @@ if __name__ == "__main__":
     parser.add_argument("--single-wide", action="store_true",
                         help="limit expansion while a wide automatic turn is outstanding")
     parser.add_argument("--pair-frames", action="store_true",
-                        help="back a wide scatter write with two pooled frames")
+                        help="use two pooled frames and select pread when the backend is automatic")
     refills = parser.add_mutually_exclusive_group()
     refills.add_argument("--credit-refill", action="store_true",
                          help="allow one more credit-checked send during TCP refill")

@@ -97,6 +97,14 @@ class TransferProbes(unittest.TestCase):
                          + trace.request(refill.ROUNDS * refill.WINDOW))
         self.assertEqual(sent[2], trace.request(refill.ROUNDS * refill.WINDOW, cancel=True))
 
+    def test_paired_control_separates_neighbors_and_keeps_spare_last(self):
+        sent = []
+        with patch.object(refill, "receive", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            refill.exercise(SimpleNamespace(sendall=sent.append), bytes(refill.fixture_size(32)),
+                            time.monotonic() + 10, pair_frames=True)
+        indices = [*range(0, 31, 2), *range(1, 31, 2), refill.ROUNDS * 32]
+        self.assertEqual(sent, [b"".join(trace.request(i) for i in indices)])
+
     def test_deep_refill_cancels_the_spare_across_a_piece_boundary(self):
         sent = []
         peer = SimpleNamespace(sendall=sent.append)

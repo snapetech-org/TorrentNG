@@ -2133,3 +2133,28 @@ for the live control. Omit either or both timing flags in the control
 and specify `--turn-pulse` wherever `--turn-cycle` is absent. For compact
 measurements, replace the executable with an owner-trained build directory
 and omit `--ordinary`. Compare absolute memory only within a build recipe.
+
+For a sustained comparison against rTorrent, run the following command.
+It replaces the cycle-only arm with rTorrent and compares credit alone
+against the other three clients.
+
+```sh
+python3 scripts/compare_seed_memory.py target/release/torrentngd --ordinary \
+  --mode ready-pair-timing --workload capped --rtorrent /usr/bin/rtorrent \
+  --output target/pair-capped
+```
+
+The two paired timing modes explicitly select `pread` on TorrentNG.
+Linux automatic selection can choose `io_uring`, which skips the scatter
+path even when the frame and width variables are set. For a standalone
+sweep use `--paired-pread LABEL` alongside `--pair-frames LABEL` and
+`--scatter LABEL=16`. Each such transfer must show at least 256 KiB
+active in the 128 KiB class at peak and zero in the 256 KiB class.
+These are necessary checks. The peaks alone cannot identify the owner
+of each frame or prove every group used both buffers. The paired control
+interleaves even and odd block indices to avoid contiguous reads and
+checks the same peaks. A small window or low rate may prevent expansion.
+
+The compact launcher selects `pread` when `--pair-frames` is set with
+an automatic backend. An explicit backend still takes precedence. Other
+launcher profiles and normal daemon startup retain their backend choices.

@@ -16,7 +16,7 @@ import time
 import native_seed_cpu_ram_probe as seed
 import native_seed_trace as trace
 from native_seed_sparse import take_response
-from native_seed_sweep import storage_delta, upload_events, wake_totals
+from native_seed_sweep import check_paired_peaks, storage_delta, storage_gauges, upload_events, wake_totals
 
 ROUNDS = 7
 WINDOW = 32
@@ -47,7 +47,7 @@ def receive(sock, deadline, pending, discarded, output):
     raise TimeoutError("Peer stalled while shrinking the request window")
 
 
-def exercise(sock, source, deadline, split_refill=False, window=WINDOW):
+def exercise(sock, source, deadline, split_refill=False, window=WINDOW, pair_frames=False):
     if len(source) != fixture_size(window):
         raise ValueError("Fixture does not match request window")
     serial_start = ROUNDS * window
@@ -64,6 +64,10 @@ def exercise(sock, source, deadline, split_refill=False, window=WINDOW):
         # The other requests must remain live after a short standalone cancel.
         spare = serial_start + turn
         requests = [*range(start, start + window - 1), spare]
+        if pair_frames:
+            # Adjacent requests use a contiguous read, bypassing scatter pairing.
+            # Leave the speculative request last for the standalone cancel.
+            requests = requests[:-1:2] + requests[1:-1:2] + [spare]
         if split_refill:
             # Leave a second group outstanding, then refill while the
             # peer is consuming the first response. Send no more requests
@@ -146,6 +150,7 @@ def trial(args, root):
         env["TNG_STORAGE_SCATTER_READS"] = str(args.scatter)
     if args.pair_frames:
         env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
+        env["TNG_STORAGE_BACKEND"] = "pread"
     if args.next_turn:
         env["TNG_UPLOAD_TURN_WAKE"] = ("cycle" if args.turn_cycle else "pulse" if args.turn_pulse
                                        else "batch" if args.turn_batch
@@ -168,14 +173,18 @@ def trial(args, root):
             peers = [stack.enter_context(closing(trace.connect(item, ih, size // seed.PIECE, i, deadline)))
                      for i in range(max(2, args.active_peers))]
             if args.active_peers == 1:
-                results = [exercise(peers[1], source, deadline, args.split_refill, args.window)]
+                results = [exercise(peers[1], source, deadline, args.split_refill, args.window, args.pair_frames)]
             else:
                 with ThreadPoolExecutor(max_workers=args.active_peers) as pool:
-                    futures = [pool.submit(exercise, peer, source, deadline, args.split_refill, args.window)
+                    futures = [pool.submit(exercise, peer, source, deadline, args.split_refill, args.window, args.pair_frames)
                                for peer in peers]
                     results = [future.result() for future in futures]
         result = combine(results, digest, size, args.window)
         storage_delta(item)
+        gauges = {}
+        if args.pair_frames:
+            gauges = storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
+            check_paired_peaks(gauges)
         with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
             counters = wake_totals(log, args.active_peers)
             waits = None
@@ -196,7 +205,7 @@ def trial(args, root):
         if digest != result["sha256"] or child.poll() is not None:
             raise RuntimeError("Bad hash or unexpected daemon exit")
         return dict(result, seed=args.seed, split_refill=args.split_refill, limit_mib_s=limit,
-                    scatter=args.scatter, pair_frames=args.pair_frames,
+                    scatter=args.scatter, pair_frames=args.pair_frames, storage_after=gauges,
                     overlap_refill=args.overlap_refill, credit_refill=args.credit_refill, gather_refill=args.gather_refill,
                     window_progress=args.window_progress, refill_waits=waits,
                     next_turn=args.next_turn, turn_deadline=args.turn_deadline, turn_round=args.turn_round, turn_batch=args.turn_batch,

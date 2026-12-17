@@ -19,6 +19,15 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_paired_sweep_requires_both_frame_class_peaks(self):
+        good = dict(frame_131072_active_peak=262144, frame_262144_active_peak=0)
+        probe.check_paired_peaks(good)
+        for gauges in ({}, dict(frame_131072_active_peak=262144),
+                       dict(good, frame_131072_active_peak=131072),
+                       dict(good, frame_262144_active_peak=262144)):
+            with self.assertRaises(RuntimeError):
+                probe.check_paired_peaks(gauges)
+
     def test_memory_peaks_are_validated_without_adding_unrelated_maxima(self):
         rows = sample()
         baseline = dict(Pss=1024, Rss=1250, Pss_File=980, Anonymous=480)

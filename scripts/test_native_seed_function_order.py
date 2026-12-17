@@ -883,6 +883,12 @@ class LocalComparisonTests(unittest.TestCase):
                 split = execute.call_args.args[2]
                 self.assertEqual((split["TNG_STORAGE_SCATTER_READS"], split["TNG_UPLOAD_RCVLOWAT"]), ("16", "8"))
                 self.assertNotIn("TNG_UPLOAD_REFILL_WAIT", split)
+                for requested, expected in (("auto", "pread"), ("uring", "uring")):
+                    with patch.dict(os.environ, TNG_STORAGE_BACKEND=requested):
+                        launcher.launch(self.root, [], 16, pair_frames=True)
+                        self.assertEqual(execute.call_args.args[2]["TNG_STORAGE_BACKEND"], expected)
+                        launcher.launch(self.root, [], 16)
+                        self.assertEqual(execute.call_args.args[2]["TNG_STORAGE_BACKEND"], requested)
                 with self.assertRaises(ValueError):
                     launcher.launch(self.root, [], 16, receive_blocks=0)
                 with self.assertRaises(ValueError):

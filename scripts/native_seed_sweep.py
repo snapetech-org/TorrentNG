@@ -638,6 +638,12 @@ def drain_totals(lines, peers, size):
     return totals
 
 
+def check_paired_peaks(gauges):
+    if (gauges.get("frame_131072_active_peak", 0) < 262144
+            or gauges.get("frame_262144_active_peak") != 0):
+        raise RuntimeError(f"Expected two or more active 128 KiB frames and no 256 KiB frames, got {gauges}")
+
+
 def measure(args, client, case, folder, fixture, torrent, ih, digest, request_seed):
     label, kind, binary = client
     size = case["mib"] * MIB
@@ -710,6 +716,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         env["TNG_DAEMON_TRIM_STARTUP"] = "1"
     if label in args.single_wide:
         env["TNG_UPLOAD_WIDE_GRANTS"] = "1"
+    if label in args.paired_pread:
+        env["TNG_STORAGE_BACKEND"] = "pread"
     if label in args.pair_frames:
         env["TNG_STORAGE_SCATTER_FRAMES"] = "pair"
     if label in args.scatter:
@@ -816,6 +824,8 @@ def measure(args, client, case, folder, fixture, torrent, ih, digest, request_se
         jobs = storage_delta(item) if kind == "torrentngd" else {}
         gauges = (storage_gauges(Path(item["diagnostics_dir"]) / "after-transfer.metrics.prom")
                   if kind == "torrentngd" else {})
+        if label in args.paired_pread:
+            check_paired_peaks(gauges)
         admissions = None
         drain_stats = handoff_stats = wake_stats = work_stats = scatter_stats = None
         diagnostic = args.drain_stats or args.handoff_stats
@@ -1035,6 +1045,8 @@ def main():
                    help="Attribute Linux task CPU and context switches between payload boundaries")
     p.add_argument("--single-wide", action="append", default=[], metavar="LABEL",
                    help="Use one outstanding wide turn with --pair-frames on an automatically paced client")
+    p.add_argument("--paired-pread", action="append", default=[], metavar="LABEL",
+                   help="Require the pread backend and check paired frame class peaks")
     p.add_argument("--pair-frames", action="append", default=[], metavar="LABEL",
                    help="Use two pool frames for wide uploads with --scatter LABEL=16")
     p.add_argument("--scatter", action="append", default=[], metavar="LABEL=N",
@@ -1114,6 +1126,8 @@ def main():
     args.next_turn = turns
     if set(args.next_turn) & set(args.pace + args.fair + args.wide):
         p.error("--next-turn requires automatic TorrentNG pacing")
+    if set(args.paired_pread) - set(args.pair_frames):
+        p.error("--paired-pread requires --pair-frames")
     if (len(set(args.pair_frames)) != len(args.pair_frames)
             or any(args.scatter.get(label) != 16 for label in args.pair_frames)):
         p.error("Use --pair-frames once per client with --scatter LABEL=16")
