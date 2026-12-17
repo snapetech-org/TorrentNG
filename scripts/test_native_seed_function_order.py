@@ -837,6 +837,17 @@ class LocalComparisonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "storage pause policy"):
                 compare.compare(args)
 
+    def test_cycle_replaces_the_implicit_next_turn(self):
+        opts = compare.client_options("cycle", "exe", 17, True, group_blocks=8, turn_cycle=True, socket_refill=True)
+        self.assertEqual([k for k in opts if "turn" in k], ["--turn-cycle"])
+        self.assertNotIn("--overlap-refill", opts)
+        for option in ("turn_pulse", "turn_batch", "turn_deadline", "turn_round", "round_progress"):
+            with self.assertRaises(ValueError):
+                compare.client_options("cycle", "exe", 17, True, group_blocks=8, turn_cycle=True, **{option: True})
+        for name, tuned in (("cycle", False), ("rt", True)):
+            with self.assertRaises(ValueError):
+                compare.client_options(name, "exe", 17, tuned, turn_cycle=True)
+
     def test_launch_batch_is_explicit_and_does_not_change_the_shared_profile(self):
         import run_compact_seed as launcher
         self.manifest["link"] = "ordered-relr"

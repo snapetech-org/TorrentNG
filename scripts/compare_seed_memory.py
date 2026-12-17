@@ -233,14 +233,13 @@ def compare(opts):
             args.extend(client_options(label, arms[slot], case, label != "rt",
                                        group_blocks=16 if label in ("split", "pair", "bounded") else 8,
                                        receive_blocks=8 if label in ("split", "pair", "bounded") else None,
-                                       turn_pulse=label in PULSE, ramp_slow=label in RAMP,
+                                       turn_pulse=label in PULSE, turn_cycle=label in CYCLE,
+                                       ramp_slow=label in RAMP,
                                        socket_refill=label in SOCKET))
             if label in ("pair", "bounded"):
                 args.extend(["--pair-frames", label])
             if label == "bounded":
                 args.extend(["--single-wide", label])
-            if label in CYCLE:
-                args.extend(["--turn-cycle", label])
             if label in CREDIT:
                 args.extend(["--credit-refill", label])
             if label == "gather":

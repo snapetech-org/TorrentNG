@@ -53,6 +53,22 @@ class TransferProbes(unittest.TestCase):
                     refill.main()
                     run.assert_called_once()
 
+    def test_multiple_shrinking_windows_preserve_each_receiver(self):
+        size = refill.fixture_size(32)
+        first = dict(verified=True, sha256="expected", verified_bytes=size, window=32,
+                     cancels=7, late_replies=1, fragments=7, serial=32, serial_max_ms=9.5, half_close=True)
+        other = dict(first, serial_max_ms=19.0, late_replies=0)
+        result = refill.combine([first, other], "expected", size, 32)
+        self.assertEqual([result[k] for k in ("active_peers", "verified_bytes", "cancels", "late_replies",
+                                             "fragments", "serial", "serial_max_ms")],
+                         [2, size * 2, 14, 1, 14, 64, 19.0])
+        self.assertEqual(result["receivers"], [first, other])
+        self.assertEqual(first["serial"], 32)
+        for override in (dict(sha256="wrong"), dict(half_close=False), dict(verified=False), dict(verified_bytes=size-1),
+                         dict(fragments=6), dict(serial=31), dict(cancels=6), dict(late_replies=8)):
+            with self.assertRaises(ValueError):
+                refill.combine([first, {**other, **override}], "expected", size, 32)
+
     def test_split_refill_rejects_valid_bytes_from_unsent_half(self):
         sent = []
         peer = SimpleNamespace(sendall=sent.append)

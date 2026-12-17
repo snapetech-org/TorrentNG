@@ -767,6 +767,51 @@ The limit applies to live credit. Frame lifetimes can extend past
 settlement and the pool has other users. Inspect class peaks and PSS
 separately before drawing a conclusion about memory.
 
+### Separate automatic rate deadlines from overlapping TCP sends
+
+The existing eight-block collect profile uses `--turn-pulse --socket-refill`.
+In `--turn-cycle`, a direct wait for a full automatic group can share
+the same refill interval as a handoff. An eligible underfunded turn
+targets 1/16 second of credit at the lower applicable rate. The additional
+delay is bounded by 62.5 ms. This changes a wake time only. Every grant
+still goes through the rate tree and a limit change interrupts the sleep.
+
+The separate `--credit-refill` option lets a second group compete for credit
+after the previous payload is released. It uses an eight-millisecond
+TCP intake deadline. A completion inside the window cannot renew that
+timer. At most one additional group can start before the input path gets
+another turn. A busy or partially filled socket may behave differently
+from an empty one. Keep cancellation and shrinking-window checks alongside
+the CPU results.
+
+Use the same training partition count and compiler for both builds. The
+examples use an owner-trained compact image, an earlier image with the
+same recipe and a separate diagnostic daemon built with `seed-diagnostics`.
+The timing trials never enable the diagnostic counters.
+
+~~~sh
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-cycle --workload capped --reference target/previous \
+  --rtorrent /usr/bin/rtorrent --output target/cycle-capped
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-cycle-grid --workload short --output target/cycle-grid
+python3 scripts/compare_seed_memory.py target/current \
+  --mode ready-timing --workload capped --rtorrent /usr/bin/rtorrent \
+  --output target/timing-capped
+python3 scripts/native_seed_refill_control.py target/diagnostic/torrentngd /tmp \
+  --active-peers 4 --scatter 8 --rcvlowat 8 --turn-cycle --credit-refill \
+  --window 96 --split-refill
+~~~
+
+The grid uses four policies on the same executable. The timing comparison
+replaces credit alone with rTorrent. Use `ready-credit` in place of
+`ready-cycle` to compare overlap alone against both binaries and rTorrent.
+For the control probe, one active receiver retains a registered idle peer.
+Two or four active receivers exercise simultaneous independent request
+streams. Inspect the individual digests, late replies, fragments, serial
+requests and half-closes in addition to the aggregate result. A correct
+late block is counted separately from an unsolicited or duplicate reply.
+
 ### Separate CPU placement from changes in the peer loop
 
 Use a Linux host with at least eight allowed logical CPUs. Give the

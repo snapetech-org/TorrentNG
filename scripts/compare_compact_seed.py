@@ -42,7 +42,7 @@ def check_refill_order(rows, labels, repeats, seed):
 
 def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progress=False,
                    turn_round=False, window_progress=False, group_blocks=16, turn_batch=False, ramp_slow=False,
-                   turn_pulse=False, socket_refill=False, receive_blocks=None):
+                   turn_pulse=False, socket_refill=False, receive_blocks=None, turn_cycle=False):
     kind = "rtorrent" if label == "rt" else "torrentngd"
     options = ["--client", f"{label}={kind}:{exe}"]
     turn_round = turn_round or round_progress
@@ -56,7 +56,11 @@ def client_options(label, exe, case, tuned, turn_deadline=False, *, round_progre
         raise ValueError("Socket refill requires a tuned TorrentNG client")
     if ramp_slow and (not tuned or kind != "torrentngd"):
         raise ValueError("A gradual pause requires a tuned TorrentNG client")
-    if turn_pulse:
+    if turn_cycle:
+        if not tuned or kind != "torrentngd" or turn_round or turn_batch or turn_deadline or turn_pulse:
+            raise ValueError("Cycle needs a tuned TorrentNG client without another timing mode")
+        options.extend(["--turn-cycle", label])
+    elif turn_pulse:
         if not tuned or kind != "torrentngd" or turn_round or turn_batch or turn_deadline:
             raise ValueError("Pulse needs a tuned TorrentNG client without another timing mode")
         options.extend(["--turn-pulse", label])

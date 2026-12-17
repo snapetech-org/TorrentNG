@@ -2,7 +2,8 @@
 """Exercise a busy TCP seed that receives a lone cancel and a shrinking request window."""
 
 import argparse
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 import hashlib
 import json
 from pathlib import Path
@@ -109,6 +110,24 @@ def exercise(sock, source, deadline, split_refill=False, window=WINDOW):
                 sha256=hashlib.sha256(output).hexdigest(), verified_bytes=len(output))
 
 
+def combine(results, expected, size, window):
+    """Preserve every peer's payload and cancellation evidence through the half-close."""
+    for result in results:
+        if (result["verified"] is not True or result["sha256"] != expected
+                or result["verified_bytes"] != size or result["window"] != window
+                or result["cancels"] != ROUNDS or not 0 <= result["late_replies"] <= ROUNDS
+                or result["fragments"] != ROUNDS or result["serial"] != SERIAL_BLOCKS
+                or result["half_close"] is not True):
+            raise ValueError("Incomplete receiver evidence")
+    combined = dict(results[0], active_peers=len(results))
+    if len(results) > 1:
+        combined["receivers"] = results
+        combined["serial_max_ms"] = max(r["serial_max_ms"] for r in results)
+        for key in ("verified_bytes", "cancels", "late_replies", "fragments", "serial"):
+            combined[key] = sum(r[key] for r in results)
+    return combined
+
+
 def trial(args, root):
     size = fixture_size(args.window)
     payload, torrent, ih, digest = seed.make_fixture(root / "fixture", size, args.seed)
@@ -141,19 +160,32 @@ def trial(args, root):
     child = item["process"]
     try:
         deadline = time.monotonic() + 30
-        # A second registered receiver keeps automatic shared pacing eligible.
-        with closing(trace.connect(item, ih, size // seed.PIECE, 0, deadline)), \
-                closing(trace.connect(item, ih, size // seed.PIECE, 1, deadline)) as peer:
-            result = exercise(peer, source, deadline, args.split_refill, args.window)
+        # Keep one idle peer in the historical single-receiver control.
+        # For contention tests unchoke every peer before issuing requests.
+        with ExitStack() as stack:
+            peers = [stack.enter_context(closing(trace.connect(item, ih, size // seed.PIECE, i, deadline)))
+                     for i in range(max(2, args.active_peers))]
+            if args.active_peers == 1:
+                results = [exercise(peers[1], source, deadline, args.split_refill, args.window)]
+            else:
+                with ThreadPoolExecutor(max_workers=args.active_peers) as pool:
+                    futures = [pool.submit(exercise, peer, source, deadline, args.split_refill, args.window)
+                               for peer in peers]
+                    results = [future.result() for future in futures]
+        result = combine(results, digest, size, args.window)
         storage_delta(item)
         with Path(item["log"].name).open(encoding="utf8", errors="replace") as log:
-            counters = wake_totals(log, 1)
+            counters = wake_totals(log, args.active_peers)
             waits = None
-            if args.overlap_refill:
+            if args.overlap_refill or args.credit_refill:
                 log.seek(0)
-                summary, = upload_events(log, "drain")
-                waits = summary.get("refill_waits")
-                if type(waits) is not int or not 0 < waits <= summary["turns"]:
+                summaries = list(upload_events(log, "drain"))
+                if (len(summaries) != args.active_peers
+                        or any(type(row.get("refill_waits")) is not int or not 0 <= row["refill_waits"] <= row["turns"]
+                               for row in summaries)):
+                    raise RuntimeError("Missing or invalid refill counters")
+                waits = sum(row["refill_waits"] for row in summaries)
+                if not waits:
                     raise RuntimeError("No overlapping refill exercised")
         if args.split_refill and not counters["grant_waits"]:
             raise RuntimeError("No shared rate wait exercised")
@@ -186,6 +218,8 @@ def main():
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--seed", type=int, default=971221)
     parser.add_argument("--client-cpus", default="1-4")
+    parser.add_argument("--active-peers", type=int, choices=(1, 2, 4), default=1,
+                        help="Verify independent cancellations and serial tails on every active receiver")
     parser.add_argument("--window", type=int, choices=(WINDOW, 96), default=WINDOW,
                         help="Use 96 requests to exercise refills above the shallow queue limit")
     turns = parser.add_mutually_exclusive_group()
