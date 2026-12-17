@@ -26,6 +26,18 @@ def interval(values, family):
     return found
 
 
+def peak_pss_mib(peak):
+    # Older sweeps recorded PSS alone. Peaks may occur at different
+    # samples, so only pointwise upper bounds survive aggregation.
+    if (not isinstance(peak, dict) or type(peak.get("Pss")) is not int or peak["Pss"] <= 0
+            or any(type(peak[k]) is not int or peak[k] < 0
+                   for k in ("Rss", "Anonymous", "Pss_File") if k in peak)
+            or peak.get("Pss_File", 0) > peak["Pss"]
+            or ("Rss" in peak and max(peak["Pss"], peak.get("Anonymous", 0)) > peak["Rss"])):
+        raise ValueError("Invalid memory peaks")
+    return peak["Pss"] / 1024
+
+
 def validate_counters(counters):
     fields = {"ticks_per_second", "user_ticks", "system_ticks", "syscr", "syscw",
               "minor_faults", "major_faults"}
@@ -369,7 +381,7 @@ def report(rows, candidate, labels, repeats, cases):
             raise ValueError("Different fixture or workload in the same case")
         if row["bytes"] != spec["mib"] * 2**20 * spec["peers"]:
             raise ValueError("Wrong verified byte count")
-        metrics = {"cpu_s_gib": row["cpu_s_gib"], "peak_pss_mib": row["peak_kib"]["Pss"] / 1024,
+        metrics = {"cpu_s_gib": row["cpu_s_gib"], "peak_pss_mib": peak_pss_mib(row.get("peak_kib")),
                    "mib_s": row["mib_s"]}
         if timings is not None:
             if (not isinstance(timings, list) or not timings or len(timings) != spec["peers"]

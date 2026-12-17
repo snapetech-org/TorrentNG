@@ -19,6 +19,17 @@ def sample():
 
 
 class SweepReport(unittest.TestCase):
+    def test_memory_peaks_are_validated_without_adding_unrelated_maxima(self):
+        rows = sample()
+        baseline = dict(Pss=1024, Rss=1250, Pss_File=980, Anonymous=480)
+        rows[0]["peak_kib"] = baseline
+        sweep.report(rows, "new", ["new", "old"], 10, [1])
+        for change in (dict(Rss=-1), dict(Rss=1023), dict(Pss_File=1025), dict(Anonymous=1251),
+                       dict(Pss=True), dict(Rss=1250.5), dict(Anonymous=None), dict(Pss_File=-1)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "memory peaks"):
+                rows[0]["peak_kib"] = {**baseline, **change}
+                sweep.report(rows, "new", ["new", "old"], 10, [1])
+
     def test_paired_dominance_respects_ties_and_latency(self):
         rows = sample()
         for row in rows:
