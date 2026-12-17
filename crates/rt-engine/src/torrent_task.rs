@@ -9458,7 +9458,7 @@ where
             }
         };
         #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
-        let wait = crate::upload_probe::work::timed(probe.map(|p| &p.work.select), wait);
+        let wait = crate::upload_probe::work::observe(probe, crate::upload_probe::work::Stage::Select, wait);
         match wait.await {
             PeerTurn::Command(cmd) => {
                 let Some(cmd) = cmd else {
@@ -10392,14 +10392,19 @@ where
                         upload.upload_rate.peer, !upload_reads.is_empty(), write,
                     );
                     #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
-                    let write = crate::upload_probe::work::timed(probe.map(|p| &p.work.write), write);
+                    let write = crate::upload_probe::work::observe(probe, crate::upload_probe::work::Stage::Write, write);
                     let (completed_frames, send_error) = match write.await {
                         Ok(completed) => (completed, None),
                         Err((completed, error)) => (completed, Some(error)),
                     };
                     let completed_frames = completed_frames.min(ready_uploads.len() + following.as_ref().map_or(0, |g| g.admitted));
                     #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
-                    let settle = probe.map(|p| p.work.settle.start());
+                    let settle = probe.map(|p| {
+                        if completed_frames > 0 {
+                            p.work.sent();
+                        }
+                        p.work.settle.start()
+                    });
                     // Settle before fallible protocol/accounting callbacks.
                     // The cursor also charged any partially transmitted frame.
                     #[cfg(feature = "seed-diagnostics")]
@@ -10622,7 +10627,11 @@ where
         Ok(())
     };
         #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
-        let driver = crate::upload_probe::work::timed(probe.map(|p| &p.work.driver), driver);
+        let driver = crate::upload_probe::work::observe(
+            probe,
+            crate::upload_probe::work::Stage::Driver,
+            driver,
+        );
         let result: anyhow::Result<()> = driver.await;
 
         // Keep this outside the result-producing block: socket, framing, and

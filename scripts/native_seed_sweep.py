@@ -451,6 +451,9 @@ WORK_DETAIL = CREDIT_DETAIL + READ_DETAIL + (
 
 WORK_TURNS = ("select_ns", "select_polls", "collect_ns", "settle_ns", "paced_turns",
               "direct_full", "direct_partial", "direct_blocked")
+WORK_PENDING = ("pending_credit", "pending_storage", "pending_both", "pending_write",
+                "pending_select", "pending_other")
+WORK_FLOW = WORK_PENDING + ("polls_finished", "polls_empty", "polls_single", "polls_multiple", "sent_groups")
 WORK_SCATTER = ("scatter_decision_ns", "scatter_decisions", "scatter_ready_ns", "scatter_ready_calls",
                 "scatter_worker_ns", "scatter_worker_calls")
 
@@ -463,13 +466,17 @@ def work_totals(lines, peers, wakes=None):
     fields += tuple(stage + "_ns" for stage in stages)
     totals = dict.fromkeys(fields, 0)
     count = 0
-    detailed = worker = turns = None
+    detailed = worker = turns = flow = None
     for row in upload_events(lines, "work"):
         has_detail = any(k in row for k in WORK_DETAIL)
         has_worker = any(k in row for k in WORK_SCATTER)
         has_turns = any(k in row for k in WORK_TURNS)
+        has_flow = any(k in row for k in WORK_FLOW)
         if detailed is None:
-            detailed, worker, turns = has_detail, has_worker, has_turns
+            detailed, worker, turns, flow = has_detail, has_worker, has_turns, has_flow
+            if flow:
+                fields += WORK_FLOW
+                totals.update(dict.fromkeys(WORK_FLOW, 0))
             if turns:
                 fields += WORK_TURNS
                 totals.update(dict.fromkeys(WORK_TURNS, 0))
@@ -480,7 +487,8 @@ def work_totals(lines, peers, wakes=None):
                 fields += WORK_DETAIL
                 totals.update(dict.fromkeys(WORK_DETAIL, 0))
         if ((has_detail, has_worker, has_turns) != (detailed, worker, turns)
-                or (worker and not detailed) or (turns and not worker)):
+                or (worker and not detailed) or (turns and not worker)
+                or flow != has_flow or (flow and not turns)):
             raise ValueError("Mixed upload CPU summary versions")
         if (any(type(row.get(k)) is not int or row[k] < 0 for k in fields)
                 or row["clock_errors"] or not row["driver_ns"]
@@ -508,6 +516,20 @@ def work_totals(lines, peers, wakes=None):
                     or polls < row["receive_ns"] + row["credit_ns"] + row["storage_ns"]
                     or polls + row["intake_ns"] + row["plan_ns"] + row["write_ns"] + row["settle_ns"] > row["driver_ns"]):
                 raise ValueError("Inconsistent peer turn counters")
+        if flow:
+            # An aborted driver need not reach Ready. Each outer poll has one
+            # result, even when several internal read slots returned Pending.
+            if (row["polls_finished"] > 1
+                    or row["polls_finished"] + sum(row[k] for k in WORK_PENDING) != row["driver_polls"]
+                    or row["polls_empty"] + row["polls_single"] + row["polls_multiple"] != row["driver_polls"]
+                    or row["sent_groups"] < row["polls_single"] + 2 * row["polls_multiple"]
+                    or (not row["polls_multiple"] and row["sent_groups"] != row["polls_single"])
+                    or row["sent_groups"] + row["pending_write"] > row["write_polls"]
+                    or row["pending_credit"] + row["pending_both"] > row["credit_polls"]
+                    or row["pending_storage"] + row["pending_both"] > row["storage_polls"]
+                    or sum(row[k] for k in ("pending_credit", "pending_storage", "pending_both",
+                                            "pending_select")) > row["select_polls"]):
+                raise ValueError("Inconsistent peer driver yield counters")
         # The worker runs outside the caller and can outlive cancellation.
         # Its CPU is independent of driver time and of the final poll.
         if worker and (row["scatter_decision_ns"] > row["scatter_probe_ns"]

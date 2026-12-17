@@ -606,6 +606,20 @@ class SweepReport(unittest.TestCase):
                      direct_full=1, direct_partial=1, direct_blocked=1)
         complete = {**detail, **worker, **turns}
         self.assertEqual(probe.work_totals([row(complete)] * 2, 2)["direct_full"], 2)
+        flow = dict(pending_credit=2, pending_storage=1, pending_both=1, pending_write=1,
+                    pending_select=1, pending_other=0, polls_finished=1, polls_empty=5,
+                    polls_single=1, polls_multiple=1, sent_groups=3)
+        full = {**complete, **flow}
+        self.assertEqual(probe.work_totals([row(full)] * 2, 2)["sent_groups"], 6)
+        for bad in (dict(pending_credit=1), dict(polls_single=2), dict(polls_multiple=False),
+                    dict(sent_groups=2), dict(sent_groups=4), dict(polls_finished=2, pending_both=0),
+                    dict(polls_empty=6, polls_multiple=0), dict(pending_storage=-1, pending_select=3)):
+            with self.assertRaises(ValueError):
+                probe.work_totals([row({**full, **bad})], 1)
+        for bad in ([row(full), row(complete)], [row(complete), row(full)],
+                    [row({**complete, "sent_groups": 1})], [row({**detail, **flow})]):
+            with self.assertRaises(ValueError):
+                probe.work_totals(bad, len(bad))
         for bad in (dict(select_ns=51), dict(settle_ns=15), dict(paced_turns=20),
                     dict(direct_full=4), dict(direct_blocked=False), dict(select_polls=0)):
             with self.assertRaises(ValueError):

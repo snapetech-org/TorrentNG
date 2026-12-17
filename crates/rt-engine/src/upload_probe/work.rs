@@ -6,6 +6,7 @@ use rt_storage::scheduler::upload_cpu::{Counter, ScatterCpu};
 
 #[derive(Default)]
 pub(crate) struct Work {
+    flow: Flow,
     pub driver: Counter,
     pub select: Counter,
     pub collect: Counter,
@@ -28,7 +29,112 @@ pub(crate) struct Work {
     pub notifications: AtomicU64,
 }
 
+// Count actual driver yields. A nested future returning Pending can lose the
+// select to another ready branch without ever giving control back to Tokio.
+#[derive(Clone, Copy)]
+pub(crate) enum Stage {
+    Driver,
+    Select,
+    Credit,
+    Storage,
+    Write,
+}
+
+#[derive(Default)]
+struct Flow {
+    waiting: AtomicU64,
+    current: AtomicU64,
+    groups: AtomicU64,
+    empty: AtomicU64,
+    single: AtomicU64,
+    multiple: AtomicU64,
+    pending: [AtomicU64; 6],
+    finished: AtomicU64,
+}
+
+impl Flow {
+    const CREDIT: u64 = 1;
+    const STORAGE: u64 = 2;
+    const WRITE: u64 = 4;
+    const OTHER: u64 = 5;
+
+    fn start(&self, stage: Stage) {
+        match stage {
+            Stage::Driver => self.waiting.store(Self::OTHER, Relaxed),
+            Stage::Select => self.waiting.store(0, Relaxed),
+            _ => {}
+        }
+    }
+
+    fn end(&self, stage: Stage, pending: bool) {
+        match stage {
+            Stage::Driver => {
+                let groups = self.current.swap(0, Relaxed);
+                self.groups.fetch_add(groups, Relaxed);
+                let bin = match groups {
+                    0 => &self.empty,
+                    1 => &self.single,
+                    _ => &self.multiple,
+                };
+                bin.fetch_add(1, Relaxed);
+                if pending {
+                    self.pending[self.waiting.load(Relaxed) as usize].fetch_add(1, Relaxed);
+                } else {
+                    self.finished.fetch_add(1, Relaxed);
+                }
+            }
+            Stage::Select if !pending => self.waiting.store(Self::OTHER, Relaxed),
+            Stage::Write if pending => self.waiting.store(Self::WRITE, Relaxed),
+            Stage::Credit | Stage::Storage if pending => {
+                // Multiple in-flight reads can wait at different stages.
+                // Ignore speculative polls during collection outside select.
+                let old = self.waiting.load(Relaxed);
+                if old < Self::WRITE {
+                    let flag = if matches!(stage, Stage::Credit) {
+                        Self::CREDIT
+                    } else {
+                        Self::STORAGE
+                    };
+                    self.waiting.store(old | flag, Relaxed);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) async fn observe<F: Future>(
+    probe: Option<&UploadProbe>,
+    stage: Stage,
+    f: F,
+) -> F::Output {
+    let Some(work) = probe.map(|p| &p.work) else {
+        return f.await;
+    };
+    let counter = match stage {
+        Stage::Driver => &work.driver,
+        Stage::Select => &work.select,
+        Stage::Credit => &work.credit,
+        Stage::Storage => &work.storage,
+        Stage::Write => &work.write,
+    };
+    let mut f = std::pin::pin!(f);
+    poll_fn(|cx| {
+        work.flow.start(stage);
+        let sample = counter.start();
+        let result = f.as_mut().poll(cx);
+        drop(sample);
+        work.flow.end(stage, result.is_pending());
+        result
+    })
+    .await
+}
+
 impl Work {
+    pub(crate) fn sent(&self) {
+        self.flow.current.fetch_add(1, Relaxed);
+    }
+
     pub(super) fn report(&self) {
         // Grant decisions nest inside credit. Validation, reservation and
         // the four scatter stages nest inside storage. Report the parents
@@ -62,6 +168,17 @@ impl Work {
         tracing::debug!(target: "torrentng::upload_drain",
             clock_errors = errors,
             driver_polls = self.driver.calls(),
+            sent_groups = self.flow.groups.load(Relaxed),
+            polls_empty = self.flow.empty.load(Relaxed),
+            polls_single = self.flow.single.load(Relaxed),
+            polls_multiple = self.flow.multiple.load(Relaxed),
+            pending_select = self.flow.pending[0].load(Relaxed),
+            pending_credit = self.flow.pending[1].load(Relaxed),
+            pending_storage = self.flow.pending[2].load(Relaxed),
+            pending_both = self.flow.pending[3].load(Relaxed),
+            pending_write = self.flow.pending[4].load(Relaxed),
+            pending_other = self.flow.pending[5].load(Relaxed),
+            polls_finished = self.flow.finished.load(Relaxed),
             select_polls = self.select.calls(),
             select_ns = self.select.cpu_ns(),
             collect_ns = self.collect.cpu_ns(),
@@ -104,5 +221,73 @@ impl Work {
             scatter_backend_polls = self.scatter.backend.calls(),
             notifications = self.notifications.load(Relaxed),
             "upload_work_summary");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Poll, Waker};
+
+    #[test]
+    fn driver_counts_only_real_yields_and_preserves_the_original_waker() {
+        let p = UploadProbe::default();
+        let flow = &p.work.flow;
+        let mut turn = 0;
+        let inner = poll_fn(|cx| {
+            assert!(cx.waker().will_wake(Waker::noop()));
+            turn += 1;
+            match turn {
+                1 => {
+                    let mut read = std::pin::pin!(observe(
+                        Some(&p),
+                        Stage::Credit,
+                        std::future::pending::<()>()
+                    ));
+                    assert!(read.as_mut().poll(cx).is_pending());
+                    Poll::Pending
+                }
+                2 => Poll::Pending,
+                _ => Poll::Ready(42),
+            }
+        });
+        let mut fut = std::pin::pin!(observe(Some(&p), Stage::Driver, async {
+            p.work.sent();
+            let output = observe(Some(&p), Stage::Select, inner).await;
+            p.work.sent();
+            p.work.sent();
+            output
+        }));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(42));
+        assert_eq!(p.work.driver.calls(), 3);
+        assert_eq!(flow.single.load(Relaxed), 1);
+        assert_eq!(flow.multiple.load(Relaxed), 1);
+        assert_eq!(flow.empty.load(Relaxed), 1);
+        assert_eq!(flow.groups.load(Relaxed), 3);
+        assert_eq!(flow.pending[1].load(Relaxed), 1);
+        assert_eq!(flow.pending[0].load(Relaxed), 1);
+        assert_eq!(flow.finished.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn losing_branches_do_not_count_as_yields_and_simultaneous_waits_count_once() {
+        let flow = Flow::default();
+        for pending in [false, true] {
+            flow.start(Stage::Driver);
+            flow.start(Stage::Select);
+            flow.end(Stage::Credit, true);
+            flow.end(Stage::Storage, true);
+            flow.end(Stage::Select, pending);
+            if !pending {
+                flow.end(Stage::Write, true);
+            }
+            flow.end(Stage::Driver, true);
+        }
+        assert_eq!(flow.pending[3].load(Relaxed), 1);
+        assert_eq!(flow.pending[4].load(Relaxed), 1);
+        assert_eq!(flow.pending.iter().map(|v| v.load(Relaxed)).sum::<u64>(), 2);
     }
 }

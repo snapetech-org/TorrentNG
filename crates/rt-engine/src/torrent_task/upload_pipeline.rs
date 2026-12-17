@@ -583,8 +583,9 @@ pub(super) fn upload_read_batch_future(
                     read_context.probe.as_deref(),
                 );
             #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
-            let credit = crate::upload_probe::work::timed(
-                read_context.probe.as_ref().map(|p| &p.work.credit),
+            let credit = crate::upload_probe::work::observe(
+                read_context.probe.as_deref(),
+                crate::upload_probe::work::Stage::Credit,
                 credit,
             );
             let credit = credit.await?;
@@ -614,8 +615,9 @@ pub(super) fn upload_read_batch_future(
                 read_upload_batch_blocks(&read_context, &specs[..admitted]),
             );
             #[cfg(all(target_os = "linux", feature = "seed-diagnostics"))]
-            let payload = crate::upload_probe::work::timed(
-                read_context.probe.as_ref().map(|p| &p.work.storage),
+            let payload = crate::upload_probe::work::observe(
+                read_context.probe.as_deref(),
+                crate::upload_probe::work::Stage::Storage,
                 payload,
             );
             let payload = payload

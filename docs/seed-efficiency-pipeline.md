@@ -1883,6 +1883,30 @@ inside these regions. Track `settle_ns` separately for charging,
 retirement and refill decisions. Worker CPU is outside the peer timer.
 Keep instrumented samples out of the performance comparison.
 
+The same build counts outer driver polls and completed send batches.
+Every driver poll increments exactly one of `polls_empty`, `polls_single`
+or `polls_multiple`, based on how many sends completed at least one
+frame in that poll. A vectored write spanning two ready groups counts
+as one send. `sent_groups` totals those sends. A partial frame by
+itself is excluded.
+
+Each poll also ends in one of the following states.
+
+| Counter | Meaning |
+| --- | --- |
+| `pending_credit` | Selection yielded with a pending rate grant |
+| `pending_storage` | Selection yielded with a pending payload read |
+| `pending_both` | Different read slots were waiting on both stages |
+| `pending_select` | Selection yielded without one of those pending reads |
+| `pending_write` | A payload write yielded |
+| `pending_other` | The driver yielded outside selection and payload writes |
+| `polls_finished` | The peer loop returned, at most once per peer |
+
+A pending operation in a select branch that loses to a ready branch
+does not count as a driver yield. These observations describe the
+driver at suspension. They cannot identify which event wakes it later.
+A task cancelled by its owner may never record a final return.
+
 ### Cold partial reads and disconnects
 
 Run the sparse probe on Linux with paths to two direct executables and a
