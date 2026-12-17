@@ -7,6 +7,7 @@
 use super::PeerIo;
 use crate::upload_probe::UploadProbe;
 use std::sync::atomic::Ordering::Relaxed;
+use tokio::time::Instant;
 
 /// Only a complete plaintext v1 seed may hold off polling for more requests.
 /// A fixed pause parks the whole upload. Overlap keeps the already queued
@@ -16,6 +17,9 @@ pub(super) enum Refill {
     Immediate,
     Pause,
     Overlap,
+    /// Wait once more only behind an armed receive threshold, while the
+    /// socket is empty or holds a short run of complete Request frames.
+    Gather,
 }
 
 impl Refill {
@@ -27,6 +31,7 @@ impl Refill {
         let mode = match value {
             Some("1") => Self::Pause,
             Some("overlap") => Self::Overlap,
+            Some("gather") => Self::Gather,
             _ => return Self::Immediate,
         };
         if plain && complete() {
@@ -45,6 +50,8 @@ impl Refill {
 pub(super) struct Threshold {
     pub(super) blocks: u8,
     active: bool,
+    #[cfg(target_os = "linux")]
+    extended: bool,
     #[cfg(target_os = "linux")]
     original: Option<libc::c_int>,
 }
@@ -85,6 +92,7 @@ impl Threshold {
             let bytes = 17 * i32::from(self.blocks);
             if original > 0 && bytes > original && set(stream, bytes).is_ok() {
                 self.active = true;
+                self.extended = false;
                 if let Some(p) = probe {
                     p.armed.fetch_add(1, Relaxed);
                 }
@@ -97,6 +105,58 @@ impl Threshold {
         if let Some(p) = probe {
             p.unsupported.fetch_add(1, Relaxed);
         }
+    }
+
+    /// The first timeout is a decision point. Anchor the absolute stop to
+    /// the original timer so a late poll cannot restart the full wait.
+    #[cfg(target_os = "linux")]
+    pub(super) fn gather_until(
+        &mut self,
+        io: &PeerIo,
+        mode: Refill,
+        probe: Option<&UploadProbe>,
+        due: Instant,
+    ) -> Option<Instant> {
+        debug_assert!(self.active);
+        if self.extended {
+            if let Some(p) = probe {
+                p.lowat_reexpired.fetch_add(1, Relaxed);
+            }
+            return None;
+        }
+        let queued = inspect(io, self.blocks);
+        if let Some(p) = probe {
+            match queued {
+                Queued::Empty => &p.lowat_empty,
+                Queued::Requests => &p.lowat_requests,
+                Queued::Full => &p.lowat_full,
+                Queued::Other => &p.lowat_other,
+            }
+            .fetch_add(1, Relaxed);
+        }
+        let stop = due + std::time::Duration::from_millis(1);
+        if mode != Refill::Gather
+            || !matches!(queued, Queued::Empty | Queued::Requests)
+            || Instant::now() >= stop
+        {
+            return None;
+        }
+        self.extended = true;
+        if let Some(p) = probe {
+            p.lowat_extended.fetch_add(1, Relaxed);
+        }
+        Some(stop)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn gather_until(
+        &mut self,
+        _: &PeerIo,
+        _: Refill,
+        _: Option<&UploadProbe>,
+        _: Instant,
+    ) -> Option<Instant> {
+        None
     }
 
     pub(super) fn restore(
@@ -132,6 +192,65 @@ impl Threshold {
             counter.fetch_add(1, Relaxed);
         }
         Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Queued {
+    Empty,
+    Requests,
+    Full,
+    Other,
+}
+
+#[cfg(target_os = "linux")]
+fn inspect(io: &PeerIo, blocks: u8) -> Queued {
+    use std::os::fd::AsRawFd;
+    let PeerIo::Tcp(tcp) = io else {
+        return Queued::Other;
+    };
+    if !tcp.read_buffer().is_empty() {
+        return Queued::Other;
+    }
+    // Peek only one receive window. Never consume bytes, touch Tokio's
+    // readiness state or attempt to validate/admit protocol requests here.
+    const FRAME: usize = 17;
+    let mut bytes = [0u8; FRAME * 16];
+    let limit = FRAME * usize::from(blocks);
+    let Some(window) = bytes.get_mut(..limit) else {
+        return Queued::Other;
+    };
+    // SAFETY: the peer owns a live TCP socket. The synchronous call can
+    // write at most the size of the borrowed slice, and cannot retain it.
+    let n = unsafe {
+        libc::recv(
+            tcp.get_ref().as_raw_fd(),
+            window.as_mut_ptr().cast(),
+            window.len(),
+            libc::MSG_DONTWAIT | libc::MSG_PEEK,
+        )
+    };
+    if n < 0 {
+        return if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
+            Queued::Empty
+        } else {
+            Queued::Other
+        };
+    }
+    let n = n as usize;
+    if n == 0 {
+        Queued::Other // EOF
+    } else if n == limit {
+        Queued::Full // wake the decoder regardless of message type
+    } else if n.is_multiple_of(FRAME)
+        && window[..n]
+            .chunks_exact(FRAME)
+            .all(|frame| frame.starts_with(&[0, 0, 0, 13, 6]))
+    {
+        Queued::Requests
+    } else {
+        Queued::Other
     }
 }
 
@@ -221,6 +340,111 @@ mod tests {
             .await
             .expect("socket stranded below threshold")
             .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gathering_is_bounded_even_after_a_late_timer_and_resets_on_rearm() {
+        let (io, _client) = pair().await;
+        let probe = UploadProbe::default();
+        let mut policy = batch(8);
+        let tick = Duration::from_millis(1);
+        let due = Instant::now();
+        policy.arm(&io, Some(&probe));
+        assert_eq!(
+            policy.gather_until(&io, Refill::Gather, Some(&probe), due),
+            Some(due + tick)
+        );
+        assert_eq!(
+            policy.gather_until(&io, Refill::Gather, Some(&probe), due + tick),
+            None
+        );
+        policy.restore(&io, Resume::Deadline, Some(&probe)).unwrap();
+        assert_eq!(get(stream(&io)).unwrap(), 1);
+        policy.arm(&io, Some(&probe));
+        tokio::time::advance(tick).await;
+        assert_eq!(
+            policy.gather_until(&io, Refill::Gather, Some(&probe), due),
+            None
+        );
+        policy.restore(&io, Resume::Deadline, Some(&probe)).unwrap();
+        policy.arm(&io, Some(&probe));
+        assert!(policy
+            .gather_until(&io, Refill::Gather, Some(&probe), Instant::now())
+            .is_some());
+        policy.restore(&io, Resume::Command, Some(&probe)).unwrap();
+        assert_eq!(get(stream(&io)).unwrap(), 1);
+        assert_eq!(probe.lowat_extended.load(Relaxed), 2);
+        assert_eq!(probe.lowat_empty.load(Relaxed), 3);
+        assert_eq!(probe.lowat_reexpired.load(Relaxed), 1);
+        assert_eq!(probe.expired.load(Relaxed), 2);
+        assert_eq!(probe.interrupted.load(Relaxed), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn peek_keeps_requests_in_order_and_defers_to_controls_and_short_frames() {
+        let request = Message::Request {
+            piece: 2,
+            begin: 0,
+            length: 16384,
+        };
+        let cancel = Message::Cancel {
+            piece: 2,
+            begin: 0,
+            length: 16384,
+        };
+        let (mut io, mut client) = pair().await;
+        client.set_nodelay(true).unwrap();
+        let mut policy = batch(4);
+        policy.arm(&io, None);
+        client.write_all(&request.encode()).await.unwrap();
+        assert_eq!(inspect(&io, 4), Queued::Requests);
+        assert_eq!(
+            policy.gather_until(&io, Refill::Immediate, None, Instant::now()),
+            None
+        );
+        assert!(policy
+            .gather_until(&io, Refill::Gather, None, Instant::now())
+            .is_some());
+        client.write_all(&cancel.encode()).await.unwrap();
+        assert_eq!(inspect(&io, 4), Queued::Other);
+        policy.restore(&io, Resume::Deadline, None).unwrap();
+        assert_eq!(io.next().await.unwrap(), Some(request.clone()));
+        assert_eq!(io.next().await.unwrap(), Some(cancel.clone()));
+
+        policy.arm(&io, None);
+        client.write_all(&request.encode()[..7]).await.unwrap();
+        assert_eq!(inspect(&io, 4), Queued::Other);
+        assert_eq!(
+            policy.gather_until(&io, Refill::Gather, None, Instant::now()),
+            None
+        );
+        client.write_all(&request.encode()[7..]).await.unwrap();
+        client.write_all(&request.encode().repeat(3)).await.unwrap();
+        assert_eq!(inspect(&io, 4), Queued::Full);
+        policy.restore(&io, Resume::Socket, None).unwrap();
+        for _ in 0..4 {
+            assert_eq!(io.next().await.unwrap(), Some(request.clone()));
+        }
+        policy.arm(&io, None);
+        client.shutdown().await.unwrap();
+        assert_eq!(inspect(&io, 4), Queued::Other);
+        policy.restore(&io, Resume::Deadline, None).unwrap();
+        assert_eq!(io.next().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn buffered_fragment_never_gets_a_second_delay() {
+        let (mut io, _client) = pair().await;
+        let mut policy = batch(4);
+        policy.arm(&io, None);
+        if let PeerIo::Tcp(tcp) = &mut io {
+            tcp.read_buffer_mut().extend_from_slice(&[0, 0]);
+        }
+        assert_eq!(inspect(&io, 4), Queued::Other);
+        assert!(policy
+            .gather_until(&io, Refill::Gather, None, Instant::now())
+            .is_none());
+        policy.restore(&io, Resume::Deadline, None).unwrap();
     }
 
     #[tokio::test]
@@ -342,7 +566,7 @@ fn refill_is_opt_in_and_does_not_scan_bitfields_for_ineligible_peers() {
     for value in [None, Some("0"), Some("unknown")] {
         assert_eq!(Refill::from_setting(value, true, || panic!()), Immediate);
     }
-    for (flag, mode) in [("1", Pause), ("overlap", Overlap)] {
+    for (flag, mode) in [("1", Pause), ("overlap", Overlap), ("gather", Gather)] {
         assert_eq!(
             Refill::from_setting(Some(flag), false, || panic!()),
             Immediate

@@ -9367,7 +9367,10 @@ where
         } else {
             UPLOAD_ACCOUNTING_BATCH_BYTES
         };
-        let collect_refills = refill_mode != threshold::Refill::Immediate;
+        let collect_refills = matches!(
+            refill_mode,
+            threshold::Refill::Pause | threshold::Refill::Overlap
+        );
         let overlap_refills = refill_mode == threshold::Refill::Overlap;
         let mut threshold =
             threshold::Threshold::new(plain_upload && refill_mode != threshold::Refill::Pause);
@@ -10560,6 +10563,13 @@ where
                 )?;
             }
             PeerTurn::IntakeDeadline => {
+                if threshold.active() && (refill_mode == threshold::Refill::Gather || probe.is_some()) {
+                    let due = upload_coalescing_flush.due();
+                    if let Some(stop) = threshold.gather_until(&peer_io, refill_mode, probe, due) {
+                        upload_coalescing_flush.arm(stop);
+                        continue;
+                    }
+                }
                 threshold.restore(&peer_io, threshold::Resume::Deadline, probe)?;
                 // Poll the decoder before dispatch. A cancel or disconnect
                 // that arrived during the pause must precede new reads.

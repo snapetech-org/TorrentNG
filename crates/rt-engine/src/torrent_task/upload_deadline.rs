@@ -12,6 +12,14 @@ impl Deadline<'_> {
         self.0.set(Some(sleep_until(deadline)));
     }
 
+    pub(super) fn due(&self) -> Instant {
+        self.0
+            .as_ref()
+            .as_pin_ref()
+            .expect("armed upload deadline")
+            .deadline()
+    }
+
     pub(super) fn cancel(&mut self) {
         if self.0.is_some() {
             self.0.set(None);
