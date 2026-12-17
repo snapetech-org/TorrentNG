@@ -5,6 +5,20 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## December 17 peer driver, read size and CPU placement
+
+The [peer driver comparison](seed-driver-20261217.md) found that
+conditionally extending TCP collection reduced receive wakes by
+24.7% but left CPU effectively unchanged. Keeping the socket threshold
+at eight requests while allowing sixteen storage blocks saved 27.5%
+CPU in four sustained pairs. It raised peak PSS from 10.766 to
+11.699 MiB, so keep the eight-block profile as the memory control.
+Across eight sustained runs the control averaged 5.737 CPU-s/GiB
+against 2.573 for rTorrent and had median peak PSS of 10.688 versus
+11.689 MiB. The control missed the absolute target by 49 KiB.
+[Reproduction commands](../seed-efficiency-pipeline.md#vary-the-read-size-without-changing-tcp-batching)
+cover read grouping, timer settings and CPU placement.
+
 ## December 17 shared upload deadlines and socket timing
 
 The [shared refill study](seed-pulse-20261217.md) found that one

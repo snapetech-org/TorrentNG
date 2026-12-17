@@ -1,0 +1,178 @@
+{
+  "runtime": {
+    "collect": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "gather": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1",
+      "TNG_UPLOAD_REFILL_WAIT": "gather"
+    },
+    "previous": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "eight": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "four": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "4",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "immediate": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "pause": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "8",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1",
+      "TNG_UPLOAD_REFILL_WAIT": "1"
+    },
+    "rt": {},
+    "collect16": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "16",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    },
+    "gather16": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "16",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1",
+      "TNG_UPLOAD_REFILL_WAIT": "gather"
+    },
+    "split": {
+      "MALLOC_ARENA_MAX": "1",
+      "TNG_STORAGE_ANON_LARGE_FRAMES": "auto",
+      "TNG_STORAGE_SCATTER_READS": "16",
+      "TNG_STORAGE_SCATTER_PREFETCH": "demand",
+      "TNG_STORAGE_PEER_READ_NOWAIT": "hybrid-confirm",
+      "TNG_UPLOAD_RCVLOWAT": "8",
+      "TNG_UPLOAD_TURN_WAKE": "pulse",
+      "TNG_DAEMON_TEXT_RECLAIM": "1",
+      "GLIBC_TUNABLES": "glibc.malloc.tcache_count=1"
+    }
+  },
+  "sha256": {
+    "new": "800634dad23f98c014b0ea1184f92a9e12171c330b2229595152d827d656fab6",
+    "previous": "702d43a24370674c3a22f8f1d75048e7f02ccff19fb45ccff17ddb4dafe8bcf1",
+    "rt": "d5103970fcc559adbde431f9a4ca7ac096b60500acd8efd33d0e888585ba1a72"
+  },
+  "sweeps": [
+    [
+      "driver-capped",
+      17,
+      1732017,
+      [
+        "collect",
+        "gather",
+        "previous",
+        "rt"
+      ]
+    ],
+    [
+      "driver-warm",
+      12,
+      1732012,
+      [
+        "collect",
+        "gather",
+        "previous",
+        "rt"
+      ]
+    ],
+    [
+      "driver-evicted",
+      11,
+      1732011,
+      [
+        "collect",
+        "gather",
+        "previous",
+        "rt"
+      ]
+    ],
+    [
+      "driver-short",
+      14,
+      1732014,
+      [
+        "collect",
+        "gather",
+        "previous",
+        "rt"
+      ]
+    ],
+    [
+      "split-capped",
+      17,
+      1736017,
+      [
+        "collect",
+        "split",
+        "previous",
+        "rt"
+      ]
+    ]
+  ]
+}

@@ -1,0 +1,17 @@
+arm,control,metric,n,total_pct,median_pair_pct,wins,min_omit_pct,max_omit_pct
+single-collect,pool-collect,cpu_s_gib,4,-37.742789,-46.158757,3,-53.521998,-27.718295
+single-collect,pool-collect,peak_pss_mib,4,,-2.634958,3,,
+single-collect,pool-collect,mib_s,4,,-0.42103,1,,
+single-collect,pool-collect,worst_peer_p99_ms,4,,-12.861669,3,,
+single-rt,pool-rt,cpu_s_gib,4,-30.859343,-20.517635,3,-39.635643,-12.232366
+single-rt,pool-rt,peak_pss_mib,4,,-3.607134,2,,
+single-rt,pool-rt,mib_s,4,,-0.960979,1,,
+single-rt,pool-rt,worst_peer_p99_ms,4,,-0.220518,2,,
+single-collect,single-rt,cpu_s_gib,4,112.770348,130.071814,1,70.870851,165.562973
+single-collect,single-rt,peak_pss_mib,4,,-12.053626,4,,
+single-collect,single-rt,mib_s,4,,3.305086,3,,
+single-collect,single-rt,worst_peer_p99_ms,4,,-90.244437,4,,
+pool-collect,pool-rt,cpu_s_gib,4,136.295225,151.684193,0,100.528533,193.745081
+pool-collect,pool-rt,peak_pss_mib,4,,-10.043321,4,,
+pool-collect,pool-rt,mib_s,4,,3.121244,3,,
+pool-collect,pool-rt,worst_peer_p99_ms,4,,-88.753745,4,,
