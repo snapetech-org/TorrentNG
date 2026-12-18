@@ -125,6 +125,33 @@ The result applies to that workload and build. See the
 [benchmark summary](docs/research/README.md#december-15-warm-cache-seeding)
 and [release evidence](docs/RELEASE_EVIDENCE.md#main-20261215-1).
 
+### Latest sustained upload comparison
+
+In the latest four-receiver loopback test, all clients shared a 16 MiB/s
+upload cap. TorrentNG's eight-block Collect profile used **10.638 MiB median
+peak PSS**, compared with 11.940 MiB for rTorrent, and its worst-peer p99
+request latency was **287 ms**, compared with 964 ms. The paired-buffer
+profile lowered p99 further to **233 ms**, while using 11.362 MiB. Across
+these tested profiles, TorrentNG used less memory and had lower request
+latency than rTorrent.
+
+CPU remains the clear gap. The most CPU-efficient TorrentNG profile in this
+test, paired buffers, used **5.706 CPU-s/GiB**, while rTorrent used 3.144.
+The eight-block Collect profile used 7.083 CPU-s/GiB. These capped results
+show a 19% median memory advantage and 3.4× lower p99 for Collect, alongside
+81% more CPU per GiB. The paired profile achieved 4.1× lower p99 and 5.7%
+less memory, at 81% more CPU. This is a controlled Linux loopback workload,
+not a general performance ranking. The earlier 10.438 MiB TorrentNG result
+remains about 205 KiB below the latest Collect median, so the memory lead is
+not yet consistent with the best historical measurement.
+
+See the [full sustained grant comparison](docs/research/seed-bounded-20261217.md)
+for per-round results and limits. Collect is available as an opt-in
+[Linux x86-64 build](https://github.com/snapetech-org/TorrentNG/releases/download/main-20261217-3/torrentngd-collect-main-20261217-3-linux-x86_64.tar.gz).
+The latest release adds Swarm Switch updates, while this performance table
+describes the earlier measured benchmark revision. No new performance run
+was conducted on the release binary.
+
 ### Earlier five-client release-default screen
 
 The October 24 comparison used three randomized rounds of local,

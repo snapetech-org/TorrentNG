@@ -5,6 +5,29 @@ build/configuration links close to each claim. Lower CPU and memory are better.
 No tested configuration consistently matches rTorrent on both CPU and RAM
 across the capped and uncapped workloads.
 
+## Where TorrentNG leads and where it is close
+
+In the latest four-receiver sustained test, four clients shared a 16 MiB/s
+loopback upload cap. The eight-block Collect profile used 10.638 MiB median
+peak PSS versus 11.940 MiB for rTorrent, and its worst-peer p99 latency was
+287 ms versus 964 ms. Paired buffers lowered p99 to 233 ms and used 11.362
+MiB. Thus the tested TorrentNG profiles used less peak memory and served
+requests with lower p99 latency than rTorrent in this workload.
+
+CPU is still behind. The paired profile was the most efficient TorrentNG
+configuration at 5.706 CPU-s/GiB, 81% above rTorrent's 3.144. Collect used
+7.083 CPU-s/GiB. Collect's median PSS was about 11% lower than rTorrent's,
+while paired buffers were about 5% lower. The 10.438 MiB historical TorrentNG
+result remains about 205 KiB below Collect's latest median. Treat the memory
+advantage as demonstrated for this comparison, with the best prior result
+still ahead. These loopback results do not establish performance on other
+hosts, storage devices, or workloads. The release build at
+`main-20261217-3` includes later source changes and has not been benchmarked
+against rTorrent, so this comparison describes the tested research revision.
+
+See the [grant comparison](seed-bounded-20261217.md) for all profiles,
+per-round evidence, and measurement limits.
+
 ## December 17 compact baseline replay
 
 Use [Collect from the pulse study](seed-pulse-20261217.md) as the
