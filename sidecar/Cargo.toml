@@ -36,6 +36,8 @@ rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 rt-logging = { path = "../crates/rt-logging" }
+rt-metainfo = { path = "../crates/rt-metainfo" }
+rt-dht = { path = "../crates/rt-dht" }
 
 # Error handling
 anyhow = "1"

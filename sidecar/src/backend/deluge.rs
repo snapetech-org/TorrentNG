@@ -97,7 +97,7 @@ impl TorrentBackend for DelugeBackend {
             supports_file_priority: true,
             supports_tracker_edit: true,
             supports_recheck: true,
-            supports_swarm_switch: false,
+            supports_swarm_switch: true,
             supports_torrent_export: false,
             supports_webseed_reads: false,
             supports_piece_state_reads: false,
@@ -319,7 +319,7 @@ impl TorrentBackend for DelugeBackend {
         let torrent = self
             .rpc(
                 "core.get_torrent_status",
-                json!([hash, ["files", "file_priorities"]]),
+                json!([hash, ["files", "file_priorities", "file_progress"]]),
             )
             .await?;
         let priorities = required_array(&torrent, "file_priorities", "core.get_torrent_status")?;
@@ -334,7 +334,16 @@ impl TorrentBackend for DelugeBackend {
         let mut result = Vec::with_capacity(files.len());
         for (index, file) in files.iter().enumerate() {
             let size = required_nonnegative_i64(file, "size")?;
-            let progress = required_f64(file, "progress")?;
+            let progress = match torrent.get("file_progress") {
+                Some(values) => {
+                    values
+                        .get(index)
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| anyhow::anyhow!("Missing Deluge file progress"))?
+                        * 100.0
+                }
+                None => required_f64(file, "progress")?,
+            };
             if !progress.is_finite() || !(0.0..=100.0).contains(&progress) {
                 bail!("Deluge file {index} returned invalid progress");
             }
@@ -343,9 +352,12 @@ impl TorrentBackend for DelugeBackend {
                     "Deluge torrent status returned a non-integer priority for file {index}"
                 )
             })?;
-            if !(0..=2).contains(&priority) {
-                bail!("Deluge file {index} returned invalid priority {priority}");
-            }
+            let priority = match priority {
+                0 => 0,
+                1 | 4 => 1,
+                2 | 5..=7 => 2,
+                _ => bail!("Deluge file {index} returned invalid priority {priority}"),
+            };
             let completed = ((size as f64 * (progress / 100.0)).round() as i64).min(size);
             result.push(RawFile {
                 index,

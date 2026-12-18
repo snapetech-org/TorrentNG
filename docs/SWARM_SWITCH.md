@@ -1,11 +1,75 @@
 # Swarm Switch
 
-Swarm Switch is a reversible public recovery session for a private torrent in
-TorrentNG's native engine. Use it to finish a slow download, repair missing pieces,
+Swarm Switch is a reversible public recovery session for a private torrent on
+the native engine or through the Bridge. Use it to finish a slow download, repair missing pieces,
 or keep seeding when a private tracker has retired a torrent. It is available in
 the WebUI detail panel and Properties → Swarm.
 
-## User workflow
+## Choosing a swarm
+
+Open **Properties → Swarm** on the private torrent. **Compare all four public
+variants** checks the four transformations below. The WebUI groups duplicate
+hashes and selects the strongest observation by sampled seeds, reachable peers,
+estimated seeds and discovered peers, in that order. Choose any result to inspect
+it. If every result is unknown, the first selection has no evidence of activity.
+A partial comparison flags failed requests. The final **Use public swarm**
+action is always explicit. No title, filename or alternative-release search runs.
+
+**Restore the private swarm automatically after completion** is opt-in per
+switch. Leave it off to seed publicly. The native engine waits for the public
+entry to be seeding with zero bytes left. It records the preference in the same
+transaction as the link and checks it again after restart. If a restoration
+fails, inspect the linked entry and retry manually. The native restore operation
+verifies the files against the original torrent.
+
+## External Bridge clients
+
+| Client | Private metainfo source |
+| --- | --- |
+| qBittorrent | Client export, or supply the private file |
+| rTorrent | Mounted session file under `TNG_SESSION_DIR`, or supply the private file |
+| Transmission, Deluge | Supply the original private file |
+| TorrentNG through Bridge | Same behavior as native |
+
+For the four external clients, use a v1 or hybrid torrent with the original
+save directory, normal file selection and original tracker list. Private
+metainfo must match the full private hash. Each file upload is limited to
+8 MiB. Pure v2, remapped paths, omitted files and mismatched tracker sets
+are unsupported in this mode. A supplied private file with web seeds is
+rejected. The public candidate must pass the same payload checks as native.
+
+1. Enable DHT in the torrent client for public transfers. For discovery before
+   switching, check **Check public peers over DHT from the Bridge host**.
+   This queries public hashes from the Bridge's network connection, which can
+   differ from the remote client's VPN. Leave the box clear for offline hash
+   comparison. Administrators can set `TNG_BRIDGE_SWARM_DHT=0` to disable these
+   lookups or `1` to perform them for each comparison. Bridge lookup reports
+   discovered endpoints only. It does not sample handshakes or scrape trackers.
+2. Compare the hashes, review the selected candidate and confirm the handoff.
+   The Bridge saves the original metainfo, directory and category, requests a
+   stop, waits for inactivity, removes the entry with file deletion disabled
+   and checks that the hash has disappeared. It adds the counterpart paused,
+   verifies the reported layout, then asks the client to recheck and start.
+   The client controls verification, queuing, temporary directories and I/O.
+3. Open the new public entry and choose **Restore private swarm** to reverse
+   the handoff. Automatic restoration checks for an active, complete public
+   entry every 15 seconds while the Bridge runs. If the handoff was interrupted,
+   the torrent list offers recovery by original hash even between entries.
+
+The external client sees one entry at a time. Its local history, limits, tags
+and other client-specific settings can reset on each replacement. Keep a
+backup of the original. The Bridge serializes handoffs with other Bridge API
+mutations. It cannot fence direct RPC, other instances, watch folders, client
+hooks or external automation. Keep those from re-adding, moving or deleting
+either entry. Use the native engine when exclusive ownership is required.
+
+Keep `swarm-switch.sqlite` in the Bridge data directory persistent and private.
+It contains private tracker URLs and may contain passkeys. Recovery is scoped
+to the configured backend endpoint and username. The record is removed after
+the private entry is reinstalled and the client accepts recheck and start.
+The native **Delete retained private copy** action is unavailable in this mode.
+
+## Native user workflow
 
 1. Open **Swarm Switch** on a private torrent. Choose a generated counterpart or
    provide a known public `.torrent`.
@@ -204,8 +268,14 @@ Repeated activation of the same active candidate is idempotent. A different
 candidate requires restore first. Restore through the original identity is
 idempotent after success. Restoring an independent public torrent fails explicitly.
 
+Set `auto_restore=true` on activation for automatic private restoration.
 The WebUI Bridge forwards these routes when connected to the TorrentNG engine.
-Other backend types report this capability as unavailable.
+External clients use the same paths with `bridge_handoff=true` in status.
+Only external clients accept `original_torrent_base64`, `probe_public` and
+`confirm_handoff`. The latter must be true for external activation.
+`GET /api/v1/swarm-recovery` on the Bridge lists interrupted private hashes.
+External `dht_enabled` is null because Bridge discovery and client DHT are
+configured independently.
 
 The feature is capability-gated with `supports_swarm_switch`. Third-party engines
 must not expose a raw private-flag override in its place: they do not participate

@@ -54,7 +54,7 @@ pub const MAX_REQUEST_URI_BYTES: usize = 16 * 1024;
 /// them independently from the larger multipart upload ceiling so malformed
 /// JSON cannot consume the upload budget before a handler validates fields.
 pub const MAX_JSON_BODY_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SWARM_JSON_BODY_BYTES: usize = 12 * 1024 * 1024;
+const MAX_SWARM_JSON_BODY_BYTES: usize = 24 * 1024 * 1024;
 static SWARM_UPLOADS: Semaphore = Semaphore::const_new(2);
 
 /// Form login carries only credentials. Keep it far below the global body
@@ -152,9 +152,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::torrent_start),
         )
         .route("/api/v1/torrents/{hash}/stop", post(handlers::torrent_stop))
+        .route("/api/v1/swarm-recovery", get(super::bridge_swarm::pending))
         .route("/api/v1/torrents/{hash}/swarm-switch", get(handlers::swarm_status))
-        .route("/api/v1/torrents/{hash}/swarm-switch/preview", post(handlers::swarm_preview).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
-        .route("/api/v1/torrents/{hash}/swarm-switch/public", post(handlers::swarm_public).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
+        .route("/api/v1/torrents/{hash}/swarm-switch/preview", post(handlers::swarm_preview).layer(DefaultBodyLimit::max(MAX_SWARM_JSON_BODY_BYTES)))
+        .route("/api/v1/torrents/{hash}/swarm-switch/public", post(handlers::swarm_public).layer(DefaultBodyLimit::max(MAX_SWARM_JSON_BODY_BYTES)))
         .route("/api/v1/torrents/{hash}/swarm-switch/restore", post(handlers::swarm_restore))
         .route(
             "/api/v1/torrents/{hash}/recheck",
@@ -268,6 +269,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(
             crate::multipart::MAX_DEFAULT_REQUEST_BODY_BYTES,
         ))
+        .layer(middleware::from_fn(swarm_write_guard))
         .layer(middleware::from_fn(request_log))
         .layer(middleware::from_fn(json_body_guard))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
@@ -280,6 +282,21 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+// Allow normal Bridge mutations concurrently, but drain them before either
+// the worker or the WebUI changes which torrent owns a payload. The qBit
+// compatibility endpoints can also mutate through GET.
+async fn swarm_write_guard(req: Request<Body>, next: middleware::Next) -> Response {
+    let path = req.uri().path();
+    let compatibility = path.starts_with("/api/v2/") || path.starts_with("/api/qb/v2/");
+    let swarm = req.extensions().get::<MatchedPath>().is_some_and(|route| {
+        route.as_str().starts_with("/api/v1/torrents/{hash}/swarm-switch")
+    });
+    let _access = if !swarm && (compatibility || req.method() != axum::http::Method::GET) {
+        Some(super::bridge_swarm::SWITCH.read().await)
+    } else { None };
+    next.run(req).await
+}
 
 async fn request_log(req: Request<Body>, next: middleware::Next) -> Response {
     let method = req.method().clone();

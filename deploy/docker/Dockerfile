@@ -5,27 +5,10 @@
 FROM rust:1.97-alpine@sha256:3c38f3f82c2f3d73da3b38e18d279393a04cb43ddded0e35088a8c3324d40900 AS torrentng-service-build
 RUN apk add --no-cache musl-dev pkgconf openssl-dev openssl-libs-static zlib=1.4-r0
 WORKDIR /src
-RUN printf '%s\n' \
-    '[workspace]' \
-    'resolver = "2"' \
-    'exclude = ["sidecar"]' \
-    'members = ["crates/rt-logging"]' \
-    '' \
-    '[workspace.package]' \
-    'version = "0.1.0"' \
-    'edition = "2021"' \
-    'rust-version = "1.97"' \
-    'license = "GPL-3.0-or-later"' \
-    '' \
-    '[workspace.dependencies]' \
-    'serde = { version = "1", features = ["derive"] }' \
-    'tracing = "0.1"' \
-    'tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }' \
-    > Cargo.toml
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY sidecar/Cargo.toml sidecar/Cargo.lock ./sidecar/
 COPY vendor/openidconnect ./vendor/openidconnect
-COPY crates/rt-logging/Cargo.toml ./crates/rt-logging/
-COPY crates/rt-logging/src ./crates/rt-logging/src
 WORKDIR /src/sidecar
 # Cache deps layer: build a stub main so cargo can fetch and compile deps
 RUN mkdir src && echo 'fn main(){}' > src/main.rs && echo '' > src/lib.rs && \

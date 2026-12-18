@@ -4,6 +4,7 @@ RUN apk add --no-cache build-base musl-dev perl pkgconf
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY vendor/openidconnect ./vendor/openidconnect
 COPY sidecar/Cargo.toml sidecar/Cargo.lock ./sidecar/
 COPY sidecar/src ./sidecar/src
 

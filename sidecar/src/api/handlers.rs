@@ -3561,6 +3561,9 @@ async fn forward_swarm_switch(
     if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    if s.backend.backend_type() != crate::backend::BackendType::Torrentng {
+        return super::bridge_swarm::handle(&s, &hash.to_ascii_lowercase(), action, body).await;
+    }
     match s.backend.swarm_switch(&hash.to_ascii_lowercase(), action, body).await {
         Ok((code, value)) => {
             if code < 300 && matches!(action, "public" | "restore") { emit_torrent_updated(&s, &hash).await; }

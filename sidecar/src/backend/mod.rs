@@ -273,7 +273,7 @@ fn is_valid_unicast(ip: IpAddr) -> bool {
     }
 }
 
-fn is_public_unicast(ip: IpAddr) -> bool {
+pub(crate) fn is_public_unicast(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             is_valid_unicast(IpAddr::V4(ip))

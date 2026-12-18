@@ -60,8 +60,8 @@ export interface TorrentSummary {
 }
 
 export type SwarmVariant = 'remove_private' | 'private_zero' | 'remove_private_and_source' | 'private_zero_without_source' | 'supplied'
-export interface SwarmCandidateRequest { variant: SwarmVariant; public_torrent_base64?: string; expected_public_hash?: string }
-export interface SwarmStatus { original_hash: string | null; public_hash: string | null; phase: string; can_switch: boolean; can_restore: boolean; dht_enabled: boolean; active_state: string; verified_bytes: number; total_bytes: number }
+export interface SwarmCandidateRequest { variant: SwarmVariant; public_torrent_base64?: string; expected_public_hash?: string; original_torrent_base64?: string; confirm_handoff?: boolean; probe_public?: boolean; auto_restore?: boolean }
+export interface SwarmStatus { original_hash: string | null; public_hash: string | null; phase: string; can_switch: boolean; can_restore: boolean; dht_enabled: boolean | null; auto_restore?: boolean; bridge_handoff?: boolean; bridge_probe?: boolean; probe_optional?: boolean; requires_original?: boolean; active_state: string; verified_bytes: number; total_bytes: number }
 export interface SwarmComparison {
   candidate: { original_hash: string; public_hash: string; public_v2_hash: string | null; piece_length: number; piece_count: number; files: number; total_bytes: number; variant: SwarmVariant }
   public: { status: string; observed_at: number; responding_nodes: number; discovered_peers: number | null; seed_estimate: number | null; peer_estimate: number | null; sampled_peers: number; reachable_peers: number; observed_seeds: number; bounded: boolean }
@@ -1091,6 +1091,7 @@ export const api = {
   },
 
   swarm: {
+    recovery: () => get<string[]>('/swarm-recovery'),
     status: (hash: string) => swarmRequest<SwarmStatus>(hash, ''),
     compare: (hash: string, request: SwarmCandidateRequest) => swarmRequest<SwarmComparison>(hash, '/preview', request),
     public: (hash: string, request: SwarmCandidateRequest) => swarmRequest<SwarmStatus>(hash, '/public', request),

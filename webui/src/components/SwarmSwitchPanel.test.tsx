@@ -24,6 +24,12 @@ beforeEach(() => {
     const path = String(input)
     calls.push({ path, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : null })
     if (path.endsWith('/engine')) return response({ backend: { capabilities: { supports_swarm_switch: supported } } })
+    if (path.endsWith('/preview') && comparison.public.status === 'batch') {
+      const { variant } = JSON.parse(String(init?.body))
+      const preferred = variant === 'private_zero'
+      return response({ ...comparison, candidate: { ...comparison.candidate, variant, public_hash: preferred ? 'c'.repeat(40) : publicHash },
+        public: { ...comparison.public, observed_seeds: preferred ? 2 : 0, discovered_peers: preferred ? 3 : 10 } })
+    }
     if (path.endsWith('/preview')) return previewFailure ? response({ error: { message: previewFailure } }, 409) : response(comparison)
     if (path.endsWith('/public')) { status = { ...status, public_hash: publicHash, phase: 'public', can_switch: false, can_restore: true }; return response(status) }
     if (path.endsWith('/restore')) { status = { ...status, public_hash: null, phase: 'private', can_switch: true, can_restore: false }; return response(status) }
@@ -102,4 +108,41 @@ describe('Swarm Switch', () => {
     expect(((await screen.findByRole('button', { name: 'Restore private swarm' })) as HTMLButtonElement).disabled).toBe(false)
   })
 
+
+  it('ranks distinct exact candidates without activating until confirmed', async () => {
+    comparison.public.status = 'batch'
+    const user = userEvent.setup(); mount()
+    await user.click(await screen.findByRole('button', { name: 'Compare all four public variants' }))
+    await screen.findByLabelText('Swarm comparison')
+    expect(calls.filter(c => c.path.endsWith('/preview')).map(c => (c.body as { variant: string }).variant)).toEqual([
+      'remove_private', 'private_zero', 'remove_private_and_source', 'private_zero_without_source',
+    ])
+    expect(screen.getAllByRole('button', { name: /Discovered peers/ })).toHaveLength(2)
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('private_zero')
+    expect(calls.some(c => c.path.endsWith('/public'))).toBe(false)
+    await user.click(screen.getByLabelText(/automatically after completion/))
+    await user.click(screen.getByRole('button', { name: 'Use public swarm' }))
+    expect(calls.find(c => c.path.endsWith('/public'))?.body).toEqual({ variant: 'private_zero', expected_public_hash: 'c'.repeat(40), auto_restore: true })
+  })
+
+  it('requires the original where export is unavailable and explicit Bridge consent', async () => {
+    status = { ...status, bridge_handoff: true, requires_original: true, dht_enabled: null, probe_optional: true }
+    const user = userEvent.setup(); mount()
+    const compare = await screen.findByRole('button', { name: 'Compare swarms' }) as HTMLButtonElement
+    expect(compare.disabled).toBe(true)
+    await user.upload(screen.getByLabelText(/Original private/), new File(['abc'], 'original.torrent', { type: 'application/x-bittorrent' }))
+    await waitFor(() => expect(compare.disabled).toBe(false))
+    await user.click(screen.getByLabelText(/Check public peers/))
+    await user.click(compare)
+    await screen.findByLabelText('Swarm comparison')
+    const activate = screen.getByRole('button', { name: 'Use public swarm' }) as HTMLButtonElement
+    expect(activate.disabled).toBe(true)
+    await user.click(screen.getByLabelText(/Replace the client entry/))
+    await user.click(activate)
+    const restore = await screen.findByRole('button', { name: 'Restore private swarm' })
+    expect(calls.find(c => c.path.endsWith('/public'))?.body).toMatchObject({ original_torrent_base64: 'YWJj', expected_public_hash: publicHash, confirm_handoff: true, probe_public: true })
+    expect(screen.queryByText('Delete retained private copy…')).toBeNull()
+    await user.click(restore)
+    expect(calls.some(c => c.path.endsWith('/restore'))).toBe(true)
+  })
 })

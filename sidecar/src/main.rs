@@ -235,6 +235,7 @@ async fn main() -> Result<()> {
         )),
         ws_clients: Arc::new(tokio::sync::Semaphore::new(api::server::MAX_WS_CLIENTS)),
     };
+    api::bridge_swarm::start_worker(state.clone());
     let app = build_router(state);
 
     let addr: std::net::SocketAddr = cfg

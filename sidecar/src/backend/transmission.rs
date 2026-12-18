@@ -101,7 +101,7 @@ impl TorrentBackend for TransmissionBackend {
             supports_file_priority: true,
             supports_tracker_edit: true,
             supports_recheck: true,
-            supports_swarm_switch: false,
+            supports_swarm_switch: true,
             supports_torrent_export: false,
             supports_webseed_reads: false,
             supports_piece_state_reads: false,
@@ -688,6 +688,9 @@ fn required_i64(value: &Value, key: &str) -> Result<i64> {
 
 fn required_nonnegative_i64(value: &Value, key: &str) -> Result<i64> {
     let value = required_i64(value, key)?;
+    if value == -1 && matches!(key, "leecherCount" | "seederCount" | "downloadCount") {
+        return Ok(0);
+    }
     if value < 0 {
         bail!("Transmission response contains negative {key}");
     }
@@ -703,6 +706,10 @@ fn required_f64(value: &Value, key: &str) -> Result<f64> {
 
 fn required_nonnegative_f64(value: &Value, key: &str) -> Result<f64> {
     let value = required_f64(value, key)?;
+    // Newly added torrents can have an undefined or infinite ratio.
+    if key == "uploadRatio" && (value == -1.0 || value == -2.0) {
+        return Ok(0.0);
+    }
     if !value.is_finite() || value < 0.0 {
         bail!("Transmission response contains invalid {key}");
     }

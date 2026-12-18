@@ -107,6 +107,26 @@ impl QbittorrentBackend {
             .await
             .map_err(reqwest::Error::without_url)
             .with_context(|| format!("qBittorrent POST {path}"))?;
+        // qBittorrent 5 renamed pause/resume. Retry only for a missing endpoint.
+        let response = if response.status() == StatusCode::NOT_FOUND {
+            let alternate = match path {
+                "api/v2/torrents/pause" => Some("api/v2/torrents/stop"),
+                "api/v2/torrents/resume" => Some("api/v2/torrents/start"),
+                _ => None,
+            };
+            if let Some(route) = alternate {
+                self.client
+                    .post(self.url(route)?)
+                    .form(form)
+                    .send()
+                    .await
+                    .map_err(reqwest::Error::without_url)?
+            } else {
+                response
+            }
+        } else {
+            response
+        };
         let body = response_bytes_bounded(response, 16 * 1024, &format!("qBittorrent POST {path}"))
             .await?;
         validate_qbit_mutation_body(&body, path)?;
@@ -256,7 +276,7 @@ impl TorrentBackend for QbittorrentBackend {
             supports_file_priority: true,
             supports_tracker_edit: true,
             supports_recheck: true,
-            supports_swarm_switch: false,
+            supports_swarm_switch: true,
             supports_torrent_export: true,
             supports_webseed_reads: true,
             supports_piece_state_reads: true,
@@ -372,6 +392,7 @@ impl TorrentBackend for QbittorrentBackend {
             .part("torrents", part)
             .text("savepath", save_path.to_owned())
             .text("category", category.to_owned())
+            .text("stopped", if start { "false" } else { "true" })
             .text("paused", if start { "false" } else { "true" });
         let response = self
             .client
@@ -880,7 +901,10 @@ fn map_torrent(t: QbitTorrent) -> Result<RawTorrent> {
     }
     let num_seeds = qbit_nonnegative_i64(t.num_seeds, "num_seeds")?;
     let num_leechs = qbit_nonnegative_i64(t.num_leechs, "num_leechs")?;
-    let num_complete = qbit_nonnegative_i64(t.num_complete, "num_complete")?;
+    let num_complete = match t.num_complete {
+        Some(-1) => 0,
+        n => qbit_nonnegative_i64(n, "num_complete")?,
+    };
     Ok(RawTorrent {
         hash: hash.clone(),
         name: if t.name.trim().is_empty() {
@@ -1008,7 +1032,7 @@ fn qbit_nonnegative_i64(value: Option<i64>, field: &str) -> Result<i64> {
 
 fn qbit_optional_nonnegative_i64(value: Option<i64>, index: usize, field: &str) -> Result<i64> {
     match value {
-        None => Ok(0),
+        None | Some(-1) => Ok(0),
         Some(value) if value >= 0 => Ok(value),
         Some(value) => bail!("qBittorrent tracker {index} returned negative {field}: {value}"),
     }

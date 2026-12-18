@@ -2208,12 +2208,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "rt-bencode"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rt-dht"
+version = "0.1.0"
+dependencies = [
+ "rand 0.10.4",
+ "rt-bencode",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rt-hash"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "rt-logging"
 version = "0.1.0"
 dependencies = [
  "serde",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "rt-metainfo"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rt-bencode",
+ "rt-hash",
+ "rt-path",
+ "sha1",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
+name = "rt-path"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3050,7 +3097,9 @@ dependencies = [
  "rand 0.10.4",
  "reqwest 0.12.28",
  "reqwest 0.13.5",
+ "rt-dht",
  "rt-logging",
+ "rt-metainfo",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3295,6 +3344,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

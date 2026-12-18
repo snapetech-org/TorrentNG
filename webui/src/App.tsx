@@ -1,3 +1,4 @@
+import { BridgeRecovery } from './components/SwarmSwitchPanel'
 import { StorageFollowup } from './components/StorageFollowup'
 import { forgetReceipt } from './lib/storageReceipts'
 import { storeReviews } from './lib/pendingReviews'
@@ -1179,6 +1180,7 @@ export function App() {
         <nav className="tng-list-controls" aria-label={t('Torrent list filters and actions')} {...textProps('Torrent list filters and actions')}>
           <FilterBar params={params} onChange={updateParams} />
           <SavedViewsBar params={params} onApply={applySavedView} />
+          {health?.backend && ['rtorrent', 'qbittorrent', 'transmission', 'deluge'].includes(health.backend.type) && <BridgeRecovery />}
           <TorrentToolbar
             onSpeed={health?.native_engine ? () => setSpeedHashes([...selected]) : undefined}
             selectedCount={selected.size}

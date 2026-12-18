@@ -59,18 +59,25 @@ for local assistant access.
 
 ### Swarm Switch
 
-The native Engine's [Swarm Switch](docs/SWARM_SWITCH.md) helps recover a slow
+[Swarm Switch](docs/SWARM_SWITCH.md) helps recover a slow
 private download or keep a torrent available after its private tracker retires
 it. Compare private tracker reports with a public candidate's DHT peers and
 seeds, then switch only when that exact candidate proves it has the same
-content. TorrentNG keeps the original private torrent parked so you can restore
+content. The native engine keeps the original private torrent parked so you can restore
 it after a fresh file check.
 
 The public candidate has its own infohash and makes its metadata and your peer
 address public. A comparison is a bounded snapshot, not a swarm census, and a
 compatible public candidate may not exist. Deleting the retained private copy
 leaves the public torrent independent; a torrent added as public has no private
-copy to restore. Swarm Switch is available in the WebUI with the native Engine.
+copy to restore.
+
+Open **Properties → Swarm → Compare all four public variants** to check exact
+counterparts. You can opt into automatic private restoration on completion.
+The Bridge also supports qBittorrent, rTorrent, Transmission and Deluge through
+a [file-preserving handoff](docs/SWARM_SWITCH.md#external-bridge-clients).
+That mode replaces the client entry and can reset client history and settings.
+Transmission and Deluge require the original private `.torrent` file.
 
 ## Choose what to install
 
