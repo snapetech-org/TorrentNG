@@ -5942,3 +5942,132 @@ async fn bridge_grants_hide_tracker_credentials_and_never_inherit_proxy_admin() 
         );
     }
 }
+
+#[tokio::test]
+async fn bridge_swarm_transmission_round_trip() {
+    use base64::{prelude::BASE64_STANDARD as B64, Engine as _};
+    use serde_json::{json, Value};
+    use std::time::Duration;
+    use torrentng::backend::transmission::TransmissionBackend;
+
+    const PRIVATE: &[u8] = b"d8:announce17:https://t.invalid4:infod6:lengthi4e4:name4:file12:piece lengthi16384e6:pieces20:012345678901234567897:privatei1eee";
+    fn identity(raw: &[u8]) -> String {
+        hex::encode(
+            rt_metainfo::parse_torrent(raw)
+                .unwrap()
+                .v1_info_hash()
+                .unwrap(),
+        )
+    }
+
+    async fn rpc(
+        State(current): State<Arc<tokio::sync::Mutex<Option<String>>>>,
+        Json(req): Json<Value>,
+    ) -> Json<Value> {
+        let mut installed = current.lock().await;
+        let args = &req["arguments"];
+        let mut response = json!({});
+        match req["method"].as_str().unwrap() {
+            "torrent-get" => {
+                let rows=installed.iter().map(|h|json!({
+                    "hashString":h,"name":"file","status":0,"totalSize":4,"sizeWhenDone":4,"haveValid":0,
+                    "rateDownload":0,"rateUpload":0,"uploadedEver":0,"downloadedEver":0,"uploadRatio":-1,
+                    "downloadDir":"/data","addedDate":1,"doneDate":0,"peersConnected":0,"errorString":"","percentDone":0.0,
+                    "files":[{"name":"file","length":4,"bytesCompleted":0}],
+                    "fileStats":[{"wanted":true,"priority":0}],
+                    "trackerStats":[{"announce":"https://t.invalid","id":0,"tier":0,"lastAnnounceSucceeded":false,
+                        "lastAnnounceTime":0,"nextAnnounceTime":0,"leecherCount":-1,"seederCount":-1,"downloadCount":-1}]
+                })).collect::<Vec<_>>();
+                response = json!({"torrents":rows});
+            }
+            "torrent-remove" => {
+                assert_eq!(args["delete-local-data"], false);
+                assert_eq!(args["ids"][0], installed.take().unwrap());
+            }
+            "torrent-add" => {
+                assert!(installed.is_none());
+                assert_eq!(args["download-dir"], "/data");
+                assert_eq!(args["paused"], true);
+                let raw = B64.decode(args["metainfo"].as_str().unwrap()).unwrap();
+                if rt_metainfo::parse_torrent(&raw).unwrap().is_private() {
+                    assert_eq!(raw, PRIVATE);
+                } else {
+                    assert!(!raw.windows(8).any(|s| s == b"announce"));
+                }
+                *installed = Some(identity(&raw));
+            }
+            "torrent-stop" | "torrent-verify" | "torrent-start" => {
+                assert_eq!(args["ids"][0], installed.as_deref().unwrap())
+            }
+            other => panic!("unexpected operation {other}"),
+        }
+        Json(json!({"result":"success","arguments":response}))
+    }
+
+    let hash = identity(PRIVATE);
+    let installed = Arc::new(tokio::sync::Mutex::new(Some(hash.clone())));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut cfg = Config::test_default();
+    cfg.data_dir = Some(root.path().to_owned());
+    let token = uuid::Uuid::new_v4().to_string();
+    cfg.auth.api_tokens = vec![token.clone()];
+    cfg.transmission.url = format!("http://{}/rpc", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route("/rpc", post(rpc))
+        .with_state(installed.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let backend = Arc::new(TransmissionBackend::new(&cfg.transmission).unwrap());
+    let rt = Arc::new(torrentng::rtorrent::Client::new_unix("/nonexistent", 1));
+    let (addr, client, _, _) = spawn_server_with_backend_and_events(cfg, rt, backend).await;
+    let call = |id: &str, action: &str| {
+        client
+            .post(url(
+                addr,
+                &format!("/api/v1/torrents/{id}/swarm-switch/{action}"),
+            ))
+            .timeout(Duration::from_secs(5))
+            .bearer_auth(&token)
+    };
+    let mut body =
+        json!({"variant":"remove_private","original_torrent_base64":B64.encode(PRIVATE)});
+    let preview = call(&hash, "preview")
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let public = preview["candidate"]["public_hash"].as_str().unwrap();
+    assert_ne!(public, hash);
+    body["expected_public_hash"] = json!(public);
+    assert_eq!(
+        call(&hash, "public")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(installed.lock().await.as_ref(), Some(&hash));
+    body["confirm_handoff"] = json!(true);
+    call(&hash, "public")
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(installed.lock().await.as_deref(), Some(public));
+    call(public, "restore")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(installed.lock().await.as_ref(), Some(&hash));
+}
