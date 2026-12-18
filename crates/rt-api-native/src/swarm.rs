@@ -20,6 +20,8 @@ pub struct CandidateRequest {
     variant: SwarmVariant,
     public_torrent_base64: Option<String>,
     expected_public_hash: Option<String>,
+    #[serde(default)]
+    auto_restore: bool,
 }
 
 fn error(code: StatusCode, message: impl Into<String>) -> Response {
@@ -133,7 +135,7 @@ pub async fn public(
         );
     };
     match engine
-        .switch_to_public(hash, request.variant, raw, expected)
+        .switch_to_public_with_restore(hash, request.variant, raw, expected, request.auto_restore)
         .await
     {
         Ok(status) => Json(status).into_response(),

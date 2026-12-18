@@ -2496,6 +2496,7 @@ impl Engine {
                     // Low-frequency reconciliation scan; the command path only
                     // looks at supervised exit notifications.
                     self.reap_finished_torrent_tasks().await;
+                    self.restore_completed_swarm().await;
                 }
                 _ = heartbeat_tick.tick() => {
                     // The marker write is a small fsync; keep it off the actor.

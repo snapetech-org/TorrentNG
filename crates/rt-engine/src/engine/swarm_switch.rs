@@ -38,6 +38,7 @@ pub struct SwarmStatus {
     pub phase: String,
     pub can_switch: bool,
     pub can_restore: bool,
+    pub auto_restore: bool,
     pub dht_enabled: bool,
     pub active_state: String,
     pub verified_bytes: u64,
@@ -47,6 +48,7 @@ pub struct SwarmStatus {
 #[derive(Debug)]
 pub(crate) struct PreparedSwarm {
     pub preview: SwarmPreview,
+    auto_restore: bool,
     pub public: TorrentMeta,
     pub original_files: Vec<rt_db::TorrentFileRow>,
     pub _memory: MemoryLease,
@@ -126,6 +128,7 @@ impl EngineHandle {
             };
             Ok(PreparedSwarm {
                 preview,
+                auto_restore: false,
                 public,
                 original_files: files,
                 _memory: memory,
@@ -174,7 +177,26 @@ impl EngineHandle {
         supplied: Option<Vec<u8>>,
         expected_public_hash: String,
     ) -> CmdResult<SwarmStatus> {
-        let prepared = self.prepare_swarm(info_hash, variant, supplied).await?;
+        self.switch_to_public_with_restore(
+            info_hash,
+            variant,
+            supplied,
+            expected_public_hash,
+            false,
+        )
+        .await
+    }
+
+    pub async fn switch_to_public_with_restore(
+        &self,
+        info_hash: String,
+        variant: SwarmVariant,
+        supplied: Option<Vec<u8>>,
+        expected_public_hash: String,
+        auto_restore: bool,
+    ) -> CmdResult<SwarmStatus> {
+        let mut prepared = self.prepare_swarm(info_hash, variant, supplied).await?;
+        prepared.auto_restore = auto_restore;
         if prepared.preview.public_hash != expected_public_hash {
             return Err("Candidate changed; compare swarms again before switching".into());
         }
@@ -278,6 +300,7 @@ impl Engine {
             phase,
             can_switch,
             can_restore: pair.is_some(),
+            auto_restore: pair.is_some_and(|p| p.auto_restore),
             dht_enabled: self.swarm_dht_enabled().await?,
             active_state: active.state.as_str().to_owned(),
             verified_bytes: active.total_length.saturating_sub(active.amount_left),
@@ -414,6 +437,7 @@ impl Engine {
             original_hash: original.clone(),
             public_hash: public_hash.clone(),
             phase: "preparing".into(),
+            auto_restore: prepared.auto_restore,
             updated_at: unix_now_i64(),
         };
         let intent = row.clone();
@@ -552,6 +576,36 @@ impl Engine {
                 component = "swarm_switch",
                 "Unused metainfo cleanup failed; payload files were retained"
             );
+        }
+    }
+
+    // Check only opted-in, stable pairs. Never trust progress alone during
+    // Checking or restart. At most one handoff per tick keeps commands responsive.
+    pub(super) async fn restore_completed_swarm(&mut self) {
+        if self.swarm_switches.is_empty() {
+            return;
+        }
+        let ready = {
+            let reg = self.registry.read().await;
+            self.swarm_switches.iter().find_map(|(hash, pair)| {
+                if !pair.auto_restore || pair.phase != "public" || *hash != pair.public_hash {
+                    return None;
+                }
+                let entry = reg.get(hash)?;
+                (entry.state == TorrentState::Seeding && entry.amount_left == 0)
+                    .then(|| pair.original_hash.clone())
+            })
+        };
+        if let Some(hash) = ready {
+            if let Err(error) = self.restore_private_swarm_inner(&hash).await {
+                // Leave manual recovery available and avoid starving other sessions
+                // on a missing original. Restart will retry a stable public pair.
+                if let Some(mut pair) = self.swarm_pair(&hash).cloned() {
+                    pair.auto_restore = false;
+                    self.remember_swarm(pair);
+                }
+                warn!(component = "swarm_switch", %error, "Automatic private restore failed, manual restore available");
+            }
         }
     }
 

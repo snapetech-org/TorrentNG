@@ -237,6 +237,38 @@ async fn swarm_public_download_restart_and_private_restore_share_verified_payloa
 }
 
 #[tokio::test]
+async fn swarm_opt_in_restores_after_verified_completion() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = config(temp.path());
+    let registry = Arc::new(RwLock::new(SessionRegistry::new()));
+    let engine = Engine::start(Arc::new(config.clone()), Arc::clone(&registry))
+        .await
+        .unwrap();
+    let content = b"verified recovery";
+    std::fs::write(config.storage.download_dir.join("payload.bin"), content).unwrap();
+    let original = engine
+        .add_torrent_raw_with_labels(raw(true, content), None, true, None, vec![])
+        .await
+        .unwrap();
+    let public = public_hash(content);
+    let status = engine
+        .switch_to_public_with_restore(
+            original.clone(),
+            SwarmVariant::RemovePrivate,
+            None,
+            public.clone(),
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(status.auto_restore);
+    wait_state(&registry, &original, TorrentState::Seeding).await;
+    assert!(registry.read().await.get(&public).is_none());
+    assert!(!engine.swarm_status(original).await.unwrap().can_restore);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn swarm_deleting_private_copy_leaves_independent_public_and_files() {
     let temp = tempfile::tempdir().unwrap();
     let config = config(temp.path());
@@ -364,6 +396,7 @@ async fn swarm_interrupted_phases_park_both_and_restore_even_before_public_creat
                         public_hash: public.clone(),
                         phase: phase.into(),
                         updated_at: 0,
+                        auto_restore: false,
                     },
                 )
                 .unwrap();

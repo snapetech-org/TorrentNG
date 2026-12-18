@@ -7,17 +7,19 @@ pub struct SwarmSwitchRow {
     pub original_hash: String,
     pub public_hash: String,
     pub phase: String,
+    pub auto_restore: bool,
     pub updated_at: i64,
 }
 
 pub fn list(conn: &Connection) -> rusqlite::Result<Vec<SwarmSwitchRow>> {
-    conn.prepare("SELECT original_hash, public_hash, phase, updated_at FROM swarm_switches")?
+    conn.prepare("SELECT original_hash, public_hash, phase, updated_at, EXISTS(SELECT 1 FROM swarm_auto_restore a WHERE a.original_hash=swarm_switches.original_hash) FROM swarm_switches")?
         .query_map([], |r| {
             Ok(SwarmSwitchRow {
                 original_hash: r.get(0)?,
                 public_hash: r.get(1)?,
                 phase: r.get(2)?,
                 updated_at: r.get(3)?,
+                auto_restore: r.get(4)?,
             })
         })?
         .collect()
@@ -28,6 +30,12 @@ pub fn begin(conn: &mut Connection, row: &SwarmSwitchRow) -> rusqlite::Result<()
     // Both identities are reserved before the public torrent can be created.
     tx.execute("INSERT INTO swarm_switches(original_hash, public_hash, phase, updated_at) VALUES (?1, ?2, 'preparing', ?3)",
         params![row.original_hash, row.public_hash, row.updated_at])?;
+    if row.auto_restore {
+        tx.execute(
+            "INSERT INTO swarm_auto_restore(original_hash) VALUES (?1)",
+            [&row.original_hash],
+        )?;
+    }
     tx.commit()
 }
 
@@ -90,11 +98,12 @@ mod tests {
             public_hash: "public".into(),
             phase: "preparing".into(),
             updated_at: 0,
+            auto_restore: true,
         };
         begin(&mut conn, &row).unwrap();
         assert!(finish(&mut conn, "private", "public").is_err());
         assert!(crate::get(&conn, "public").is_ok());
-        recover(&mut conn).unwrap();
+        assert!(recover(&mut conn).unwrap()[0].auto_restore);
         for hash in ["private", "public"] {
             assert_eq!(crate::get(&conn, hash).unwrap().state, "paused");
         }
@@ -109,6 +118,12 @@ mod tests {
         set_phase(&conn, "private", "restoring", 2).unwrap();
         finish(&mut conn, "private", "public").unwrap();
         assert!(list(&conn).unwrap().is_empty());
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM swarm_auto_restore", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         assert!(crate::get(&conn, "public").is_err());
         assert_eq!(crate::get(&conn, "private").unwrap().state, "checking");
     }

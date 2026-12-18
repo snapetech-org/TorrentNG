@@ -73,6 +73,9 @@ pub fn migrate(conn: &Connection) -> Result<(), DbError> {
             PRIMARY KEY (info_hash,file_index)
         );
         CREATE INDEX IF NOT EXISTS idx_file_boost_expiry ON file_boosts(expires);
+        CREATE TABLE IF NOT EXISTS swarm_auto_restore (
+            original_hash TEXT PRIMARY KEY NOT NULL REFERENCES swarm_switches(original_hash) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS torrent_seed_clock (
             info_hash TEXT PRIMARY KEY NOT NULL REFERENCES torrents(info_hash) ON DELETE CASCADE,
             limit_minutes INTEGER,
