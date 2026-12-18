@@ -290,11 +290,15 @@ async fn swarm_write_guard(req: Request<Body>, next: middleware::Next) -> Respon
     let path = req.uri().path();
     let compatibility = path.starts_with("/api/v2/") || path.starts_with("/api/qb/v2/");
     let swarm = req.extensions().get::<MatchedPath>().is_some_and(|route| {
-        route.as_str().starts_with("/api/v1/torrents/{hash}/swarm-switch")
+        route
+            .as_str()
+            .starts_with("/api/v1/torrents/{hash}/swarm-switch")
     });
     let _access = if !swarm && (compatibility || req.method() != axum::http::Method::GET) {
         Some(super::bridge_swarm::SWITCH.read().await)
-    } else { None };
+    } else {
+        None
+    };
     next.run(req).await
 }
 
