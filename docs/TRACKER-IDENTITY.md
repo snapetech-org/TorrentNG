@@ -1,11 +1,11 @@
 # Tracker Identity
 
-TorrentNG's native-client default and upstream rTorrent/libtorrent 0.16.28
+TorrentNG's native-client default and upstream rTorrent/libtorrent 0.16.31
 identity pair are:
 
 ```toml
-user_agent = "rtorrent/0.16.28/0.16.28"
-peer_id_prefix = "-lt101C-"
+user_agent = "rtorrent/0.16.31/0.16.31"
+peer_id_prefix = "-lt101F-"
 ```
 
 The peer ID is exactly 20 ASCII bytes: the 8-byte prefix above plus a
@@ -15,11 +15,12 @@ that suffix is generated once and persisted on first start (see
 literal. `user_agent` has no such requirement; sharing it across installs is
 fine and expected.
 
-The `kspls0` packaged-rTorrent deployment intentionally keeps its older
-tracker identity: peer family `-lt100B-` with User-Agent
-`rtorrent/0.16.11/0.16.11`. That production override is carried by the Docker
-build defaults and the host service environment; do not replace it with the
-upstream pair as part of a routine rTorrent/libtorrent upgrade.
+The `kspls0` packaged-rTorrent deployment keeps its tracker peer family
+`-lt100B-` as a build-time compatibility override and reports the upgraded
+engine with User-Agent `rtorrent/0.16.31/0.16.31`. Keep the User-Agent override
+in the host service environment when upgrading rTorrent/libtorrent. The
+production build must continue to compile libtorrent with `-lt100B-` and the
+explicit `.31` User-Agent must be confirmed on an actual tracker announce.
 
 ## Incident: shared peer ID suffix caused MAM multi-client bans (2026-09-02)
 
@@ -50,7 +51,7 @@ purely the static
 peer_id suffix. Fixed by generating a random 12-byte suffix per install and
 persisting it (`crates/rt-engine/src/peer_id.rs::init`,
 `sidecar/src/identity.rs::load_or_generate_peer_id`), so every install
-still presents the `-lt101C-` family prefix (needed for trackers that
+still presents the `-lt101F-` family prefix (needed for trackers that
 whitelist known clients) but a suffix unique to that one install.
 
 **Do not revert the suffix to a shared/hardcoded value.** If you need a
@@ -66,12 +67,12 @@ multi-clienting, produced the earlier flag before removing a standing ban.
 
 ## Source Of Truth
 
-This pair is derived from upstream rTorrent/libtorrent 0.16.28 source:
+This pair is derived from upstream rTorrent/libtorrent 0.16.31 source:
 
-- libtorrent `configure.ac` sets `PEER_NAME` to `-lt101C-` for 0.16.28.
+- libtorrent `configure.ac` sets `PEER_NAME` to `-lt101F-` for 0.16.31.
 - rTorrent `configure.ac` builds `USER_AGENT` as `PACKAGE/VERSION/` plus
-  `torrent::version()`, which is `rtorrent/0.16.28/0.16.28` when linked with
-  libtorrent 0.16.28.
+  `torrent::version()`, which is `rtorrent/0.16.31/0.16.31` when linked with
+  libtorrent 0.16.31.
 
 Both halves matter. Private trackers can reject a client when the peer ID family
 and HTTP User-Agent do not match the client/version pair they allow.
@@ -93,7 +94,7 @@ the same way, in priority order:
    written to that same file so future restarts stay on the same identity.
 
 The compatible rTorrent integration additionally treats `rtorrent.peer_id` in `config.toml` as a
-sentinel: if it is still exactly `-lt101C-000000000000` after config-file and
+sentinel: if it is still exactly `-lt101F-000000000000` after config-file and
 env overrides are applied (i.e. nobody actually customized it), `Config::load`
 resolves and persists a real per-install id in its place before startup
 continues. This makes upgrading self-healing — an old config file or deploy
@@ -109,16 +110,16 @@ and peer-wire code) reads the value `init` resolved.
 Explicit overrides:
 
 ```sh
-TNG_USER_AGENT="rtorrent/0.16.28/0.16.28" \
-TNG_PEER_ID="-lt101C-000000000000" \
+TNG_USER_AGENT="rtorrent/0.16.31/0.16.31" \
+TNG_PEER_ID="-lt101F-000000000000" \
 torrentngd
 ```
 
 Legacy override names also exist for TorrentNG-client compatibility:
 
 ```sh
-TORRENTNG_USER_AGENT="rtorrent/0.16.28/0.16.28"
-TORRENTNG_PEER_ID="-lt101C-000000000000"
+TORRENTNG_USER_AGENT="rtorrent/0.16.31/0.16.31"
+TORRENTNG_PEER_ID="-lt101F-000000000000"
 ```
 
 Only set `TNG_PEER_ID`/`TORRENTNG_PEER_ID` to a literal like the example
@@ -134,15 +135,15 @@ above (packaged configs no longer set it):
 
 ```toml
 [rtorrent]
-user_agent = "rtorrent/0.16.28/0.16.28"
+user_agent = "rtorrent/0.16.31/0.16.31"
 # peer_id intentionally omitted — see "Per-install peer ID generation"
 ```
 
 Explicit override (only for pinning a specific install, not for templates):
 
 ```sh
-TNG_USER_AGENT="rtorrent/0.16.28/0.16.28"
-TNG_PEER_ID="-lt101C-000000000000"
+TNG_USER_AGENT="rtorrent/0.16.31/0.16.31"
+TNG_PEER_ID="-lt101F-000000000000"
 ```
 
 The compatible integration also accepts `RTNG_USER_AGENT` and `RTNG_PEER_ID` for older host
@@ -154,8 +155,8 @@ For packaged rTorrent, the tracker peer-ID family is compiled into libtorrent
 as `PEER_NAME`; changing `d.local_id` over XMLRPC only changes the per-download
 metadata and does not change the client identity used by tracker announces.
 The `deploy/docker/Dockerfile` and `Dockerfile.phase1` builds expose the
-`TNG_LIBTORRENT_PEER_NAME` build argument. Upstream libtorrent 0.16.28 uses
-`-lt101C-`; the repository's production Dockerfile, production Compose file,
+`TNG_LIBTORRENT_PEER_NAME` build argument. Upstream libtorrent 0.16.31 uses
+`-lt101F-`; the repository's production Dockerfile, production Compose file,
 and configure-patch fallback default to `-lt100B-` to preserve the deployed
 legacy tracker identity across upgrades. The production Docker build also
 checks that the compiled libtorrent library contains the selected peer prefix,
@@ -163,16 +164,18 @@ so a source upgrade cannot silently ship a different prefix. Phase-one builds
 keep the upstream default unless the override is explicitly set.
 The argument changes the actual libtorrent peer ID family while the rTorrent
 User-Agent remains controlled separately by `TNG_USER_AGENT`/`RTNG_USER_AGENT`.
-Do not change these defaults during an rTorrent or libtorrent version bump
-unless deliberately migrating the tracker's accepted client identity.
+Keep the production peer-family override during this rTorrent/libtorrent
+version bump. The production User-Agent override reports
+`rtorrent/0.16.31/0.16.31` for the upgraded engine.
 
 Build the `kspls0` production image with the explicit
 `TNG_LIBTORRENT_PEER_NAME=-lt100B-` argument even though it is the default, and
-retain the configured `rtorrent/0.16.11/0.16.11` User-Agent. Keep the
+set the configured `rtorrent/0.16.31/0.16.31` User-Agent. Keep the
 existing per-install 12-byte suffix unique and stable. Verify the compiled
 image metadata reports `TNG_LIBTORRENT_PEER_NAME=-lt100B-`, and confirm an
-actual tracker announce reports both the `-lt100B-` family and the legacy
-User-Agent; neither config values nor `d.local_id` alone prove this.
+actual tracker announce reports both the `-lt100B-` family and
+`rtorrent/0.16.31/0.16.31`; neither config values nor `d.local_id` alone prove
+this.
 
 On startup the compatible integration:
 
@@ -207,7 +210,7 @@ manual file edits are required:
 - **TorrentNG client (`torrentngd`)**: on next start, `peer_id::init` finds no
   `<session_dir>/peer_id_suffix`, generates one, and persists it.
 - **Compatible rTorrent integration**: on next start, `Config::load` sees `rtorrent.peer_id` is
-  still a current or legacy sentinel (`-lt101C-000000000000` or
+  still a current or legacy sentinel (`-lt101F-000000000000` or
   `-lt100B-000000000000`, whether from an old packaged
   config file or from having never set it) and replaces it with a generated,
   persisted id — unless the config or `TNG_PEER_ID`/`RTNG_PEER_ID` was
@@ -226,11 +229,11 @@ Do not use these:
 
 | Bad value | Why it is wrong |
 |---|---|
-| `user_agent = "rtorrent/0.16.28"` | Strips the linked libtorrent version from rTorrent's upstream User-Agent. |
-| `peer_id = "rtorrent/0.16.28/000"` | Starts with `rto`; trackers parse it as the wrong client family. |
-| `peer_id = "-lt1011-000000000000"` | Guessed decimal version encoding; upstream libtorrent 0.16.28 uses `-lt101C-`. |
+| `user_agent = "rtorrent/0.16.31"` | Strips the linked libtorrent version from rTorrent's upstream User-Agent. |
+| `peer_id = "rtorrent/0.16.31/000"` | Starts with `rto`; trackers parse it as the wrong client family. |
+| `peer_id = "-lt1011-000000000000"` | Guessed decimal version encoding; upstream libtorrent 0.16.31 uses `-lt101F-`. |
 | Any hardcoded/shared 12-byte peer_id suffix, in code, a config template, or a fleet-wide env var | Recreates the 2026-09 MAM multi-client incident above — the suffix must be generated per install, never shared. |
-| `libtorrent-0.16.28-rtorrent-peer-name.patch` | Wrong fix path; do not patch libtorrent's upstream peer name for this. |
+| `d.local_id.set` alone | Changes per-download metadata but not the peer family compiled into libtorrent. |
 
 ## Verification
 
@@ -242,9 +245,9 @@ xmlrpc localhost network.http.user_agent
 xmlrpc localhost d.multicall.range '' main 0 5 d.hash= d.local_id=
 ```
 
-Expected: `network.http.user_agent` is `rtorrent/0.16.28/0.16.28`, and
-`d.local_id` (hex) starts with the prefix bytes for `-lt101C-`
-(`2D6C74313031432D`) followed by 12 bytes that are **not** all `30`
+Expected: `network.http.user_agent` is `rtorrent/0.16.31/0.16.31`, and
+`d.local_id` (hex) starts with the prefix bytes for `-lt101F-`
+(`2D6C74313031462D`) followed by 12 bytes that are **not** all `30`
 (ASCII `0`) — an all-`30` suffix means resolution fell back to the historical
 sentinel and something is wrong (check `data_dir`/`session_dir` is writable).
 
@@ -271,13 +274,13 @@ independent installs. The image should also contain the upstream peer
 prefix:
 
 ```sh
-strings /usr/local/lib/libtorrent.so | grep -E -- '-lt101C-|-lt1011-'
+strings /usr/local/lib/libtorrent.so | grep -E -- '-lt101F-|-lt1011-'
 printenv TNG_USER_AGENT RTNG_USER_AGENT
 ```
 
-Expected result: `-lt101C-` is present, `-lt1011-` is absent, and any
+Expected result: `-lt101F-` is present, `-lt1011-` is absent, and any
 `TNG_USER_AGENT` or `RTNG_USER_AGENT` override is
-`rtorrent/0.16.28/0.16.28`.
+`rtorrent/0.16.31/0.16.31`.
 
 ## Check an installation
 

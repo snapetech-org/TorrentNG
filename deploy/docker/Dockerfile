@@ -29,8 +29,8 @@ RUN npm run build
 # The patches expose tracker identity controls used by the compatible-client service.
 # Pin the current stable rTorrent/libtorrent pair to immutable release commits.
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS rtorrent-build
-ARG RTORRENT_COMMIT=0c23d278a7838402d4cec9689bf71e051332be67
-ARG LIBTORRENT_COMMIT=392030e0fddbe4e423d059d9322382cf44aaaaf6
+ARG RTORRENT_COMMIT=8f75bb11aededaf5588bce3a0678d21e40ca2637
+ARG LIBTORRENT_COMMIT=fa7056c4610ffb9158c3453c4f8539e13e06da50
 # Preserve the kspls0 tracker identity across source/runtime upgrades by default.
 ARG TNG_LIBTORRENT_PEER_NAME=-lt100B-
 RUN apk add --no-cache \
@@ -47,13 +47,13 @@ RUN git init libtorrent && \
     git -C rtorrent fetch --depth=1 origin "$RTORRENT_COMMIT" && \
     git -C rtorrent checkout --detach FETCH_HEAD && \
     test "$(git -C rtorrent rev-parse HEAD)" = "$RTORRENT_COMMIT"
-COPY deploy/docker/patches/rtorrent-0.16.28-user-agent-command.patch /tmp/rtorrent-user-agent-command.patch
-COPY deploy/docker/patches/rtorrent-0.16.28-local-id-command.patch /tmp/rtorrent-local-id-command.patch
-COPY deploy/docker/patches/rtorrent-0.16.28-multicall-range.patch /tmp/rtorrent-multicall-range.patch
-COPY deploy/docker/patches/rtorrent-0.16.28-tracker-identity-gate.patch /tmp/rtorrent-tracker-identity-gate.patch
-COPY deploy/docker/patches/rtorrent-0.16.28-unlimited-queue-refill.patch /tmp/rtorrent-unlimited-queue-refill.patch
-COPY deploy/docker/patches/rtorrent-0.16.28-scgi-task-ring.patch /tmp/rtorrent-scgi-task-ring.patch
-COPY deploy/docker/patches/libtorrent-0.16.28-peer-name-configurable.patch /tmp/libtorrent-peer-name.patch
+COPY deploy/docker/patches/rtorrent-0.16.31-user-agent-command.patch /tmp/rtorrent-user-agent-command.patch
+COPY deploy/docker/patches/rtorrent-0.16.31-local-id-command.patch /tmp/rtorrent-local-id-command.patch
+COPY deploy/docker/patches/rtorrent-0.16.31-multicall-range.patch /tmp/rtorrent-multicall-range.patch
+COPY deploy/docker/patches/rtorrent-0.16.31-tracker-identity-gate.patch /tmp/rtorrent-tracker-identity-gate.patch
+COPY deploy/docker/patches/rtorrent-0.16.31-unlimited-queue-refill.patch /tmp/rtorrent-unlimited-queue-refill.patch
+COPY deploy/docker/patches/rtorrent-0.16.31-scgi-task-ring.patch /tmp/rtorrent-scgi-task-ring.patch
+COPY deploy/docker/patches/libtorrent-0.16.31-peer-name-configurable.patch /tmp/libtorrent-peer-name.patch
 RUN cd rtorrent && \
     git apply /tmp/rtorrent-user-agent-command.patch && \
     git apply /tmp/rtorrent-local-id-command.patch && \
@@ -102,9 +102,9 @@ ENV TNG_STATIC_DIR=/usr/share/torrentng/webui
 ENV LD_LIBRARY_PATH=/usr/local/lib
 ENV TNG_DEFAULT_UID="${TNG_UID}"
 ENV TNG_DEFAULT_GID="${TNG_GID}"
-ENV TNG_PACKAGED_RTORRENT_VERSION=0.16.28
-ENV TNG_PACKAGED_LIBTORRENT_VERSION=0.16.28
-ENV TNG_RTORRENT_PATCHES=rtorrent-0.16.28-user-agent-command,rtorrent-0.16.28-local-id-command,rtorrent-0.16.28-multicall-range,rtorrent-0.16.28-tracker-identity-gate,rtorrent-0.16.28-unlimited-queue-refill,rtorrent-0.16.28-scgi-task-ring
+ENV TNG_PACKAGED_RTORRENT_VERSION=0.16.31
+ENV TNG_PACKAGED_LIBTORRENT_VERSION=0.16.31
+ENV TNG_RTORRENT_PATCHES=rtorrent-0.16.31-user-agent-command,rtorrent-0.16.31-local-id-command,rtorrent-0.16.31-multicall-range,rtorrent-0.16.31-tracker-identity-gate,rtorrent-0.16.31-unlimited-queue-refill,rtorrent-0.16.31-scgi-task-ring
 ENV TNG_LIBTORRENT_PEER_NAME="$TNG_LIBTORRENT_PEER_NAME"
 
 LABEL org.opencontainers.image.title="TorrentNG Compatible-Client Service" \

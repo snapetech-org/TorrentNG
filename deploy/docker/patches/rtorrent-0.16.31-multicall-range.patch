@@ -63,7 +63,7 @@ index bc2f670..9be9ede 100644
 +
 +  ++arg; // skip to first command
 +
-+  // In the pinned 0.16.28 engine scheduler.simple.update ignores its download
++  // In the pinned 0.16.31 engine scheduler.simple.update ignores its download
 +  // target and scans the whole started view. Repeating it for every row makes
 +  // startup quadratic, particularly when some downloads cannot be opened.
 +  // Only the sole global command on this exact view can share its result.

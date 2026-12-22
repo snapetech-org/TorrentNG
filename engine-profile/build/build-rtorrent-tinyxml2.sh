@@ -3,11 +3,11 @@ set -eu
 
 PREFIX=${PREFIX:-/usr/local}
 WORKDIR=${WORKDIR:-/tmp/torrentng-build}
-LIBTORRENT_REF=${LIBTORRENT_REF:-v0.16.28}
-RTORRENT_REF=${RTORRENT_REF:-v0.16.28}
+LIBTORRENT_REF=${LIBTORRENT_REF:-v0.16.31}
+RTORRENT_REF=${RTORRENT_REF:-v0.16.31}
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
-PATCH_FILE=${PATCH_FILE:-$(pwd)/deploy/docker/patches/rtorrent-0.16.28-user-agent-command.patch}
-RTORRENT_LOCAL_ID_PATCH_FILE=${RTORRENT_LOCAL_ID_PATCH_FILE:-$(pwd)/deploy/docker/patches/rtorrent-0.16.28-local-id-command.patch}
+PATCH_FILE=${PATCH_FILE:-$(pwd)/deploy/docker/patches/rtorrent-0.16.31-user-agent-command.patch}
+RTORRENT_LOCAL_ID_PATCH_FILE=${RTORRENT_LOCAL_ID_PATCH_FILE:-$(pwd)/deploy/docker/patches/rtorrent-0.16.31-local-id-command.patch}
 
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"

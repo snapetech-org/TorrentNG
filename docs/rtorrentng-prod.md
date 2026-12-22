@@ -7,7 +7,7 @@ Docker/containerd layer.
 For the production tracker identity, `deploy/docker/Dockerfile` defaults to
 `TNG_LIBTORRENT_PEER_NAME=-lt100B-`; pass that argument explicitly on every
 production build, including rTorrent/libtorrent upgrades. Preserve the host's
-`RTNG_USER_AGENT=rtorrent/0.16.11/0.16.11`. The build argument patches
+`RTNG_USER_AGENT=rtorrent/0.16.31/0.16.31`. The build argument patches
 libtorrent's compiled peer family; setting `d.local_id` at runtime does not
 change the peer ID sent on tracker announces.
 

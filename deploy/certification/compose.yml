@@ -41,13 +41,13 @@ services:
       # production deployments must override both with unique secrets.
       TNG_SECRET_KEY: "${TNG_SECRET_KEY:-local-cert-session-secret-20260904-0123456789abcdef}"
       TNG_API_TOKENS: "${TNG_API_TOKEN:-local-cert-api-token-20260904}"
-      TNG_USER_AGENT: "${TNG_USER_AGENT:-rtorrent/0.16.28/0.16.28}"
+      TNG_USER_AGENT: "${TNG_USER_AGENT:-rtorrent/0.16.31/0.16.31}"
       # TNG_PEER_ID is deliberately not defaulted here: the compatible-client service generates
       # and persists a unique per-install id under data_dir on first start
       # (see docs/TRACKER-IDENTITY.md). Set TNG_PEER_ID only to pin a value.
       TNG_QBITTORRENT_VERSION: "${TNG_QBITTORRENT_VERSION:-5.0.0}"
       TNG_QBITTORRENT_WEBAPI_VERSION: "${TNG_QBITTORRENT_WEBAPI_VERSION:-2.11.0}"
-      TNG_QBITTORRENT_BUILD_LIBTORRENT: "${TNG_QBITTORRENT_BUILD_LIBTORRENT:-0.16.28}"
+      TNG_QBITTORRENT_BUILD_LIBTORRENT: "${TNG_QBITTORRENT_BUILD_LIBTORRENT:-0.16.31}"
       TNG_QBITTORRENT_BUILD_QT: "${TNG_QBITTORRENT_BUILD_QT:-6.7.0}"
     healthcheck:
       test: ["CMD", "/bin/sh", "-c", "test -S /run/rtorrent/rpc.sock && wget -qO- http://127.0.0.1:8080/health >/dev/null"]

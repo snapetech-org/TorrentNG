@@ -19,8 +19,8 @@ pub(crate) const MAX_RUNTIME_USER_AGENT_BYTES: usize = 1024;
 /// Default user-agent announced to trackers via rTorrent.
 ///
 /// Keep this paired with DEFAULT_PEER_ID. Do not strip it to
-/// "rtorrent/0.16.28"; rTorrent 0.16.28 appends libtorrent's 0.16.28 version.
-pub const DEFAULT_USER_AGENT: &str = "rtorrent/0.16.28/0.16.28";
+/// "rtorrent/0.16.31"; rTorrent 0.16.31 appends libtorrent's 0.16.31 version.
+pub const DEFAULT_USER_AGENT: &str = "rtorrent/0.16.31/0.16.31";
 
 /// Historical fully-pinned peer ID, used only as a sentinel meaning "not yet
 /// resolved to a real per-install identity" (see `Config::resolve_peer_id`).
@@ -31,11 +31,11 @@ pub const DEFAULT_USER_AGENT: &str = "rtorrent/0.16.28/0.16.28";
 /// many different IPs as one client running multiple simultaneous
 /// instances — a bannable multi-client signature on trackers like MAM, even
 /// though each install is actually a different, unrelated user. The
-/// `-lt101C-` prefix itself is libtorrent 0.16.28's PEER_NAME and must stay
+/// `-lt101F-` prefix itself is libtorrent 0.16.31's PEER_NAME and must stay
 /// fixed; only the 12-byte suffix needs to be unique per install. Do not
-/// replace the prefix with "rtorrent/0.16.28/000" or a guessed "-lt1011-"
+/// replace the prefix with "rtorrent/0.16.31/000" or a guessed "-lt1011-"
 /// prefix. See docs/TRACKER-IDENTITY.md.
-pub const DEFAULT_PEER_ID: &str = "-lt101C-000000000000";
+pub const DEFAULT_PEER_ID: &str = "-lt101F-000000000000";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -321,7 +321,7 @@ impl Default for IdentityConfig {
         Self {
             qbittorrent_version: "5.0.0".to_owned(),
             qbittorrent_webapi_version: "2.11.0".to_owned(),
-            qbittorrent_build_libtorrent: "0.16.28".to_owned(),
+            qbittorrent_build_libtorrent: "0.16.31".to_owned(),
             qbittorrent_build_qt: "6.7.0".to_owned(),
         }
     }
@@ -1504,7 +1504,7 @@ scgi_socket = "/tmp/rtorrent.sock"
             "an unconfigured install must not keep the shared sentinel peer_id"
         );
         assert_eq!(cfg.rtorrent.peer_id.len(), 20);
-        assert!(cfg.rtorrent.peer_id.starts_with("-lt101C-"));
+        assert!(cfg.rtorrent.peer_id.starts_with("-lt101F-"));
 
         // Restarting (reloading) the same install must reuse the same id.
         let cfg2 = Config::load(Some(config_path.to_str().unwrap())).unwrap();
@@ -1539,7 +1539,7 @@ peer_id = "-lt100B-000000000000"
 
         let cfg = Config::load(Some(config_path.to_str().unwrap())).unwrap();
         assert_ne!(cfg.rtorrent.peer_id, LEGACY_DEFAULT_PEER_ID);
-        assert!(cfg.rtorrent.peer_id.starts_with("-lt101C-"));
+        assert!(cfg.rtorrent.peer_id.starts_with("-lt101F-"));
         let cfg2 = Config::load(Some(config_path.to_str().unwrap())).unwrap();
         assert_eq!(cfg.rtorrent.peer_id, cfg2.rtorrent.peer_id);
 
@@ -1552,7 +1552,7 @@ peer_id = "-lt100B-000000000000"
     fn load_respects_an_explicit_peer_id_override() {
         let _guard = ENV_LOCK.lock().expect("env lock poisoned");
         let old_peer_id = std::env::var("TNG_PEER_ID").ok();
-        std::env::set_var("TNG_PEER_ID", "-lt101C-aaaaaaaaaaaa");
+        std::env::set_var("TNG_PEER_ID", "-lt101F-aaaaaaaaaaaa");
 
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
@@ -1566,7 +1566,7 @@ scgi_socket = "/tmp/rtorrent.sock"
         .unwrap();
 
         let cfg = Config::load(Some(config_path.to_str().unwrap())).unwrap();
-        assert_eq!(cfg.rtorrent.peer_id, "-lt101C-aaaaaaaaaaaa");
+        assert_eq!(cfg.rtorrent.peer_id, "-lt101F-aaaaaaaaaaaa");
 
         restore_env("TNG_PEER_ID", old_peer_id);
     }

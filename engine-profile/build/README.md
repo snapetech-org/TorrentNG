@@ -5,8 +5,8 @@ rTorrent engine.
 
 | Variable | Default |
 |---|---|
-| `RTORRENT_REF` | `v0.16.28` |
-| `LIBTORRENT_REF` | `v0.16.28` |
+| `RTORRENT_REF` | `v0.16.31` |
+| `LIBTORRENT_REF` | `v0.16.31` |
 | `PREFIX` | `/usr/local` |
 | `WORKDIR` | `/tmp/torrentng-build` |
 
@@ -21,13 +21,13 @@ are fetched by immutable commit in the Dockerfiles. TorrentNG carries small
 source patches for tracker identity control, bounded multicall RPCs, startup
 identity ordering, and unlimited queue refill.
 
-The rTorrent 0.16.28 source handles nonblocking SCGI accepts and a full task
+The rTorrent 0.16.31 source handles nonblocking SCGI accepts and a full task
 ring upstream. The deterministic regression compiles the actual upstream
 handler from the pinned checkout with socket fixtures for every cursor and
 free-slot position:
 
 ```sh
-python3 engine-profile/build/check-scgi-accept-regression.py --source /path/to/v0.16.28/src/rpc/scgi.cc
+python3 engine-profile/build/check-scgi-accept-regression.py --source /path/to/v0.16.31/src/rpc/scgi.cc
 ```
 
 The started-view range handler shares the result of a sole
@@ -40,5 +40,5 @@ global passes across two pages, with identical response shapes and scheduling
 results.
 
 ```sh
-python3 engine-profile/build/check-scheduler-range-regression.py --source /path/to/v0.16.28/src/command_events.cc
+python3 engine-profile/build/check-scheduler-range-regression.py --source /path/to/v0.16.31/src/command_events.cc
 ```

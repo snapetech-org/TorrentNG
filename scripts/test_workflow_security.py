@@ -718,13 +718,13 @@ class WorkflowSecurityTests(unittest.TestCase):
 
     def test_qbittorrent_compatibility_build_info_matches_packaged_libtorrent(self) -> None:
         config = (ROOT / "sidecar/src/config.rs").read_text(encoding="utf-8")
-        self.assertIn('qbittorrent_build_libtorrent: "0.16.28".to_owned()', config)
+        self.assertIn('qbittorrent_build_libtorrent: "0.16.31".to_owned()', config)
         for filename in ("deploy/docker/compose.yml", "deploy/certification/compose.yml"):
             compose = (ROOT / filename).read_text(encoding="utf-8")
-            self.assertIn('TNG_QBITTORRENT_BUILD_LIBTORRENT: "${TNG_QBITTORRENT_BUILD_LIBTORRENT:-0.16.28}"', compose)
+            self.assertIn('TNG_QBITTORRENT_BUILD_LIBTORRENT: "${TNG_QBITTORRENT_BUILD_LIBTORRENT:-0.16.31}"', compose)
             # Keep the upgrade-compatible tracker identity independent of
             # the packaged library reported to API consumers.
-            agent = "0.16.11" if filename == "deploy/docker/compose.yml" else "0.16.28"
+            agent = "0.16.31"
             identity = f'TNG_USER_AGENT: "${{TNG_USER_AGENT:-rtorrent/{agent}/{agent}}}"'
             self.assertEqual(compose.count(identity), 1)
             self.assertNotIn("0.16.11", compose.replace(identity, ""))
@@ -734,10 +734,10 @@ class WorkflowSecurityTests(unittest.TestCase):
         phase1 = (ROOT / "deploy/docker/Dockerfile.phase1").read_text(encoding="utf-8")
 
         for source in (dockerfile, phase1):
-            self.assertIn("RTORRENT_COMMIT=0c23d278a7838402d4cec9689bf71e051332be67", source)
-            self.assertIn("LIBTORRENT_COMMIT=392030e0fddbe4e423d059d9322382cf44aaaaf6", source)
-            self.assertIn("TNG_PACKAGED_RTORRENT_VERSION=0.16.28", source)
-            self.assertIn("TNG_PACKAGED_LIBTORRENT_VERSION=0.16.28", source)
+            self.assertIn("RTORRENT_COMMIT=8f75bb11aededaf5588bce3a0678d21e40ca2637", source)
+            self.assertIn("LIBTORRENT_COMMIT=fa7056c4610ffb9158c3453c4f8539e13e06da50", source)
+            self.assertIn("TNG_PACKAGED_RTORRENT_VERSION=0.16.31", source)
+            self.assertIn("TNG_PACKAGED_LIBTORRENT_VERSION=0.16.31", source)
             self.assertNotIn("0.16.11", source)
 
         for patch in (
@@ -748,8 +748,8 @@ class WorkflowSecurityTests(unittest.TestCase):
             "unlimited-queue-refill",
             "scgi-task-ring",
         ):
-            self.assertIn(f"rtorrent-0.16.28-{patch}.patch", dockerfile)
-        self.assertIn("rtorrent-0.16.28-user-agent-command.patch", phase1)
+            self.assertIn(f"rtorrent-0.16.31-{patch}.patch", dockerfile)
+        self.assertIn("rtorrent-0.16.31-user-agent-command.patch", phase1)
 
     def test_default_rtorrent_settings_overlay_uses_persistent_writable_state(self) -> None:
         compose = (ROOT / "deploy/docker/compose.yml").read_text(encoding="utf-8")

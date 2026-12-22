@@ -24,7 +24,7 @@ Choose the application that owns transfers before configuring it:
 
 ## Phase 1 bundle
 
-The Phase 1 bundle packages rTorrent 0.16.28, libtorrent 0.16.28, ruTorrent 5.3.1, nginx, PHP-FPM, and the TorrentNG engine profile.
+The Phase 1 bundle packages rTorrent 0.16.31, libtorrent 0.16.31, ruTorrent 5.3.1, nginx, PHP-FPM, and the TorrentNG engine profile.
 
 Build and start:
 
@@ -293,13 +293,13 @@ curl -H "Authorization: Bearer $TNG_API_TOKEN" http://localhost:28080/api/v1/eng
 ```
 
 `/api/v1/engine` reports packaged/live rTorrent versions, bundled patch provenance, rTorrent HTTP tracker-stack settings, available XMLRPC capabilities, and drift from `engine-profile/rtorrent.rc`.
-The drift gate intentionally checks only settings with stable readback commands in rTorrent `0.16.28`; set-only commands such as `protocol.encryption.set` and `dht.mode.set` remain covered by the packaged profile and source-controlled config.
+The drift gate intentionally checks only settings with stable readback commands in rTorrent `0.16.31`; set-only commands such as `protocol.encryption.set` and `dht.mode.set` remain covered by the packaged profile and source-controlled config.
 
 The Docker image declares the packaged rTorrent patches in
 `TNG_RTORRENT_PATCHES`. Production-like deployments should verify
 `d.multicall.range` and `tng.live_summary` through `/api/v1/engine/commands`
 or startup logs before relying on large-list compatible-client synchronization.
-rTorrent 0.16.28's SCGI accept loop handles nonblocking accept errors and
+rTorrent 0.16.31's SCGI accept loop handles nonblocking accept errors and
 full task slots upstream. `engine-profile/build/check-scgi-accept-regression.py`
 compiles that exact upstream handler with deterministic socket fixtures.
 The service must keep rTorrent's leading XMLRPC target argument on patched

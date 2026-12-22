@@ -6,7 +6,7 @@ import pathlib
 import subprocess
 import tempfile
 
-SOURCE_SHA256 = '7998a8db07c87236151607496b6d6173a0e58d8be07b74c4f241e3fd99dbf2e9'
+SOURCE_SHA256 = '70bca3a9d88db7fd2d8e2478337c1140d000e62ae9efbf1fdac5936880d5254c'
 FIXTURE = r'''
 #include <algorithm>
 #include <cassert>
@@ -77,7 +77,7 @@ int main(int argc,char**){
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=pathlib.Path, required=True)
-    parser.add_argument('--patch', type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2] / 'deploy/docker/patches/rtorrent-0.16.28-multicall-range.patch')
+    parser.add_argument('--patch', type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2] / 'deploy/docker/patches/rtorrent-0.16.31-multicall-range.patch')
     parser.add_argument('--expect-original-repetition', action='store_true')
     args = parser.parse_args()
     raw = args.source.read_bytes()

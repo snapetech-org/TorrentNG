@@ -76,8 +76,8 @@ int main(int argc, char**) {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=pathlib.Path, required=True,
-                        help='Unmodified src/rpc/scgi.cc from rTorrent v0.16.28 commit 0c23d278a7838402d4cec9689bf71e051332be67')
-    parser.add_argument('--patch', type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2] / 'deploy/docker/patches/rtorrent-0.16.28-scgi-task-ring.patch')
+                        help='Unmodified src/rpc/scgi.cc from rTorrent v0.16.31 commit 8f75bb11aededaf5588bce3a0678d21e40ca2637')
+    parser.add_argument('--patch', type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2] / 'deploy/docker/patches/rtorrent-0.16.31-scgi-task-ring.patch')
     parser.add_argument('--expect-original-defect', action='store_true')
     args = parser.parse_args()
     source = args.source.read_bytes()
