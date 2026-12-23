@@ -8,7 +8,7 @@ diff --git a/configure.ac b/configure.ac
 +  TNG_LIBTORRENT_PEER_NAME="-lt100B-"
 +])
 +AS_CASE([$TNG_LIBTORRENT_PEER_NAME],
-+  [-lt100B-|-lt101F-], [],
-+  [AC_MSG_ERROR([TNG_LIBTORRENT_PEER_NAME must be -lt100B- or -lt101F-])])
++  [-lt100B-|-lt101F-|-qB5310-], [],
++  [AC_MSG_ERROR([TNG_LIBTORRENT_PEER_NAME must be -lt100B-, -lt101F-, or -qB5310-])])
 +AC_DEFINE_UNQUOTED([[PEER_NAME]], [["$TNG_LIBTORRENT_PEER_NAME"]], [[Identifier that is part of the default peer id.]])
  AC_DEFINE([[PEER_VERSION]], [["lt\x10\x1F"]], [[4 byte client and version identifier for DHT.]])

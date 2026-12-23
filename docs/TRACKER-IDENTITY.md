@@ -15,12 +15,12 @@ that suffix is generated once and persisted on first start (see
 literal. `user_agent` has no such requirement; sharing it across installs is
 fine and expected.
 
-The `kspls0` packaged-rTorrent deployment keeps its tracker peer family
-`-lt100B-` as a build-time compatibility override and reports the upgraded
-engine with User-Agent `rtorrent/0.16.31/0.16.31`. Keep the User-Agent override
-in the host service environment when upgrading rTorrent/libtorrent. The
-production build must continue to compile libtorrent with `-lt100B-` and the
-explicit `.31` User-Agent must be confirmed on an actual tracker announce.
+The `kspls0` packaged-rTorrent deployment uses a tracker-specific compatibility
+identity. For MAM and RED, the selected pair is the qBittorrent 5.3.1 User-Agent
+`qBittorrent/5.3.1` and peer ID prefix `-qB5310-`, followed by the same
+per-install 12-byte suffix. The engine remains rTorrent/libtorrent 0.16.31;
+this production profile must be validated against each tracker's current
+allowlist before use. Keep the User-Agent and build-time peer prefix paired.
 
 ## Incident: shared peer ID suffix caused MAM multi-client bans (2026-09-02)
 
