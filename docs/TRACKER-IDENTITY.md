@@ -16,8 +16,8 @@ literal. `user_agent` has no such requirement; sharing it across installs is
 fine and expected.
 
 The `kspls0` packaged-rTorrent deployment uses a tracker-specific compatibility
-identity. For MAM and RED, the selected pair is the qBittorrent 5.3.1 User-Agent
-`qBittorrent/5.3.1` and peer ID prefix `-qB5310-`, followed by the same
+identity. For MAM and RED, the selected pair is the qBittorrent 5.2.0 User-Agent
+`qBittorrent/5.2.0` and peer ID prefix `-qB5200-`, followed by the same
 per-install 12-byte suffix. The engine remains rTorrent/libtorrent 0.16.31;
 this production profile must be validated against each tracker's current
 allowlist before use. Keep the User-Agent and build-time peer prefix paired.

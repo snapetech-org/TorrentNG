@@ -5,7 +5,7 @@ container root filesystem read-only so accidental writes cannot fill the NVMe
 Docker/containerd layer.
 
 For the production tracker identity, `deploy/docker/Dockerfile` defaults to
-`TNG_LIBTORRENT_PEER_NAME=-qB5310-`; pass that argument explicitly on every
+`TNG_LIBTORRENT_PEER_NAME=-qB5200-`; pass that argument explicitly on every
 production build, including rTorrent/libtorrent upgrades. Preserve the host's
 `RTNG_USER_AGENT=rtorrent/0.16.31/0.16.31`. The build argument patches
 libtorrent's compiled peer family; setting `d.local_id` at runtime does not
