@@ -11,8 +11,30 @@ import { UI_LABELS as ptBR } from './locale-catalogs/pt-BR'
 import { UI_LABELS as vi } from './locale-catalogs/vi'
 import { UI_LABELS as zhHans } from './locale-catalogs/zh-Hans'
 import { UI_LABELS as zhHant } from './locale-catalogs/zh-Hant'
+import { UI_LABELS as itIT } from './locale-catalogs/it'
+import { UI_LABELS as nl } from './locale-catalogs/nl'
+import { UI_LABELS as pl } from './locale-catalogs/pl'
+import { UI_LABELS as ptPT } from './locale-catalogs/pt-PT'
+import { UI_LABELS as ru } from './locale-catalogs/ru'
+import { UI_LABELS as uk } from './locale-catalogs/uk'
+import { UI_LABELS as tr } from './locale-catalogs/tr'
+import { UI_LABELS as cs } from './locale-catalogs/cs'
+import { UI_LABELS as hu } from './locale-catalogs/hu'
+import { UI_LABELS as sv } from './locale-catalogs/sv'
+import { UI_LABELS as da } from './locale-catalogs/da'
+import { UI_LABELS as nb } from './locale-catalogs/nb'
+import { UI_LABELS as bg } from './locale-catalogs/bg'
+import { UI_LABELS as fa } from './locale-catalogs/fa'
+import { UI_LABELS as he } from './locale-catalogs/he'
+import { UI_LABELS as th } from './locale-catalogs/th'
+import { UI_LABELS as ms } from './locale-catalogs/ms'
+import { UI_LABELS as bn } from './locale-catalogs/bn'
+import { UI_LABELS as az } from './locale-catalogs/az'
+import { UI_LABELS as kk } from './locale-catalogs/kk'
+import { UI_LABELS as uz } from './locale-catalogs/uz'
 
-const catalogs = { es, zhHans, hi, de, ja, fr, ptBR, ar, ko, zhHant, vi, id }
+const catalogs = { es, zhHans, hi, de, ja, fr, ptBR, ar, ko, zhHant, vi, id,
+  it: itIT, nl, pl, ptPT, ru, uk, tr, cs, hu, sv, da, nb, bg, fa, he, th, ms, bn, az, kk, uz }
 const referenceKeys = Object.keys(es).sort()
 const restoreApiTokensMessage = [
   "API tokens are configured in {tokenConfig} or {tokenFileConfig}. On Unraid, find the token in the container's {unraidSetting} setting.",
@@ -87,7 +109,7 @@ function placeholders(value: string) {
 }
 
 describe('interface locale catalogs', () => {
-  it('keeps all twelve catalogs in parity with the source-message catalog', () => {
+  it('keeps every catalog in parity with the source-message catalog', () => {
     expect(referenceKeys).toHaveLength(1430)
     for (const [locale, catalog] of Object.entries(catalogs)) {
       expect(Object.keys(catalog).sort(), locale).toEqual(referenceKeys)
@@ -289,7 +311,7 @@ describe('interface locale catalogs', () => {
     expect(ja[keyboardHelp]).toContain('スペースキー')
     for (const catalog of Object.values(catalogs)) {
       const translation = catalog[keyboardHelp]
-      expect(translation).not.toContain('Hold Shift')
+      expect(translation).not.toContain('Hold Shift to select') // "Hold Shift" alone is correct Danish and Norwegian
       expect(translation).not.toContain('Grab Shift')
       expect(translation).not.toContain('space to select')
     }

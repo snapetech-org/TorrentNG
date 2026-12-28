@@ -1,5 +1,5 @@
 import { LocalizedErrorText, LocalizedText } from '../lib/LocalizedText'
-import { interfaceTextProps, translateInterface, useInterfaceLanguage } from '../lib/interfaceLocale'
+import { interfaceLanguageDirection, interfaceTextProps, translateInterface, useInterfaceLanguage } from '../lib/interfaceLocale'
 import { formatRegionalNumber, getRegionalLocale } from '../lib/localeFormat'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -556,7 +556,7 @@ export function CrashSafetyPanel() {
 
         {problems.length > 0 && (
           <ul role="alert" style={{ ...errorStyle, margin: 0, paddingLeft: 22 }}>
-            {problems.map(problem => <li key={problem} lang={language} dir={language === 'ar' ? 'rtl' : 'ltr'}>{problem}</li>)}
+            {problems.map(problem => <li key={problem} lang={language} dir={interfaceLanguageDirection(language)}>{problem}</li>)}
           </ul>
         )}
         {(apply.isError || reset.isError) && (

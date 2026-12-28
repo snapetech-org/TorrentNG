@@ -2,7 +2,7 @@
 
 ## Current support and coverage
 
-The React interface in `webui/` now has a browser-local language selector and catalogs for its fixed, application-owned UI and server-message copy. The twelve supported locale catalogs each contain 1,423 unique source keys (17,076 target cells). This includes 1,232 UI source keys and 191 additional server-message keys; four server messages reuse existing keys. Each non-English catalog loads on demand as a separate chunk; English remains visible until the selected chunk arrives. Torrent, tracker, category, path, URL, command, and other engine or user-provided values remain data and are not translated.
+The React interface in `webui/` now has a browser-local language selector and catalogs for its fixed, application-owned UI and server-message copy. The interface offers English and 33 other languages, each catalog holding the same 1,430 source keys. The 21 languages added in December 2026 are machine-drafted and have not been reviewed by native speakers; the review history below covers only the earlier twelve. Each non-English catalog loads on demand as a separate chunk; English remains visible until the selected chunk arrives. Torrent, tracker, category, path, URL, command, and other engine or user-provided values remain data and are not translated.
 
 Catalog coverage is generated from the current WebUI source plus complete templates for dynamic messages and fixed keyboard-help rows. The WebUI unit suite checks exact key parity, non-empty values, and named-placeholder parity in `localeCatalogs.test.ts`. The catalogs were machine-translated and receive automated key, placeholder, non-empty, corruption, and selected terminology checks. These checks do not replace fluent-speaker review.
 
@@ -27,13 +27,13 @@ The selector and catalog use this order:
 
 The catalog covers fixed labels, help, empty states, validation, notifications, action feedback, stable HTTP error summaries, and application-owned setting and capability descriptions. It includes localized table controls and selection help, storage operation and progress labels, and tag placeholders across bulk edit, RSS rules, and torrent properties. HTTP status and path remain interpolated values; other runtime values remain unchanged. Regional formatting uses the selected locale for supported numbers, dates, times, and sizes.
 
-Translated Arabic labels carry local `lang` and `dir` metadata. The document and untranslated content remain English and left-to-right; this work does not claim app-wide RTL layout support. The catalog and component source receive static checks for completion, storage, direction, and crash-safety terminology.
+Translated Arabic, Persian and Hebrew labels carry local `lang` and `dir` metadata. The document and untranslated content remain English and left-to-right; this work does not claim app-wide RTL layout support. The catalog and component source receive static checks for completion, storage, direction, and crash-safety terminology.
 
 ## Implemented in this PR
 
-The browser-local selector covers all twelve locales. The catalog includes the audited TorrentNG WebUI source, including sign-in, navigation, torrent list and detail, add and edit flows, filters, selection and bulk actions, storage and crash-safety settings, engine configuration, RSS rules, workflows, tracker health, user-agent settings, help, empty and error states, accessibility labels, and dynamic messages.
+The browser-local selector covers every locale. The catalog includes the audited TorrentNG WebUI source, including sign-in, navigation, torrent list and detail, add and edit flows, filters, selection and bulk actions, storage and crash-safety settings, engine configuration, RSS rules, workflows, tracker health, user-agent settings, help, empty and error states, accessibility labels, and dynamic messages.
 
-Regional number formatting follows live interface-language changes. Arabic direction metadata is applied only to translated labels. Browser storage failure keeps the current tab usable, and cross-tab preference updates remain supported.
+Regional number formatting follows live interface-language changes. Right-to-left direction metadata (Arabic, Persian, Hebrew) is applied only to translated labels. Browser storage failure keeps the current tab usable, and cross-tab preference updates remain supported.
 
 ## Follow-up
 

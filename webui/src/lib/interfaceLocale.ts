@@ -14,7 +14,34 @@ export const INTERFACE_LANGUAGE_OPTIONS = [
   { value: 'zh-Hant', label: '繁體中文 — Traditional Chinese' },
   { value: 'vi', label: 'Tiếng Việt — Vietnamese' },
   { value: 'id', label: 'Bahasa Indonesia — Indonesian' },
+  { value: 'it', label: 'Italiano — Italian' },
+  { value: 'nl', label: 'Nederlands — Dutch' },
+  { value: 'pl', label: 'Polski — Polish' },
+  { value: 'pt-PT', label: 'Português (Portugal) — European Portuguese' },
+  { value: 'ru', label: 'Русский — Russian' },
+  { value: 'uk', label: 'Українська — Ukrainian' },
+  { value: 'tr', label: 'Türkçe — Turkish' },
+  { value: 'cs', label: 'Čeština — Czech' },
+  { value: 'hu', label: 'Magyar — Hungarian' },
+  { value: 'sv', label: 'Svenska — Swedish' },
+  { value: 'da', label: 'Dansk — Danish' },
+  { value: 'nb', label: 'Norsk bokmål — Norwegian Bokmål' },
+  { value: 'bg', label: 'Български — Bulgarian' },
+  { value: 'fa', label: 'فارسی — Persian' },
+  { value: 'he', label: 'עברית — Hebrew' },
+  { value: 'th', label: 'ไทย — Thai' },
+  { value: 'ms', label: 'Bahasa Melayu — Malay' },
+  { value: 'bn', label: 'বাংলা — Bengali' },
+  { value: 'az', label: 'Azərbaycanca — Azerbaijani' },
+  { value: 'kk', label: 'Қазақша — Kazakh' },
+  { value: 'uz', label: 'Oʻzbekcha — Uzbek' },
 ] as const
+
+const RTL_LANGUAGES = new Set(['ar', 'fa', 'he'])
+
+export function interfaceLanguageDirection(language: string): 'ltr' | 'rtl' {
+  return RTL_LANGUAGES.has(language) ? 'rtl' : 'ltr'
+}
 
 export type InterfaceLanguage = (typeof INTERFACE_LANGUAGE_OPTIONS)[number]['value']
 type TranslatedLanguage = Exclude<InterfaceLanguage, 'en'>
@@ -41,6 +68,27 @@ const catalogLoaders: Record<TranslatedLanguage, () => Promise<LocaleCatalog>> =
   'zh-Hant': () => import('./locale-catalogs/zh-Hant').then(module => module.UI_LABELS),
   vi: () => import('./locale-catalogs/vi').then(module => module.UI_LABELS),
   id: () => import('./locale-catalogs/id').then(module => module.UI_LABELS),
+  it: () => import('./locale-catalogs/it').then(module => module.UI_LABELS),
+  nl: () => import('./locale-catalogs/nl').then(module => module.UI_LABELS),
+  pl: () => import('./locale-catalogs/pl').then(module => module.UI_LABELS),
+  'pt-PT': () => import('./locale-catalogs/pt-PT').then(module => module.UI_LABELS),
+  ru: () => import('./locale-catalogs/ru').then(module => module.UI_LABELS),
+  uk: () => import('./locale-catalogs/uk').then(module => module.UI_LABELS),
+  tr: () => import('./locale-catalogs/tr').then(module => module.UI_LABELS),
+  cs: () => import('./locale-catalogs/cs').then(module => module.UI_LABELS),
+  hu: () => import('./locale-catalogs/hu').then(module => module.UI_LABELS),
+  sv: () => import('./locale-catalogs/sv').then(module => module.UI_LABELS),
+  da: () => import('./locale-catalogs/da').then(module => module.UI_LABELS),
+  nb: () => import('./locale-catalogs/nb').then(module => module.UI_LABELS),
+  bg: () => import('./locale-catalogs/bg').then(module => module.UI_LABELS),
+  fa: () => import('./locale-catalogs/fa').then(module => module.UI_LABELS),
+  he: () => import('./locale-catalogs/he').then(module => module.UI_LABELS),
+  th: () => import('./locale-catalogs/th').then(module => module.UI_LABELS),
+  ms: () => import('./locale-catalogs/ms').then(module => module.UI_LABELS),
+  bn: () => import('./locale-catalogs/bn').then(module => module.UI_LABELS),
+  az: () => import('./locale-catalogs/az').then(module => module.UI_LABELS),
+  kk: () => import('./locale-catalogs/kk').then(module => module.UI_LABELS),
+  uz: () => import('./locale-catalogs/uz').then(module => module.UI_LABELS),
 }
 
 type LocaleSnapshot = { language: InterfaceLanguage; revision: number }
@@ -57,9 +105,10 @@ function browserLanguage(): InterfaceLanguage {
     const normalized = candidate.toLowerCase()
     const base = normalized.split(/[-_]/)[0]
     if (base === 'zh') return /(?:hant|tw|hk|mo)/.test(normalized) ? 'zh-Hant' : 'zh-Hans'
-    if (base === 'pt') return 'pt-BR'
-    if (base === 'es' || base === 'hi' || base === 'de' || base === 'ja' || base === 'fr' ||
-        base === 'ar' || base === 'ko' || base === 'vi' || base === 'id') return base
+    if (base === 'pt') return /^pt[-_]pt\b/.test(normalized) ? 'pt-PT' : 'pt-BR'
+    if (base === 'no' || base === 'nn') return 'nb'
+    if (base === 'iw') return 'he'
+    if (isInterfaceLanguage(base)) return base
   }
   return 'en'
 }
@@ -100,7 +149,7 @@ function activateLanguage(language: InterfaceLanguage) {
   activeLanguage = language
   if (typeof document !== 'undefined') {
     document.documentElement.lang = language
-    document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr'
+    document.documentElement.dir = interfaceLanguageDirection(language)
   }
   loadCatalog(language)
   notify()
@@ -136,7 +185,7 @@ export function translateInterface(
 export function interfaceTextProps(source: string, language: InterfaceLanguage = activeLanguage): { lang: string; dir: 'ltr' | 'rtl' } {
   const translatedValue = language === 'en' ? undefined : catalogCache.get(language)?.[source]
   const translated = typeof translatedValue === 'string' && translatedValue !== source
-  return { lang: translated ? language : 'en', dir: translated && language === 'ar' ? 'rtl' : 'ltr' }
+  return { lang: translated ? language : 'en', dir: translated ? interfaceLanguageDirection(language) : 'ltr' }
 }
 
 export function useInterfaceLanguage() {
