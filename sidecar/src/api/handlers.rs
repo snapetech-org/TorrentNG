@@ -3553,7 +3553,7 @@ async fn forward_swarm_switch(
     s: AppState,
     hash: String,
     action: &str,
-    body: serde_json::Value,
+    body: super::bridge_swarm::Request,
 ) -> Response {
     if !s.backend.capabilities().supports_swarm_switch {
         return (StatusCode::NOT_IMPLEMENTED, Json(serde_json::json!({"error":{"message":"Swarm Switch requires a supporting TorrentNG engine"}}))).into_response();
@@ -3564,6 +3564,10 @@ async fn forward_swarm_switch(
     if s.backend.backend_type() != crate::backend::BackendType::Torrentng {
         return super::bridge_swarm::handle(&s, &hash.to_ascii_lowercase(), action, body).await;
     }
+    let body = match serde_json::to_value(body) {
+        Ok(body) => body,
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
     match s.backend.swarm_switch(&hash.to_ascii_lowercase(), action, body).await {
         Ok((code, value)) => {
             if code < 300 && matches!(action, "public" | "restore") { emit_torrent_updated(&s, &hash).await; }
@@ -3573,28 +3577,28 @@ async fn forward_swarm_switch(
     }
 }
 
-pub async fn swarm_status(State(s): State<AppState>, Path(hash): Path<String>) -> Response {
-    forward_swarm_switch(s, hash, "status", serde_json::json!({})).await
+pub(super) async fn swarm_status(State(s): State<AppState>, Path(hash): Path<String>) -> Response {
+    forward_swarm_switch(s, hash, "status", super::bridge_swarm::Request::default()).await
 }
 
-pub async fn swarm_preview(
+pub(super) async fn swarm_preview(
     State(s): State<AppState>,
     Path(hash): Path<String>,
-    Json(body): Json<serde_json::Value>,
+    Json(body): Json<super::bridge_swarm::Request>,
 ) -> Response {
     forward_swarm_switch(s, hash, "preview", body).await
 }
 
-pub async fn swarm_public(
+pub(super) async fn swarm_public(
     State(s): State<AppState>,
     Path(hash): Path<String>,
-    Json(body): Json<serde_json::Value>,
+    Json(body): Json<super::bridge_swarm::Request>,
 ) -> Response {
     forward_swarm_switch(s, hash, "public", body).await
 }
 
-pub async fn swarm_restore(State(s): State<AppState>, Path(hash): Path<String>) -> Response {
-    forward_swarm_switch(s, hash, "restore", serde_json::json!({})).await
+pub(super) async fn swarm_restore(State(s): State<AppState>, Path(hash): Path<String>) -> Response {
+    forward_swarm_switch(s, hash, "restore", super::bridge_swarm::Request::default()).await
 }
 
 pub async fn torrent_recheck(

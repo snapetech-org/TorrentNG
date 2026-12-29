@@ -17,7 +17,7 @@ use rt_metainfo::{
     TorrentMeta, TorrentMetaV1,
 };
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, time::Duration};
@@ -33,9 +33,9 @@ const CONFLICT: &str =
 const LAYOUT: &str =
     "Use the original file names, directory and normal priority for all files before switching.";
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Serialize, Default)]
 #[serde(default, deny_unknown_fields)]
-struct Request {
+pub(super) struct Request {
     variant: String,
     original_torrent_base64: Option<String>,
     public_torrent_base64: Option<String>,
@@ -534,7 +534,7 @@ async fn status(s: &AppState, hash: &str, p: Option<&Pair>) -> Result<Value> {
     }))
 }
 
-async fn run(s: &AppState, hash: &str, action: &str, body: Value) -> Result<Value> {
+async fn run(s: &AppState, hash: &str, action: &str, r: Request) -> Result<Value> {
     let b = s.backend.as_ref();
     let j = Journal::new(s);
     if action == "status" {
@@ -558,7 +558,6 @@ async fn run(s: &AppState, hash: &str, action: &str, body: Value) -> Result<Valu
     if existing.is_some() {
         return Err("Restore the private torrent before choosing another counterpart.");
     }
-    let r: Request = serde_json::from_value(body).map_err(|_| "Invalid Swarm Switch request.")?;
     let list = rows(b).await?;
     let current = find(&list, hash).ok_or("Torrent not found in the selected client.")?;
     let raw = if r.original_torrent_base64.is_some() {
@@ -632,8 +631,8 @@ async fn run(s: &AppState, hash: &str, action: &str, body: Value) -> Result<Valu
     status(s, hash, j.lookup(hash, false).await?.as_ref()).await
 }
 
-pub(super) async fn handle(s: &AppState, hash: &str, action: &str, body: Value) -> Response {
-    match run(s, hash, action, body).await {
+pub(super) async fn handle(s: &AppState, hash: &str, action: &str, request: Request) -> Response {
+    match run(s, hash, action, request).await {
         Ok(v) => Json(v).into_response(),
         Err(message) => (
             StatusCode::CONFLICT,
@@ -711,6 +710,12 @@ mod tests {
         rtorrent::{trackers::RawTracker, TransferRates},
     };
     use std::sync::Mutex as Lock;
+
+    #[test]
+    fn request_schema_rejects_unknown_fields_and_wrong_types() {
+        assert!(serde_json::from_str::<Request>(r#"{"unexpected":[]}"#).is_err());
+        assert!(serde_json::from_str::<Request>(r#"{"confirm_handoff":"yes"}"#).is_err());
+    }
 
     fn fixture() -> Pair {
         let raw=b"d8:announce17:https://t.invalid4:infod6:lengthi4e4:name4:file12:piece lengthi16384e6:pieces20:012345678901234567897:privatei1eee".to_vec();
