@@ -283,16 +283,25 @@ pub fn build_router(_state: AppState) -> Router<AppState> {
         .route("/torrents/renameFile", post(torrents_rename_file))
         .route("/torrents/renameFolder", post(torrents_rename_file))
         .route("/torrents/downloadLimit", get(torrents_download_limit))
-        .route("/torrents/setDownloadLimit", post(torrents_set_download_limit))
+        .route(
+            "/torrents/setDownloadLimit",
+            post(torrents_set_download_limit),
+        )
         .route("/torrents/uploadLimit", get(torrents_upload_limit))
         .route("/torrents/setUploadLimit", post(torrents_set_upload_limit))
         .route("/torrents/setShareLimits", post(torrents_set_share_limits))
         .route("/torrents/setLocation", post(torrents_set_location))
         .route("/torrents/setSavePath", post(torrents_set_location))
-        .route("/torrents/setAutoManagement", post(torrents_set_auto_management))
+        .route(
+            "/torrents/setAutoManagement",
+            post(torrents_set_auto_management),
+        )
         .route("/torrents/setAutoTMM", post(torrents_set_auto_tmm))
         .route("/torrents/setForceStart", post(torrents_set_force_start))
-        .route("/torrents/setSuperSeeding", post(torrents_set_super_seeding))
+        .route(
+            "/torrents/setSuperSeeding",
+            post(torrents_set_super_seeding),
+        )
         .route(
             "/torrents/toggleSequentialDownload",
             post(torrents_toggle_sequential_download),
@@ -317,7 +326,10 @@ pub fn build_router(_state: AppState) -> Router<AppState> {
             post(transfer_toggle_speed_limits_mode),
         )
         .route("/transfer/downloadLimit", get(transfer_download_limit))
-        .route("/transfer/setDownloadLimit", post(transfer_set_download_limit))
+        .route(
+            "/transfer/setDownloadLimit",
+            post(transfer_set_download_limit),
+        )
         .route("/transfer/uploadLimit", get(transfer_upload_limit))
         .route("/transfer/setUploadLimit", post(transfer_set_upload_limit))
         .route("/transfer/banPeers", post(transfer_ban_peers))

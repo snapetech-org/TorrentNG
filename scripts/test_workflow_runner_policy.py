@@ -95,6 +95,10 @@ class WorkflowRunnerPolicyTests(unittest.TestCase):
         self.assertNotIn("npx playwright install --with-deps chromium", body)
         self.assertIn("inputs.candidate_sha == ''", body)
 
+    def test_compatible_client_quality_checks_formatting(self) -> None:
+        body = self.job("ci.yml", "sidecar")
+        self.assertIn("cargo fmt --manifest-path sidecar/Cargo.toml -- --check", body)
+
     def test_candidate_artifact_uses_exact_source_and_never_publishes(self) -> None:
         source = (WORKFLOW_DIR / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("Exact main SHA for a GitHub-hosted Linux x64 build artifact (no release)", source)

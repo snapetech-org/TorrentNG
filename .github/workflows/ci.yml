@@ -561,6 +561,9 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
 
+      - name: Check compatible-client service formatting
+        run: cargo fmt --manifest-path sidecar/Cargo.toml -- --check
+
       - name: Build compatible-client service
         env:
           RUSTUP_TOOLCHAIN: stable

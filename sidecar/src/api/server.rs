@@ -106,19 +106,13 @@ pub fn build_router(state: AppState) -> Router {
             )),
         )
         .route("/api/v1/auth/logout", post(crate::qbcompat::auth_logout))
-        .route(
-            "/api/v1/auth/oidc/enabled",
-            get(crate::oidc::oidc_enabled),
-        )
-        .route(
-            "/api/v1/auth/oidc/login",
-            get(crate::oidc::oidc_login),
-        )
+        .route("/api/v1/auth/oidc/enabled", get(crate::oidc::oidc_enabled))
+        .route("/api/v1/auth/oidc/login", get(crate::oidc::oidc_login))
         .route(
             "/api/v1/auth/oidc/callback",
-            get(crate::oidc::oidc_callback).post(crate::oidc::oidc_callback_form).layer(
-                DefaultBodyLimit::max(16 * 1024),
-            ),
+            get(crate::oidc::oidc_callback)
+                .post(crate::oidc::oidc_callback_form)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
             "/api/v1/auth/settings",
@@ -137,10 +131,7 @@ pub fn build_router(state: AppState) -> Router {
                     crate::multipart::MAX_MULTIPART_REQUEST_BODY_BYTES,
                 )),
         )
-        .route(
-            "/api/v1/torrents/live",
-            get(handlers::live_torrent_stats),
-        )
+        .route("/api/v1/torrents/live", get(handlers::live_torrent_stats))
         .route(
             "/api/v1/torrents/{hash}",
             get(handlers::get_torrent)
@@ -153,10 +144,22 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/torrents/{hash}/stop", post(handlers::torrent_stop))
         .route("/api/v1/swarm-recovery", get(super::bridge_swarm::pending))
-        .route("/api/v1/torrents/{hash}/swarm-switch", get(handlers::swarm_status))
-        .route("/api/v1/torrents/{hash}/swarm-switch/preview", post(handlers::swarm_preview).layer(DefaultBodyLimit::max(MAX_SWARM_JSON_BODY_BYTES)))
-        .route("/api/v1/torrents/{hash}/swarm-switch/public", post(handlers::swarm_public).layer(DefaultBodyLimit::max(MAX_SWARM_JSON_BODY_BYTES)))
-        .route("/api/v1/torrents/{hash}/swarm-switch/restore", post(handlers::swarm_restore))
+        .route(
+            "/api/v1/torrents/{hash}/swarm-switch",
+            get(handlers::swarm_status),
+        )
+        .route(
+            "/api/v1/torrents/{hash}/swarm-switch/preview",
+            post(handlers::swarm_preview).layer(DefaultBodyLimit::max(MAX_SWARM_JSON_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/torrents/{hash}/swarm-switch/public",
+            post(handlers::swarm_public).layer(DefaultBodyLimit::max(MAX_SWARM_JSON_BODY_BYTES)),
+        )
+        .route(
+            "/api/v1/torrents/{hash}/swarm-switch/restore",
+            post(handlers::swarm_restore),
+        )
         .route(
             "/api/v1/torrents/{hash}/recheck",
             post(handlers::torrent_recheck),
