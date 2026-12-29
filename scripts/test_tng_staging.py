@@ -40,6 +40,7 @@ class StagedDownloads(unittest.TestCase):
                     "length": len(self.payload),
                     "piece length": 16384,
                     "private": 1,
+                    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
                     "pieces": hashlib.sha1(
                         self.payload, usedforsecurity=False
                     ).digest(),
@@ -121,6 +122,7 @@ class StagedDownloads(unittest.TestCase):
                 "length": len(self.payload),
                 "piece length": 16384,
                 "private": 1,
+                # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
                 "pieces": hashlib.sha1(self.payload, usedforsecurity=False).digest(),
             }
             torrent = encode({"announce": url, "info": info})
@@ -190,6 +192,7 @@ class StagedDownloads(unittest.TestCase):
                             for index, data in enumerate(parts)
                         ],
                         "pieces": b"".join(
+                            # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
                             hashlib.sha1(data, usedforsecurity=False).digest()
                             for data in parts
                         ),

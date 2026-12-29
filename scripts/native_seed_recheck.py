@@ -117,6 +117,7 @@ def private_executable(source, directory, preparation):
             expected.update(chunk)
             if out.write(chunk) != len(chunk):
                 raise OSError("Incomplete executable copy")
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- Mode 0o700 intentionally gives only the current runner user access to the generated executable copy.
         os.fchmod(out.fileno(), 0o700)
         os.fsync(out.fileno())
         if preparation == "reload":

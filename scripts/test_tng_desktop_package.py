@@ -32,6 +32,7 @@ class Packages(unittest.TestCase):
 
     def test_installs_switches_and_uninstalls_only_managed_files(self):
         self.package()
+        # nosemgrep: trailofbits.python.tarfile-extractall-traversal.tarfile-extractall-traversal -- filter='data' rejects path traversal and unsafe links before extraction.
         with tarfile.open(next(self.out.glob('*.tar.gz'))) as bundle:
             bundle.extractall(self.home, filter='data')
         directory = self.home / 'torrentng-desktop-v1.2.3-linux-x86_64'
@@ -67,6 +68,7 @@ class Packages(unittest.TestCase):
     def test_menu_launches_both_sources_without_changing_defaults_or_removing_edits(self):
         self.bin.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$HOME/received"\n')
         self.package()
+        # nosemgrep: trailofbits.python.tarfile-extractall-traversal.tarfile-extractall-traversal -- filter='data' rejects path traversal and unsafe links before extraction.
         with tarfile.open(next(self.out.glob('*.tar.gz'))) as bundle:
             bundle.extractall(self.home, filter='data')
         bundle = self.home / 'torrentng-desktop-v1.2.3-linux-x86_64'

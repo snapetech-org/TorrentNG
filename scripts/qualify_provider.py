@@ -188,6 +188,7 @@ def submit(api, server, origin, folder, owned):
         "piece length": 16384,
         "pieces": secrets.token_bytes(20),
     }
+    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
     expected = hashlib.sha1(encode(info), usedforsecurity=False).digest()
     with server.lock:
         # UDP announces carry the hash without an HTTP request path.

@@ -29,6 +29,7 @@ def idle(proc, seconds):
 def measure(binary, folder, rows, active, seconds):
     session = Session(folder)
     block = bytes(16384)
+    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
     piece = hashlib.sha1(block, usedforsecurity=False).digest()
     expected = {}
     with session.config.open('a') as config:
@@ -38,6 +39,7 @@ def measure(binary, folder, rows, active, seconds):
             name = f"fixture-{i:05}.bin"
             info = {'length': len(block), 'name': name, 'piece length': len(block),
                     'pieces': piece, 'private': 1}
+            # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
             digest = hashlib.sha1(encode(info), usedforsecurity=False).hexdigest()
             require(session.add(encode({'info': info})) == digest, 'Wrong fixture identity')
             expected[digest] = name

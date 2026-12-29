@@ -344,6 +344,7 @@ class TransferProbes(unittest.TestCase):
             identities.add(digest)
             wire = download.encode(outer["info"])
             expected = (hashlib.sha256(wire) if kind == "v2"
+                        # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
                         else hashlib.sha1(wire, usedforsecurity=False))
             self.assertEqual(expected.digest(), digest)
             if kind != "v1":

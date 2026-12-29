@@ -205,6 +205,7 @@ def set_limit(item, value, torrent_hash):
             headers={"Authorization": "Bearer " + seed.TOKEN, "Content-Type": "application/json"},
             data=json.dumps(payload).encode())
         # The only target is the private test daemon on its generated loopback port.
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- This probe uses a literal loopback host, its generated daemon port, and fixed API paths.
         with urllib.request.urlopen(req, timeout=5) as response:
             response.read()
         settings = seed.api_json(port, route)

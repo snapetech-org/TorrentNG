@@ -38,6 +38,7 @@ class ClientIntegration(unittest.TestCase):
         name, size = 'sample.bin', 16384
         payload = secrets.token_bytes(size * 3 + 101)
         info = {'name': name, 'length': len(payload), 'piece length': size, 'private': 1,
+                # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
                 'pieces': b''.join(hashlib.sha1(payload[i:i+size], usedforsecurity=False).digest()
                                    for i in range(0, len(payload), size))}
         raw = encode({'announce': f'http://127.0.0.1:{tracker.server_port}/announce', 'info': info})

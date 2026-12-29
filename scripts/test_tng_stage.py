@@ -28,6 +28,7 @@ class Staging(unittest.TestCase):
                     "length": 1,
                     "piece length": 16384,
                     "private": 1,
+                    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
                     "pieces": hashlib.sha1(b"x", usedforsecurity=False).digest(),
                 }
                 (source / "sample.torrent").write_bytes(encode({"info": info}))

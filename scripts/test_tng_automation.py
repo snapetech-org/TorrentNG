@@ -125,6 +125,7 @@ class Automation(unittest.TestCase):
             "length": 1,
             "piece length": 16384,
             "private": 1,
+            # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
             "pieces": hashlib.sha1(b"a", usedforsecurity=False).digest(),
         }
         raw = encode({"info": info})

@@ -428,6 +428,7 @@ for family,addr in ((socket.AF_INET,'192.0.2.2'),(socket.AF_INET6,'2001:db8::2')
                     "length": len(payload),
                     "private": 1,
                     "piece length": 16384,
+                    # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
                     "pieces": hashlib.sha1(payload, usedforsecurity=False).digest(),
                 }
             }

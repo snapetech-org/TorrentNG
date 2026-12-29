@@ -122,6 +122,7 @@ def metainfo(data, protocol):
     outer = {"info": info}
     if protocol in ("v1", "hybrid"):
         info["length"] = len(data)
+        # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
         info["pieces"] = b"".join(hashlib.sha1(data[p:p + MIB], usedforsecurity=False).digest()
                                    for p in range(0, len(data), MIB))
     if protocol in ("v2", "hybrid"):
@@ -133,6 +134,7 @@ def metainfo(data, protocol):
         info["file tree"] = {"payload.bin": {"": {"length": len(data), "pieces root": root}}}
         outer["piece layers"] = {root: b"".join(layer)}
     digest = (hashlib.sha256(encode(info)) if protocol == "v2" else
+              # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
               hashlib.sha1(encode(info), usedforsecurity=False))
     return outer, digest.digest()
 

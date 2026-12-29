@@ -100,6 +100,7 @@ def torrent_for(data, announce):
         "piece length": piece,
         "length": len(data),
         "pieces": b"".join(
+            # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
             hashlib.sha1(data[i : i + piece], usedforsecurity=False).digest()
             for i in range(0, len(data), piece)
         ),

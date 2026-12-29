@@ -106,8 +106,10 @@ class CutoverTests(unittest.TestCase):
                 "piece length": 16384,
                 "name": payload.name,
                 "private": 1,
+                # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
                 "pieces": hashlib.sha1(payload.read_bytes(), usedforsecurity=False).digest(),
             }
+            # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
             key = hashlib.sha1(encode(info), usedforsecurity=False).hexdigest()
             (source / (key + ".torrent")).write_bytes(encode({"info": info}))
             args = SimpleNamespace(

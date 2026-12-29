@@ -28,6 +28,7 @@ class PeerTransfer(unittest.TestCase):
         content = secrets.token_bytes(chunk * 16 + 17)
         info = {'name': 'sample.bin', 'private': int(not utp), 'length': len(content),
                 'piece length': chunk,
+                # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- BEP 3 requires SHA-1 for BitTorrent v1 piece hashes or info hashes; this is protocol interoperability, not a security digest.
                 'pieces': b''.join(hashlib.sha1(content[i:i + chunk], usedforsecurity=False).digest()
                                    for i in range(0, len(content), chunk))}
         raw = encode({'info': info})
