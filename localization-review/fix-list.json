@@ -1,0 +1,341 @@
+{
+ "audited": "2026-12-28",
+ "review": [
+  {
+   "i": 13,
+   "locale": "fa",
+   "severity": "high",
+   "type": "wrong-meaning",
+   "note": "It says rejecting untrusted connections is not active, reversing the intended security claim.",
+   "suggestion": "گزینهٔ اختیاری پذیرش گستردهٔ همهٔ اتصال‌ها؛ اینجا لازم نیست، چون سرویس کلاینت سازگار از طریق سوکت محلی مورداعتماد SCGI متصل می‌شود. load.start و load.raw_start در پایین تأیید می‌کنند که رد اتصال‌های نامطمئن فعال است.",
+   "catalog": "web",
+   "key": "Optional broader accept-all toggle; not required here because the compatible-client service already connects over the trusted local SCGI socket - load.start and load.raw_start below confirm untrusted-connection rejection isn't in effect.",
+   "english": "Optional broader accept-all toggle; not required here because the compatible-client service already connects over the trusted local SCGI socket - load.start and load.raw_start below confirm untrusted-connection rejection isn't in effect.",
+   "current": "گزینهٔ اختیاری پذیرش همهٔ اتصال‌ها؛ اینجا نیازی به آن نیست، چون سرویس کلاینت سازگار از طریق سوکت محلی مورداعتماد SCGI متصل می‌شود. load.start و load.raw_start در پایین تأیید می‌کنند که رد اتصال‌های نامطمئن فعال نیست."
+  },
+  {
+   "i": 4,
+   "locale": "hu",
+   "severity": "high",
+   "type": "wrong-meaning",
+   "note": "This means logging in again at trackers, not sending another announcement.",
+   "suggestion": "Újrahirdetés a trackereknek",
+   "catalog": "web",
+   "key": "Reannounce to trackers",
+   "english": "Reannounce to trackers",
+   "current": "Újrabejelentkezés a trackereknél"
+  },
+  {
+   "i": 21,
+   "locale": "cs",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "The translation says the current download speed is zero, which is more specific than “no current rate.”",
+   "suggestion": "Stahování probíhá, ale aktuální rychlost stahování není k dispozici",
+   "catalog": "web",
+   "key": "Downloading, but no current download rate",
+   "english": "Downloading, but no current download rate",
+   "current": "Stahování probíhá, aktuální rychlost stahování je ale nulová"
+  },
+  {
+   "i": 22,
+   "locale": "fa",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "It renames the branded feature Swarm Switch as a generic peer-group change.",
+   "suggestion": "این تورنت با Swarm Switch کنار گذاشته شده است؛ از گزینهٔ «بازیابی شبکهٔ همتایان خصوصی» استفاده کنید",
+   "catalog": "web",
+   "key": "This torrent is parked by Swarm Switch; use Restore private swarm",
+   "english": "This torrent is parked by Swarm Switch; use Restore private swarm",
+   "current": "این تورنت با «تغییر گروه همتاها» کنار گذاشته شده است؛ از گزینهٔ «بازیابی شبکهٔ همتایان خصوصی» استفاده کنید"
+  },
+  {
+   "i": 22,
+   "locale": "fr",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "The translation describes the torrent as waiting, not parked by the named feature.",
+   "suggestion": "Ce torrent a été mis de côté par Swarm Switch ; utilisez « Restaurer l’essaim privé ».",
+   "catalog": "web",
+   "key": "This torrent is parked by Swarm Switch; use Restore private swarm",
+   "english": "This torrent is parked by Swarm Switch; use Restore private swarm",
+   "current": "Ce torrent est en attente à la suite du changement d’essaim ; utilisez « Restaurer l’essaim privé »."
+  },
+  {
+   "i": 1,
+   "locale": "he",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "משותף means shared; it misses the bulk action meaning.",
+   "suggestion": "נתיב שמירה קבוצתית",
+   "catalog": "web",
+   "key": "Bulk save path",
+   "english": "Bulk save path",
+   "current": "נתיב שמירה משותף"
+  },
+  {
+   "i": 19,
+   "locale": "hu",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "“In place” means at the existing location, not merely the original location.",
+   "suggestion": "A hiányzó adatok újra letöltődnek a helyükre, így a hardlinkelt másolatok is helyreállnak. Az érintett fájlokat a Naplók panelen találja.",
+   "catalog": "web",
+   "key": "Missing data is being downloaded again in place, which also repairs hardlinked copies. Check the Logs panel for the affected files.",
+   "english": "Missing data is being downloaded again in place, which also repairs hardlinked copies. Check the Logs panel for the affected files.",
+   "current": "A hiányzó adatok újra letöltődnek az eredeti helyükre, így a merev hivatkozással létrehozott másolatok is helyreállnak. Az érintett fájlok a Naplók panelen láthatók."
+  },
+  {
+   "i": 7,
+   "locale": "hu",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "This says the torrent transfer resumed, while the source says the torrent itself resumed.",
+   "suggestion": "A torrent folytatódott",
+   "catalog": "web",
+   "key": "torrent resumed",
+   "english": "torrent resumed",
+   "current": "A torrent átvitele folytatódott"
+  },
+  {
+   "i": 29,
+   "locale": "id",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "“Permintaan terbuka” means open requests as a noun, not a command to open them.",
+   "suggestion": "Buka permintaan",
+   "catalog": "web",
+   "key": "Open requests",
+   "english": "Open requests",
+   "current": "Permintaan terbuka"
+  },
+  {
+   "i": 23,
+   "locale": "it",
+   "severity": "medium",
+   "type": "grammar",
+   "note": "The adjective should agree in gender and number with “percorsi.”",
+   "suggestion": "Valuta sempre questi percorsi come Forti",
+   "catalog": "web",
+   "key": "Always rate these paths as Strong",
+   "english": "Always rate these paths as Strong",
+   "current": "Valuta sempre questi percorsi come Forti"
+  },
+  {
+   "i": 25,
+   "locale": "ja",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "This means the save location for multiple torrents, not a bulk save path.",
+   "suggestion": "一括保存パス",
+   "catalog": "web",
+   "key": "Bulk save path",
+   "english": "Bulk save path",
+   "current": "複数のトレントの保存先"
+  },
+  {
+   "i": 29,
+   "locale": "ja",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "This means requests in progress, not open requests.",
+   "suggestion": "未処理のリクエスト",
+   "catalog": "web",
+   "key": "Open requests",
+   "english": "Open requests",
+   "current": "処理中のリクエスト"
+  },
+  {
+   "i": 7,
+   "locale": "kk",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "Says the current speed is zero, while the source only says no rate is currently reported.",
+   "suggestion": "Жүктеп алу жүріп жатыр, бірақ қазір жүктеп алу жылдамдығы көрсетілмейді",
+   "catalog": "web",
+   "key": "Downloading, but no current download rate",
+   "english": "Downloading, but no current download rate",
+   "current": "Жүктеп алу жүріп жатыр, бірақ қазір жылдамдық нөлге тең"
+  },
+  {
+   "i": 28,
+   "locale": "kk",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "“Lines” means custom text lines here; the translation says special paths.",
+   "suggestion": "Арнайы жолдарды әдепкі күйге қайтару",
+   "catalog": "web",
+   "key": "Reset custom lines",
+   "english": "Reset custom lines",
+   "current": "Арнайы жолдарды қалпына келтіру"
+  },
+  {
+   "i": 33,
+   "locale": "nb",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "Adds an either-on-or-off meaning; the source says the sequential setting was toggled.",
+   "suggestion": "Sekvensiell nedlasting vekslet",
+   "catalog": "web",
+   "key": "Sequential toggled",
+   "english": "Sequential toggled",
+   "current": "Sekvensiell nedlasting slått av eller på"
+  },
+  {
+   "i": 34,
+   "locale": "nb",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "“Participants” is broader than peers in the tracker scrape context.",
+   "suggestion": "Trackeroppslag: {seeds} seedere, {peers} peerer",
+   "catalog": "web",
+   "key": "Tracker scrape: {seeds} seeds, {peers} peers",
+   "english": "Tracker scrape: {seeds} seeds, {peers} peers",
+   "current": "Trackeroppslag: {seeds} seedere, {peers} deltakere"
+  },
+  {
+   "i": 7,
+   "locale": "uk",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "“On the server” changes “backend” into a physical server location.",
+   "suggestion": "Налаштування qBittorrent оновили агент користувача в бекенді",
+   "catalog": "web",
+   "key": "qBittorrent preferences updated backend user agent",
+   "english": "qBittorrent preferences updated backend user agent",
+   "current": "Налаштування qBittorrent оновили агент користувача на сервері"
+  },
+  {
+   "i": 29,
+   "locale": "uz",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "“Runtime” is rendered as “during runtime,” obscuring that it modifies the transport path.",
+   "suggestion": "Faol uTP ish vaqti transport yo‘li yo‘q ({policy})",
+   "catalog": "web",
+   "key": "No active uTP runtime transport path ({policy})",
+   "english": "No active uTP runtime transport path ({policy})",
+   "current": "Ish vaqtida faol uTP transport yo‘li yo‘q ({policy})"
+  },
+  {
+   "i": 7,
+   "locale": "uz",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "“Server side” is narrower than the source’s “backend.”",
+   "suggestion": "qBittorrent sozlamalari backend foydalanuvchi agentini yangiladi",
+   "catalog": "web",
+   "key": "qBittorrent preferences updated backend user agent",
+   "english": "qBittorrent preferences updated backend user agent",
+   "current": "qBittorrent sozlamalari server qismidagi foydalanuvchi agentini yangiladi"
+  },
+  {
+   "i": 24,
+   "locale": "vi",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "The translation suggests holding completion itself, rather than delaying completion until sync finishes.",
+   "suggestion": "Chờ đồng bộ hóa xong rồi mới đánh dấu hoàn tất",
+   "catalog": "web",
+   "key": "Hold completion until synced",
+   "english": "Hold completion until synced",
+   "current": "Giữ hoàn thành cho đến khi được đồng bộ hóa"
+  },
+  {
+   "i": 29,
+   "locale": "vi",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "The wording makes runtime sound like a transport duration instead of a property of the path.",
+   "suggestion": "Không có đường truyền uTP đang hoạt động trong thời gian chạy ({policy})",
+   "catalog": "web",
+   "key": "No active uTP runtime transport path ({policy})",
+   "english": "No active uTP runtime transport path ({policy})",
+   "current": "Không có đường dẫn vận chuyển thời gian chạy uTP đang hoạt động ({policy})"
+  },
+  {
+   "i": 24,
+   "locale": "zh-Hans",
+   "severity": "medium",
+   "type": "wrong-meaning",
+   "note": "The translation says to keep something completed until sync, reversing the intended timing.",
+   "suggestion": "同步完成后再标记为完成",
+   "catalog": "web",
+   "key": "Hold completion until synced",
+   "english": "Hold completion until synced",
+   "current": "保持完成直到同步"
+  },
+  {
+   "i": 3,
+   "locale": "zh-Hant",
+   "severity": "medium",
+   "type": "terminology",
+   "note": "「數據庫」 is mainland usage; Traditional Chinese UI convention is 「資料庫」.",
+   "suggestion": "已從資料庫恢復休眠的 torrent",
+   "catalog": "web",
+   "key": "dormant torrents restored from database",
+   "english": "dormant torrents restored from database",
+   "current": "已從數據庫恢復休眠的 torrent"
+  },
+  {
+   "i": 18,
+   "locale": "zh-Hant",
+   "severity": "medium",
+   "type": "terminology",
+   "note": "「文件」 means documents in this context; torrent data files should be 「檔案」.",
+   "suggestion": "混合 torrent 佈局不一致：v1 檔案索引不連續",
+   "catalog": "web",
+   "key": "inconsistent hybrid torrent layout: v1 file indexes are not contiguous",
+   "english": "inconsistent hybrid torrent layout: v1 file indexes are not contiguous",
+   "current": "混合 torrent 佈局不一致：v1 文件索引不連續"
+  },
+  {
+   "i": 7,
+   "locale": "fr",
+   "severity": "low",
+   "type": "grammar",
+   "note": "The past participle should agree with the masculine plural implied by the edited items.",
+   "suggestion": "Modifiés : {count}",
+   "catalog": "web",
+   "key": "Edited: {count}",
+   "english": "Edited: {count}",
+   "current": "Edité : {count}"
+  },
+  {
+   "i": 10,
+   "locale": "id",
+   "severity": "low",
+   "type": "terminology",
+   "note": "The technical term “piece” is left in English in an otherwise translated error.",
+   "suggestion": "panjang bagian tidak valid: {value0}",
+   "catalog": "web",
+   "key": "invalid piece length: {value0}",
+   "english": "invalid piece length: {value0}",
+   "current": "panjang piece tidak valid: {value0}"
+  },
+  {
+   "i": 7,
+   "locale": "id",
+   "severity": "low",
+   "type": "terminology",
+   "note": "The untranslated English noun is unnecessary in this UI message.",
+   "suggestion": "Torrent dilanjutkan",
+   "catalog": "web",
+   "key": "torrent resumed",
+   "english": "torrent resumed",
+   "current": "torrent dilanjutkan"
+  }
+ ],
+ "scripted": {
+  "untranslated": [
+   {
+    "catalog": "web",
+    "key": "Max per host",
+    "english": "Max per host",
+    "locales": [
+     "it"
+    ]
+   }
+  ]
+ }
+}
