@@ -47,8 +47,14 @@ pub fn build_router(state: AppState) -> Router {
     let large_body_limit = GlobalConcurrencyLimitLayer::new(MAX_NATIVE_LARGE_BODY_REQUESTS);
     Router::new()
         .route("/health", get(health))
-        .route("/api/v1/playback", post(crate::access::playback).layer(DefaultBodyLimit::max(256)))
-        .route("/api/v1/private-trackers/rotate", post(crate::private_trackers::rotate).layer(DefaultBodyLimit::max(32*1024)))
+        .route(
+            "/api/v1/playback",
+            post(crate::access::playback).layer(DefaultBodyLimit::max(256)),
+        )
+        .route(
+            "/api/v1/private-trackers/rotate",
+            post(crate::private_trackers::rotate).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/metrics", get(metrics))
         .route(
             "/api/v1/auth/login",
@@ -64,20 +70,32 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/torrents",
-                get(list_torrents)
+            get(list_torrents)
                 .post(add_torrent)
                 .layer::<_, Infallible>(large_body_limit)
                 .layer(DefaultBodyLimit::max(MAX_NATIVE_TORRENT_BODY_BYTES)),
         )
         .route("/api/v1/torrents/live", get(live_torrent_stats))
-        .route("/api/v1/torrents/:hash/swarm-switch", get(crate::swarm::status))
-        .route("/api/v1/torrents/:hash/swarm-switch/preview", post(crate::swarm::preview)
-            .layer::<_, Infallible>(GlobalConcurrencyLimitLayer::new(2))
-            .layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
-        .route("/api/v1/torrents/:hash/swarm-switch/public", post(crate::swarm::public)
-            .layer::<_, Infallible>(GlobalConcurrencyLimitLayer::new(2))
-            .layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
-        .route("/api/v1/torrents/:hash/swarm-switch/restore", post(crate::swarm::restore))
+        .route(
+            "/api/v1/torrents/:hash/swarm-switch",
+            get(crate::swarm::status),
+        )
+        .route(
+            "/api/v1/torrents/:hash/swarm-switch/preview",
+            post(crate::swarm::preview)
+                .layer::<_, Infallible>(GlobalConcurrencyLimitLayer::new(2))
+                .layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/torrents/:hash/swarm-switch/public",
+            post(crate::swarm::public)
+                .layer::<_, Infallible>(GlobalConcurrencyLimitLayer::new(2))
+                .layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/torrents/:hash/swarm-switch/restore",
+            post(crate::swarm::restore),
+        )
         .route(
             "/api/v1/torrents/:hash",
             get(get_torrent).put(update_torrent).delete(delete_torrent),
@@ -211,9 +229,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/settings/crash-safety/path",
             get(describe_crash_safety_path),
         )
-        .route(
-            "/api/v1/torrents/:hash/boost",post(boost_torrent_file),
-        )
+        .route("/api/v1/torrents/:hash/boost", post(boost_torrent_file))
         .route(
             "/api/v1/torrents/:hash/files",
             get(list_torrent_files).patch(patch_torrent_files),
@@ -222,8 +238,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/torrents/:hash/trackers",
             get(list_torrent_trackers).patch(patch_torrent_trackers),
         )
-        .route("/api/v1/torrents/removal-impact",post(crate::handlers::bulk_removal_impact))
-        .route("/api/v1/torrents/:hash/removal-impact",get(crate::handlers::removal_impact))
+        .route(
+            "/api/v1/torrents/removal-impact",
+            post(crate::handlers::bulk_removal_impact),
+        )
+        .route(
+            "/api/v1/torrents/:hash/removal-impact",
+            get(crate::handlers::removal_impact),
+        )
         .route("/api/v1/torrents/:hash/diagnostics", get(diagnose_torrent))
         .route("/api/v1/events", get(stream_events))
         .route("/api/v1/session-events", get(list_session_events))
@@ -239,8 +261,14 @@ pub fn build_router(state: AppState) -> Router {
         // up a request key, preserving the route-only scope of both.
         .route_layer(
             tower::ServiceBuilder::new()
-                .layer(middleware::from_fn_with_state(state.clone(), torrentng_auth_guard))
-                .layer(middleware::from_fn_with_state(state.clone(), torrentng_idempotency_guard)),
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    torrentng_auth_guard,
+                ))
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    torrentng_idempotency_guard,
+                )),
         )
         // Route-local upload limits still override the ordinary body cap.
         .layer(

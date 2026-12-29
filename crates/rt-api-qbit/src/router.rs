@@ -89,8 +89,14 @@ fn protected_qbit_routes(
         // stays outside idempotency so rejected requests cannot replay.
         .route_layer(
             tower::ServiceBuilder::new()
-                .layer(middleware::from_fn_with_state(state.clone(), qbit_auth_guard))
-                .layer(middleware::from_fn_with_state(state, qbit_idempotency_guard)),
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    qbit_auth_guard,
+                ))
+                .layer(middleware::from_fn_with_state(
+                    state,
+                    qbit_idempotency_guard,
+                )),
         )
 }
 

@@ -726,7 +726,7 @@ jobs:
       - name: Verify pinned Playwright package
         working-directory: webui
         run: |
-          node -e 'const version = require("@playwright/test/package.json").version; if (version !== "1.65.2") throw new Error(`Expected Playwright 1.65.2 but package-lock resolves ${version}`)'
+          node -e 'const version = require("@playwright/test/package.json").version; if (version !== "1.66.1") throw new Error(`Expected Playwright 1.66.1 but package-lock resolves ${version}`)'
           npx playwright --version
 
       - name: Build webui
@@ -747,7 +747,7 @@ jobs:
             -e DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/work" \
             --workdir /work/webui \
-            mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5 \
+            mcr.microsoft.com/playwright@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199 \
             npm run test:e2e -- --reporter=line
 
       - name: Upload WebUI browser failure evidence

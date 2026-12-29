@@ -26,7 +26,7 @@ use rt_tracker::{
 };
 use rt_utp::UtpStream;
 use sha1::{Digest as Sha1Digest, Sha1};
-use sha2::{Digest as Sha2Digest, Sha256};
+use sha2::Sha256;
 use tokio::net::TcpStream;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, RwLock};

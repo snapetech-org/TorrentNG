@@ -230,7 +230,8 @@ impl Availability {
     /// Walks the availability buckets (already grouped and ordered by
     /// count) instead of sorting every piece on each call.
     pub fn rarest_first(&self, want: &[bool]) -> Vec<usize> {
-        self.selection.buckets
+        self.selection
+            .buckets
             .iter()
             .skip(1) // bucket 0 is never populated (see field doc)
             .flat_map(|bucket| bucket.iter().copied())

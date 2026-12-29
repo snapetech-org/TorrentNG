@@ -1313,8 +1313,8 @@ impl DhtTask {
                     .get(&info_hash)
                     .is_some_and(|nodes| nodes.contains(&addr));
                 (!already_queried).then_some(SocketAddr::V4(addr))
-                })
-                .collect();
+            })
+            .collect();
 
         for addr in addrs.into_iter().take(K) {
             if query_budget == 0 {
