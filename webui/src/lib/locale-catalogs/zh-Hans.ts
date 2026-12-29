@@ -390,7 +390,7 @@ export const UI_LABELS: Record<string, string> = {
   "Hints only": "仅使用提示",
   "Hold completion": "同步后再标记完成",
   "Hold completion until data is synced": "保持完成直到数据同步",
-  "Hold completion until synced": "保持完成直到同步",
+  "Hold completion until synced": "同步完成后再标记为完成",
   "Hold completions until synced; recheck recently written torrents after a power loss.": "同步数据后再标记完成；断电后重新检查最近写入的种子。",
   "How far before the crash a torrent's last write may be for it to be rechecked. Used only with the Recent writes policy.": "设置崩溃前多长时间内的 torrent 最后写入仍需重新检查。仅适用于“近期写入”策略。",
   "ISO / Images": "ISO / 图像",

@@ -276,7 +276,7 @@ export const UI_LABELS: Record<string, string> = {
   "Downloaded": "Staženo",
   "Downloaded since the daemon last started (not a lifetime total)": "Staženo od posledního spuštění démona (nejde o celkový součet)",
   "Downloading": "Stahuje se",
-  "Downloading, but no current download rate": "Stahování probíhá, aktuální rychlost stahování je ale nulová",
+  "Downloading, but no current download rate": "Stahování probíhá, ale aktuální rychlost stahování není k dispozici",
   "Downloads held at “Finalizing” until storage confirms the data is on disk.": "Stahování zůstávají ve stavu „Dokončování“, dokud úložiště nepotvrdí zápis dat na disk.",
   "Downloads held this run": "Pozdržená stahování od spuštění",
   "Downloads that went through the completion gate since start.": "Stahování, která od spuštění prošla kontrolou dokončení.",

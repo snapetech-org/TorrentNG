@@ -477,7 +477,7 @@ export const UI_LABELS: Record<string, string> = {
   "Matched: {count}": "Corrispondenze: {count}",
   "Max": "Max",
   "Max cached": "Max in cache",
-  "Max per host": "Max per host",
+  "Max per host": "Massimo per host",
   "Max total": "Max complessivo",
   "Maximum safety": "Massima sicurezza",
   "Media type inference": "Rilevamento del tipo di contenuto",

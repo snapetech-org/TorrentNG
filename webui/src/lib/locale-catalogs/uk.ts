@@ -1386,7 +1386,7 @@ export const UI_LABELS: Record<string, string> = {
   "public metainfo save was cancelled": "Збереження метаінформації публічного торрента скасовано",
   "qBittorrent preference update could not apply backend user agent": "Не вдалося застосувати агент користувача на сервері після оновлення налаштувань qBittorrent",
   "qBittorrent preferences updated backend session feature": "Налаштування qBittorrent оновили функцію сеансу на сервері",
-  "qBittorrent preferences updated backend user agent": "Налаштування qBittorrent оновили агент користувача на сервері",
+  "qBittorrent preferences updated backend user agent": "Налаштування qBittorrent оновили агент користувача в бекенді",
   "rTorrent log ingest failed for {value0}: {value1}": "Не вдалося імпортувати записи журналу rTorrent для {value0}: {value1}",
   "rTorrent log ingest recovered for {value0}": "Імпорт записів журналу rTorrent для {value0} відновлено",
   "rTorrent settings saved": "Налаштування rTorrent збережено",

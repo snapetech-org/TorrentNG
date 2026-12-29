@@ -102,7 +102,7 @@ export const UI_LABELS: Record<string, string> = {
   "Bounded torrent multicall": "קריאה מרובה מוגבלת לטורנטים",
   "Bulk actions": "פעולות מרובות",
   "Bulk edit selected torrents": "עריכה מרוכזת של הטורנטים שנבחרו",
-  "Bulk save path": "נתיב שמירה משותף",
+  "Bulk save path": "נתיב שמירה קבוצתית",
   "Bulk torrent actions": "פעולות על כמה טורנטים",
   "Bytes": "בתים",
   "CA cert": "תעודת CA",
