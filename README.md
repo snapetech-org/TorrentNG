@@ -1,5 +1,22 @@
 # TorrentNG
 
+<p align="center">
+  <a href="https://github.com/snapetech-org/TorrentNG/actions/workflows/release.yml"><img src="https://github.com/snapetech-org/TorrentNG/actions/workflows/release.yml/badge.svg" alt="Release build status"></a>
+  <a href="https://github.com/snapetech-org/TorrentNG/releases/latest"><img src="https://img.shields.io/github/v/release/snapetech-org/TorrentNG?sort=date&amp;label=version&amp;color=007ec6" alt="Latest release"></a>
+  <a href="https://hub.docker.com/r/snapetech/torrentng-native"><img src="https://img.shields.io/badge/docker-native-007ec6?logo=docker&amp;logoColor=white" alt="docker native"></a>
+  <br>
+  <a href="https://aur.archlinux.org/packages/torrentngd-git"><img src="https://img.shields.io/badge/AUR-torrentngd--git-007ec6?logo=archlinux&amp;logoColor=white" alt="AUR torrentngd-git"></a>
+  <a href="https://github.com/snapetech-org/TorrentNG/actions/workflows/release-copr.yml"><img src="https://img.shields.io/badge/copr-slskdn%2Ftorrentng-007ec6?logo=fedora&amp;logoColor=white" alt="copr slskdn/torrentng"></a>
+  <a href="https://launchpad.net/~keefshape/+archive/ubuntu/torrentng"><img src="https://img.shields.io/badge/ppa-torrentng-D35428?logo=ubuntu&amp;logoColor=white" alt="ppa torrentng"></a>
+  <a href="packaging/chocolatey/"><img src="https://img.shields.io/badge/choco-package-3585a5?logo=chocolatey&amp;logoColor=white" alt="choco package"></a>
+  <br>
+  <a href="https://github.com/snapetech-org/TorrentNG/releases/latest"><img src="https://img.shields.io/badge/Linux-DEB-32699b?logo=linux&amp;logoColor=white" alt="Linux DEB"></a>
+  <a href="https://github.com/snapetech-org/TorrentNG/releases/latest"><img src="https://img.shields.io/badge/macOS-DMG-555b66?logo=apple&amp;logoColor=white" alt="macOS DMG"></a>
+  <a href="https://github.com/snapetech-org/TorrentNG/releases/latest"><img src="https://img.shields.io/badge/Windows-EXE-0078D4" alt="Windows EXE"></a>
+  <a href="#support-and-license"><img src="https://img.shields.io/badge/license-AGPL--3.0-de5a32" alt="license AGPL-3.0"></a>
+  <a href="https://discord.gg/5PyXBfvS6T"><img src="https://img.shields.io/badge/Discord-Join%20Chat-5865F2?logo=discord&amp;logoColor=white" alt="Discord Join Chat"></a>
+</p>
+
 TorrentNG is a self-hosted torrent manager with a native desktop app, a
 headless server and browser interface, and a bridge for clients you already
 run. Your torrents and files stay on the storage you choose. No hosted
