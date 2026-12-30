@@ -17,7 +17,7 @@ on:
         type: choice
         options: [github]
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: manual-windows-smoke-${{ github.sha }}
   cancel-in-progress: false
 
 permissions:
