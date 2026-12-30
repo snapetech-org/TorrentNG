@@ -23,6 +23,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-copr-${{ inputs.tag }}
+  queue: max
+  cancel-in-progress: false
+
 jobs:
   publish-copr:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.action == 'publish-copr' && inputs.runner_pool == 'github'
@@ -71,15 +76,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         shell: bash
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           tag="$RELEASE_TAG"
           asset="torrentngd-native-${tag}-linux-x86_64.tar.gz"
-          for _ in {1..80}; do
+          for attempt in 1 2 3 4; do
             if gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern "$asset" --clobber; then
               exit 0
             fi
-            sleep 30
+            if (( attempt < 4 )); then sleep $((attempt * 10)); fi
           done
           echo "Timed out waiting for release asset: $asset" >&2
           exit 1
