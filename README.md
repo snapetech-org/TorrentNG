@@ -22,6 +22,13 @@ its WebUI. [Try a disposable transfer](docs/PRACTICE.md) before moving a
 library. These instructions describe this source revision. Older downloads
 may lack features added since their tag.
 
+<table>
+<tr>
+<td width="50%" align="center" valign="top"><a href="docs/readme/practice-download.png"><img src="docs/readme/practice-download.png" alt="TorrentNG showing a real local practice transfer and its selected file details" width="100%" /></a><br /><sub>Practice download</sub></td>
+<td width="50%" align="center" valign="top"><a href="docs/readme/speed-and-queue.png"><img src="docs/readme/speed-and-queue.png" alt="Upload and download limits and queue controls for a selected transfer" width="100%" /></a><br /><sub>Speed and queue</sub></td>
+</tr>
+</table>
+
 | Task | Guide |
 |---|---|
 | Try a download without finding a torrent | [Desktop practice download](docs/DESKTOP.md#try-it-before-adding-your-own-files) |
@@ -126,6 +133,8 @@ To expose the WebUI, configure authenticated HTTPS first; see the
 [Engine deployment guide](docs/NATIVE_DEPLOYMENT.md). Press Ctrl+C to stop.
 Named volumes keep your downloads and settings. Do not add -v to
 docker compose down unless you intend to delete those volumes.
+
+<p align="center"><a href="docs/readme/categories-and-storage.png"><img src="docs/readme/categories-and-storage.png" alt="TorrentNG WebUI library categories, disk usage and storage plan" width="640" /></a><br /><sub>Categories and storage</sub></p>
 
 ## Project and performance status
 
