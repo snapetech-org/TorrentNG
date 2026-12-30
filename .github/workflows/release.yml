@@ -1317,3 +1317,11 @@ jobs:
       publish: true
     secrets:
       CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+
+  freebsd-archive:
+    needs: [validate-release-tag, publish]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/freebsd.yml
+    with:
+      freebsd_tag: ${{ needs.validate-release-tag.outputs.tag }}
