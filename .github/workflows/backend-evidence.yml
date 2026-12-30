@@ -59,6 +59,7 @@ jobs:
   deterministic-fault:
     name: Deterministic fault matrix
     if: github.ref == 'refs/heads/main' && inputs.action == 'backend-evidence' && inputs.runner_pool == 'github'
+    timeout-minutes: 60
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -230,6 +231,7 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         suite: [base, extended, protocol]
     steps:

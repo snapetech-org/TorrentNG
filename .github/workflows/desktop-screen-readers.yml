@@ -12,6 +12,10 @@ on:
     paths: [.github/workflows/desktop-screen-readers.yml]
 permissions:
   contents: read
+concurrency:
+  group: check-desktop-screen-readers-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'automatic' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || (github.event_name == 'push' && github.ref_type == 'branch') }}
+
 jobs:
   speech:
     if: >-
@@ -20,6 +24,7 @@ jobs:
        (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify-readers]')))
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - runner: windows-2022

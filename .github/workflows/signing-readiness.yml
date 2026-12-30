@@ -17,6 +17,10 @@ on:
     branches: [main]
     paths: [.github/workflows/signing-readiness.yml]
 permissions: {}
+concurrency:
+  group: check-signing-readiness-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'automatic' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || (github.event_name == 'push' && github.ref_type == 'branch') }}
+
 jobs:
   configured:
     if: >-
@@ -27,6 +31,7 @@ jobs:
     timeout-minutes: 5
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         kind: [linux, macos, windows]
     environment: ${{ (inputs.deployment == 'protected' || vars.TNG_TRUSTED_DESKTOP == '1') && format('desktop-signing-{0}', matrix.kind) || 'desktop-build' }}

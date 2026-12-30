@@ -18,6 +18,10 @@ on:
     paths: [.github/workflows/native-qualification.yml]
 permissions:
   contents: read
+concurrency:
+  group: check-native-qualification-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'automatic' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || (github.event_name == 'push' && github.ref_type == 'branch') }}
+
 jobs:
   qualify:
     if: >-
@@ -26,6 +30,7 @@ jobs:
        (github.event_name == 'push' && contains(github.event.head_commit.message, '[qualify-native]')))
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include: ${{ fromJSON(inputs.macos_15_only
           && '[{"runner":"macos-15","platform":"macos","suffix":"macos-aarch64","ext":""}]'

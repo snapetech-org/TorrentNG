@@ -35,6 +35,7 @@ jobs:
       inputs.action == 'release' &&
       inputs.runner_pool == 'github' &&
       inputs.release_tag != ''
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -87,6 +88,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -153,6 +155,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -216,6 +219,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -258,6 +262,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -376,6 +381,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -432,6 +438,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - os: linux-x64
@@ -466,6 +473,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 120
     runs-on: ${{ matrix.os == 'windows-x64' && 'windows-2022' || matrix.os == 'macos-arm64' && 'macos-15' || matrix.os == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     steps:
       - name: Enable Git long paths before Windows checkout
@@ -604,6 +612,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - os: linux-x64
@@ -642,6 +651,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 120
     runs-on: ${{ matrix.os == 'windows-x64' && 'windows-2022' || matrix.os == 'macos-arm64' && 'macos-15' || matrix.os == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     steps:
       - name: Enable Git long paths before Windows checkout
@@ -797,6 +807,7 @@ jobs:
   desktop-provenance:
     name: Attest desktop artifacts
     needs: [validate-release-tag, desktop-bundles]
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -837,6 +848,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     steps:
       - name: Route temporary files to runner temp
@@ -1162,6 +1174,7 @@ jobs:
       (
         true
       )
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     needs:
       - validate-release-tag

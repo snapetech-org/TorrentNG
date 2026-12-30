@@ -50,8 +50,8 @@ on:
         required: false
         type: string
 concurrency:
-  group: ng-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.action == 'edited' && 'metadata' || 'code' }}
-  cancel-in-progress: false
+  group: check-ci-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.pr_number || github.ref }}-${{ github.event.action == 'edited' && 'metadata' || 'code' }}-${{ inputs.action || 'ci' }}-${{ inputs.runner_pool || 'auto' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 permissions:
   contents: read
@@ -1256,6 +1256,7 @@ jobs:
       (
         github.event_name == 'pull_request_target' && github.actor == 'snapetech' && github.event.pull_request.user.login == 'snapetech' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.id == github.repository_id && github.event.pull_request.base.ref == 'main' && (github.event.label.name == 'action:ci' || github.event.label.name == 'pool:github') && contains(github.event.pull_request.labels.*.name, 'action:ci') && contains(github.event.pull_request.labels.*.name, 'pool:github')
       )
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -1295,6 +1296,7 @@ jobs:
       (github.actor == 'snapetech' || github.actor == 'github-actions[bot]') &&
       inputs.pr_number != '' && inputs.pr_sha != '' && inputs.target_run_id != '' &&
       github.ref == 'refs/heads/main'
+    timeout-minutes: 60
     runs-on: ubuntu-24.04
     permissions:
       checks: write
