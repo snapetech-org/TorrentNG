@@ -11,6 +11,15 @@ account is required.
 
 [Releases](https://github.com/snapetech-org/TorrentNG/releases) · [Desktop](docs/DESKTOP.md) · [Server](#start-the-server) · [Bridge](docs/DEPLOYMENT.md) · [Readiness](docs/CLIENT_READINESS.md) · [Migration](docs/MIGRATION.md) · [All guides](guides/README.md)
 
+<table>
+<tr>
+<td align="center" valign="top" width="50%"><a href="docs/assets/torrentng-desktop-light.png"><img src="docs/readme/desktop.webp" width="100%" alt="TorrentNG desktop client with a list of sample transfers" /></a><br /><sub>Desktop transfers</sub></td>
+<td align="center" valign="top" width="50%"><a href="docs/assets/torrentng-default-dark-linux-isos-settings.png"><img src="docs/readme/settings.webp" width="100%" alt="TorrentNG appearance preferences and theme selection" /></a><br /><sub>Appearance</sub></td>
+</tr>
+</table>
+
+[Open the mobile WebUI view](webui/tests/e2e/webui-visual-cert.spec.ts-snapshots/torrent-workspace-hosted-mobile-linux.png)
+
 ## First transfer
 
 Start with a [practice download](docs/PRACTICE.md) in an empty directory. Confirm where partial files land, pause and resume the transfer, then open the completed file. Check the client’s state after a restart before pointing it at a library.
