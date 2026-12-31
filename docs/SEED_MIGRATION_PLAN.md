@@ -28,7 +28,7 @@ python3 scripts/seed_snapshot.py --qbit-port 8080 --scgi-socket /run/rtorrent/rp
 tng-seed verify /qb/BT_backup/EXAMPLE.torrent /seed > proof.json
 ```
 
-The optional live step reads the loopback qBittorrent API and rTorrent's
+The optional live step requires Python with defusedxml and reads the loopback qBittorrent API and rTorrent's
 Unix SCGI socket. It requires existing access. Keep API authentication
 enabled. Session scans can race live changes. Review both live and session
 reasons, parse failures and unmatched rows. The target count covers metainfo

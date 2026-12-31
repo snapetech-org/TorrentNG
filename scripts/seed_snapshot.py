@@ -5,7 +5,7 @@ import time
 import re
 import socket
 import sys
-import xmlrpc.client
+from defusedxml import ElementTree
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 
 LIMIT = 128 * 1024 * 1024
@@ -55,8 +55,10 @@ def qbit(port):
 
 
 def rtorrent(path):
-    body = xmlrpc.client.dumps(("", "main", "d.hash=", "d.is_active=", "d.complete=",
-                                "d.state="), methodname="d.multicall2").encode()
+    fields = ("", "main", "d.hash=", "d.is_active=", "d.complete=", "d.state=")
+    params = "".join(f"<param><value><string>{field}</string></value></param>" for field in fields)
+    body = ("<methodCall><methodName>d.multicall2</methodName><params>" +
+            params + "</params></methodCall>").encode()
     headers = b"CONTENT_LENGTH\0" + str(len(body)).encode() + b"\0SCGI\0" + (
         b"1\0REQUEST_METHOD\0POST\0REQUEST_URI\0/RPC2\0")
     with socket.socket(socket.AF_UNIX) as client:
@@ -67,9 +69,17 @@ def rtorrent(path):
             data = stream.read(LIMIT + 1)
     if len(data) > LIMIT:
         raise ValueError("Oversized RPC response")
-    rows = xmlrpc.client.loads(data.split(b"\r\n\r\n", 1)[1])[0][0]
+    root = ElementTree.fromstring(data.split(b"\r\n\r\n", 1)[1], forbid_dtd=True)
+    rows = root.find("./params/param/value/array/data")
+    if rows is None:
+        raise ValueError("Missing rTorrent inventory")
     result = {}
-    for key, active, complete, state in rows:
+    for row in rows:
+        fields = row.findall("./array/data/value")
+        if len(fields) != 4 or any(len(field) != 1 for field in fields):
+            raise ValueError("Unexpected rTorrent record")
+        key = fields[0][0].text
+        active, complete, state = (int(field[0].text) for field in fields[1:])
         key = exact(key, 40)
         if key in result or any(x not in (0, 1) for x in (state, active, complete)):
             raise ValueError("Unexpected rTorrent response")
