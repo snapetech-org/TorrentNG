@@ -664,7 +664,10 @@ fn qbit_backend_error(error: impl std::fmt::Display) -> Response {
 
 fn qbit_engine_error_status(error: impl std::fmt::Display) -> StatusCode {
     let message = error.to_string();
-    if message.contains("protected") || message.contains("ownership") {
+    if message.contains("protected")
+        || message.contains("ownership")
+        || message.contains("verify-only")
+    {
         StatusCode::CONFLICT
     } else if message.to_ascii_lowercase().contains("not found") {
         StatusCode::NOT_FOUND
@@ -2121,27 +2124,77 @@ pub async fn torrents_stop(State(state): State<AppState>, body: String) -> impl 
 /// `POST /api/qb/v2/torrents/delete`.
 pub async fn torrents_delete(State(state): State<AppState>, body: String) -> impl IntoResponse {
     let params = parse_form_body(&body);
-    let hashes = match required_resolved_hashes(&state, &params, &["hashes"]).await {
-        Ok(hashes) => hashes,
-        Err(status) => return status,
+    let requested = match required_hashes(&params, &["hashes"]) {
+        Ok(keys) => keys,
+        Err(status) => return status.into_response(),
     };
-    let delete_files = match params.get("deleteFiles") {
-        Some(value) => match parse_qbit_bool(value) {
-            Some(value) => value,
-            None => return StatusCode::BAD_REQUEST,
-        },
-        None => false,
+    let mut hashes = match resolve_hashes(&state, requested).await {
+        Ok(keys) => keys,
+        Err(status) => return status.into_response(),
+    };
+    let mut seen = std::collections::HashSet::new();
+    hashes.retain(|hash| seen.insert(hash.to_ascii_lowercase()));
+    let flag = |name: &str| match params.get(name) {
+        Some(value) => parse_qbit_bool(value),
+        None => Some(false),
+    };
+    let (Some(delete_files), Some(detailed)) = (flag("deleteFiles"), flag("tngResults")) else {
+        return StatusCode::BAD_REQUEST.into_response();
     };
     let Some(engine) = &state.engine else {
-        return StatusCode::SERVICE_UNAVAILABLE;
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    for hash in hashes {
-        if let Err(error) = engine.remove_torrent(hash.clone(), delete_files).await {
-            return qbit_engine_error_status(error);
+    let mut results = hashes
+        .iter()
+        .map(|h| serde_json::json!({"hash":h,"status":"not_attempted"}))
+        .collect::<Vec<_>>();
+    let refused = {
+        let registry = state.registry.read().await;
+        hashes.iter().enumerate().find_map(|(i, hash)| {
+            match registry.get(&hash.to_ascii_lowercase()) {
+                Some(row) if row.tags.iter().any(|tag| tag == "seed_only") => {
+                    Some((i, StatusCode::CONFLICT))
+                }
+                None if hashes.len() > 1 => Some((i, StatusCode::NOT_FOUND)),
+                _ => None,
+            }
+        })
+    };
+    if let Some((index, status)) = refused {
+        results[index]["status"] = serde_json::json!("refused");
+        return (status, Json(results)).into_response();
+    }
+    if hashes.len() > 1
+        && engine
+            .check_removals(hashes.clone(), delete_files)
+            .await
+            .is_err()
+    {
+        return (StatusCode::CONFLICT, Json(results)).into_response();
+    }
+    for (index, hash) in hashes.into_iter().enumerate() {
+        match engine.remove_torrent(hash.clone(), delete_files).await {
+            Err(error) => {
+                results[index]["status"] = serde_json::json!("refused");
+                return (qbit_engine_error_status(error), Json(results)).into_response();
+            }
+            Ok(Some(job)) => {
+                results[index]["status"] = serde_json::json!("queued");
+                results[index]["job_id"] = serde_json::json!(job);
+            }
+            Ok(None) => {
+                results[index]["status"] = serde_json::json!("removed");
+            }
         }
+        // Invalidate both projections on accepted dispatch. If a queued job
+        // fails, the next request repopulates them from the surviving row.
         forget_qbit_torrent_state(&state, &hash).await;
     }
-    StatusCode::OK
+    if detailed {
+        Json(results).into_response()
+    } else {
+        StatusCode::OK.into_response()
+    }
 }
 
 /// `POST /api/qb/v2/torrents/reannounce`.

@@ -2214,6 +2214,16 @@ impl Engine {
             (None, info_hash.len() == 64)
         };
 
+        // A refused shared-file delete must not interrupt an active seed.
+        // The queue and the worker check again to cover concurrent changes.
+        if let Some(plan) = payload_plan.as_ref() {
+            let paths = crate::ownership::sources(plan);
+            let owner = info_hash.to_owned();
+            self.run_db("preflight_shared_payload_delete", move |db| {
+                crate::ownership::protect(db, &paths, &[owner])
+            })
+            .await?;
+        }
         // A cleanup job may start as soon as it is queued. Quiesce first so
         // the worker cannot delete a file while the torrent task is writing
         // it. If a live task cannot acknowledge quiescence, leave the

@@ -3138,6 +3138,66 @@ impl Engine {
                 let _ = reply.send(Ok(result));
             }
 
+            EngineCmd::CheckRemovals {
+                hashes,
+                delete_files,
+                reply,
+            } => {
+                let ready = hashes.iter().try_for_each(|hash| {
+                    self.seed_stage.allow_transfer(hash)?;
+                    self.ensure_torrent_not_deleting(hash)?;
+                    if delete_files && self.config.storage.verify_only {
+                        return Err("protected verify-only session".to_string());
+                    }
+                    if let Some(reason) = self.storage_move_pending_error(hash) {
+                        return Err(reason);
+                    }
+                    if self.swarm_pair(hash).is_some() {
+                        return Err("protected shared swarm in removal batch".to_string());
+                    }
+                    Ok(())
+                });
+                if let Err(error) = ready {
+                    let _ = reply.send(Err(error));
+                    return true;
+                }
+                let db = self.db_executor();
+                let session = self.config.daemon.session_dir.clone();
+                spawn_engine_query(reply, async move {
+                    db.run("check_removals", move |conn| {
+                        let jobs = rt_db::list_active_jobs(conn).map_err(|e| e.to_string())?;
+                        let busy = jobs
+                            .iter()
+                            .flat_map(|j| j.affected_torrents.iter())
+                            .collect::<std::collections::HashSet<_>>();
+                        for hash in &hashes {
+                            if busy.contains(hash) {
+                                return Err("protected by an active torrent job".into());
+                            }
+                            let row = rt_db::get(conn, hash).map_err(|e| e.to_string())?;
+                            if delete_files {
+                                let files = rt_db::list_torrent_files(conn, hash)
+                                    .map_err(|e| e.to_string())?;
+                                let entries = file_entries_from_rows(&files)?;
+                                let root = Path::new(&row.save_path);
+                                rt_storage::payload::PayloadGuard::may_delete(
+                                    &session,
+                                    hash,
+                                    root,
+                                    entries.iter().map(|(f, _)| f.resolve(root)),
+                                )
+                                .map_err(|e| format!("protected payload: {e}"))?;
+                            }
+                        }
+                        if delete_files && crate::ownership::impact(conn, hashes)?.shared_files != 0
+                        {
+                            return Err("protected shared path in removal batch".into());
+                        }
+                        Ok(())
+                    })
+                    .await
+                });
+            }
             EngineCmd::RemoveTorrent {
                 info_hash,
                 delete_files,

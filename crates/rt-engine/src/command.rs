@@ -1500,6 +1500,13 @@ pub(crate) enum EngineCmd {
     GetBannedPeers {
         reply: oneshot::Sender<CmdResult<Vec<SocketAddr>>>,
     },
+    /// Validate the complete selection before a compatibility request can
+    /// remove its first registration. Dispatch revalidates mutable state.
+    CheckRemovals {
+        hashes: Vec<String>,
+        delete_files: bool,
+        reply: oneshot::Sender<CmdResult<()>>,
+    },
     /// Remove a torrent. delete_files removes content from disk through a
     /// durable background job; the optional reply value is that job id.
     RemoveTorrent {

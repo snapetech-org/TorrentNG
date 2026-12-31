@@ -196,6 +196,21 @@ impl EngineHandle {
         await_engine_reply(rx).await
     }
 
+    pub async fn check_removals(&self, hashes: Vec<String>, delete_files: bool) -> CmdResult<()> {
+        let hashes = hashes
+            .into_iter()
+            .map(canonical_info_hash_checked)
+            .collect::<Result<Vec<_>, _>>()?;
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.send_command(EngineCmd::CheckRemovals {
+            hashes,
+            delete_files,
+            reply,
+        })
+        .await?;
+        await_engine_reply(rx).await
+    }
+
     pub async fn remove_torrent(
         &self,
         info_hash: String,
