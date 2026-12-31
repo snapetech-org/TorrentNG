@@ -34,6 +34,8 @@ const RESUME_BLOCK_LENGTH: u64 = 16 * 1024;
 
 #[derive(Debug, Error)]
 pub enum MigrationError {
+    #[error("migration refused: destination or batch already contains {0}")]
+    Duplicate(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("database error: {0}")]
@@ -63,6 +65,28 @@ pub struct MigrationPlan {
     pub torrents: Vec<MigrationTorrent>,
     pub auxiliary_artifacts: Vec<AuxiliaryArtifact>,
     pub skipped: Vec<SkippedEntry>,
+}
+
+/// Check every primary key before writing anything. Call again inside the
+/// write transaction so a competing importer cannot race the CLI preflight.
+pub fn require_fresh_hashes<'a>(
+    conn: &rusqlite::Connection,
+    hashes: impl IntoIterator<Item = &'a str>,
+) -> Result<(), MigrationError> {
+    let mut known = BTreeSet::new();
+    let mut stmt = conn.prepare(
+        "SELECT lower(info_hash) FROM torrents UNION ALL
+         SELECT lower(hex(expected_v2_hash)) FROM torrent_metadata_v2_hashes",
+    )?;
+    for hash in stmt.query_map([], |row| row.get::<_, String>(0))? {
+        known.insert(hash?);
+    }
+    for hash in hashes {
+        if !known.insert(hash.to_ascii_lowercase()) {
+            return Err(MigrationError::Duplicate(hash.to_owned()));
+        }
+    }
+    Ok(())
 }
 
 impl MigrationPlan {
@@ -173,7 +197,8 @@ impl MigrationPlan {
         conn: &mut rusqlite::Connection,
         options: &ImportOptions,
     ) -> Result<DbImportSummary, MigrationError> {
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        require_fresh_hashes(&tx, self.torrents.iter().map(|t| t.info_hash.as_str()))?;
         let mut files = 0usize;
         let mut trackers = 0usize;
         for torrent in &self.torrents {
@@ -696,7 +721,11 @@ impl DbImportPlan {
         &self,
         conn: &mut rusqlite::Connection,
     ) -> Result<DbImportSummary, MigrationError> {
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        require_fresh_hashes(
+            &tx,
+            self.torrents.iter().map(|t| t.torrent.info_hash.as_str()),
+        )?;
         for import in &self.torrents {
             rt_db::upsert_in_tx(&tx, &import.torrent)?;
             import.policy.persist(&tx, &import.torrent.info_hash)?;
@@ -3013,6 +3042,22 @@ mod tests {
         rt_db::migrate(&conn).unwrap();
         plan.apply_to_db(&mut conn, &ImportOptions::default())
             .unwrap();
+        let mut conflict = plan.clone();
+        conflict.torrents[0].uploaded = Some(9999);
+        conflict.torrents[0].save_path = Some("/wrong".into());
+        assert!(matches!(
+            conflict.apply_to_db(&mut conn, &ImportOptions::default()),
+            Err(MigrationError::Duplicate(_))
+        ));
+        assert!(matches!(
+            conflict
+                .to_db_import(&ImportOptions::default())
+                .apply(&mut conn),
+            Err(MigrationError::Duplicate(_))
+        ));
+        let existing = rt_db::get(&conn, &torrent.info_hash).unwrap();
+        assert_eq!(existing.uploaded, 10);
+        assert_ne!(existing.save_path, "/wrong");
         let row = rt_db::get_torrent_limits(&conn, &torrent.info_hash).unwrap();
         assert_eq!(row.seed_ratio_limit, Some(2.35));
         assert_eq!(row.seed_idle_limit, Some(25));

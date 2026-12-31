@@ -494,13 +494,18 @@ fn persist_torrent_blobs(plan: &MigrationPlan, blob_dir: &Path) -> anyhow::Resul
             bail!("source torrent changed after scanning, re-run migration");
         }
         let destination = blob_dir.join(format!("{}.torrent", torrent.info_hash));
-        rt_storage::write_file_no_follow_sync(&destination, &raw).with_context(|| {
-            format!(
-                "writing imported .torrent blob {} from {}",
-                destination.display(),
-                torrent.torrent_path.display()
-            )
-        })?;
+        rt_storage::create_new_file_no_follow(&destination)
+            .and_then(|mut file| {
+                file.write_all(&raw)?;
+                file.sync_all()
+            })
+            .with_context(|| {
+                format!(
+                    "writing imported .torrent blob {} from {}",
+                    destination.display(),
+                    torrent.torrent_path.display()
+                )
+            })?;
         blobs += 1;
     }
     if blobs > 0 {
@@ -717,6 +722,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         .with_context(|| format!("opening database {}", db_path.display()))?;
     rt_db::migrate(&conn).context("migrating database schema")?;
 
+    rt_migrate::require_fresh_hashes(&conn, plan.torrents.iter().map(|t| t.info_hash.as_str()))?;
     for directory in storage_roots {
         rt_engine::engine::register_storage_directory(&conn, &directory)?;
     }
@@ -977,6 +983,22 @@ mod tests {
         assert!(!confirm(io::Cursor::new(b"no\n"), &mut io::sink(), p).unwrap());
         assert!(!confirm(io::Cursor::new(b""), &mut io::sink(), p).unwrap());
         assert!(String::from_utf8(out).unwrap().contains("Type 'yes'"));
+    }
+
+    #[test]
+    fn blob_conflict_keeps_existing_bytes() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let raw =
+            b"d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        std::fs::write(source.path().join("x.torrent"), raw).unwrap();
+        let plan = rt_migrate::dry_run_generic_torrent_directory(source.path()).unwrap();
+        let path = target
+            .path()
+            .join(format!("{}.torrent", plan.torrents[0].info_hash));
+        std::fs::write(&path, b"existing private metadata").unwrap();
+        assert!(persist_torrent_blobs(&plan, target.path()).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"existing private metadata");
     }
 
     #[test]
