@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+pub mod coordinator;
 pub mod export;
 mod policy;
 pub use policy::TransferPolicy;

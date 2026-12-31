@@ -6071,3 +6071,13 @@ async fn bridge_swarm_transmission_round_trip() {
         .unwrap();
     assert_eq!(installed.lock().await.as_ref(), Some(&hash));
 }
+
+#[tokio::test]
+async fn migration_inventory_is_private_even_when_unconfigured() {
+    let mut cfg = Config::test_default();
+    cfg.auth.api_tokens = vec!["fixture-migration-operator".to_owned()];
+    let (addr, client, _) = spawn_server_with_config(cfg).await;
+    let path = url(addr, "/api/v1/migration/inventory");
+    let response = client.get(path).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}

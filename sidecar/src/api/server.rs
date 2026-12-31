@@ -90,6 +90,39 @@ pub struct AppState {
     pub ws_clients: Arc<Semaphore>,
 }
 
+// This report is operator-supplied and private. Never put it in the
+// unauthenticated WebUI static directory or accept a path from a request.
+async fn migration_inventory() -> Response {
+    let Some(path) = std::env::var_os("TNG_MIGRATION_INVENTORY") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(file) = tokio::fs::File::open(path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    use tokio::io::AsyncReadExt;
+    const MAX: u64 = 32 * 1024 * 1024;
+    if !file
+        .metadata()
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() <= MAX)
+    {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    let mut bytes = Vec::new();
+    if file.take(MAX + 1).read_to_end(&mut bytes).await.is_err() || bytes.len() as u64 > MAX {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 pub fn build_router(state: AppState) -> Router {
     let qb = crate::qbcompat::build_router(state.clone());
 
@@ -99,6 +132,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         // TorrentNG API.
+        .route("/api/v1/migration/inventory", get(migration_inventory))
         .route(
             "/api/v1/auth/login",
             post(crate::qbcompat::auth_login).layer(DefaultBodyLimit::max(

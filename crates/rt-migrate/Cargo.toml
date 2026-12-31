@@ -13,6 +13,9 @@ serde.workspace = true
 serde_json.workspace = true
 rt-bencode = { path = "../rt-bencode" }
 rt-db = { path = "../rt-db" }
+rt-storage = { path = "../rt-storage" }
+rt-hash = { path = "../rt-hash" }
+sha1.workspace = true
 rt-fastresume = { path = "../rt-fastresume" }
 rt-metainfo = { path = "../rt-metainfo" }
 rusqlite.workspace = true

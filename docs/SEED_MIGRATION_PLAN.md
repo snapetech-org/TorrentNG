@@ -1,6 +1,6 @@
 # Moving existing seeds from qBittorrent and rTorrent to TorrentNG
 
-**Status — design and offline inventory only.** The goal is to hand over
+**Status — read-only inventory, verification and journal tests. Cutover disabled.** The goal is to hand over
 seeding one swarm at a time, keeping the existing files in place and the
 original registrations available for rollback. No production cutover is
 authorized by a successful inventory comparison.
@@ -12,14 +12,53 @@ to the code reviewed at [2523e79](https://github.com/snapetech-org/TorrentNG/com
 The planner makes no client calls. Keep reports, metainfo, tracker URLs,
 credentials, paths and the recovery journal private.
 
+## Run the read-only coordinator on Linux
+
+Build with `cargo build --locked -p rt-migrate --bin tng-seed`. Run under a
+dedicated user with read-only session snapshots and recursive read-only
+payload mounts. Only expose approved roots. Keep the report outside any
+static directory. The command has no apply operation.
+
+```sh
+umask 077
+tng-seed inventory /qb/BT_backup /rt/session /target/torrents \
+  qb:/downloads=/seed rt:/data=/seed > sessions.json
+python3 scripts/seed_snapshot.py --qbit-port 8080 --scgi-socket /run/rtorrent/rpc.sock \
+  --inventory sessions.json > review.json
+tng-seed verify /qb/BT_backup/EXAMPLE.torrent /seed > proof.json
+```
+
+The optional live step reads the loopback qBittorrent API and rTorrent's
+Unix SCGI socket. It requires existing access. Keep API authentication
+enabled. Session scans can race live changes. Review both live and session
+reasons, parse failures and unmatched rows. The target count covers metainfo
+files only. Check the native API separately for pending adds and magnets.
+Missing or unknown data is never evidence that a handoff is safe.
+
+In Settings → Library → Migration centre, open the report locally or mount
+the report read-only and configure the WebUI service environment variable
+`TNG_MIGRATION_INVENTORY` with its absolute path. The operator-only route
+`GET /api/v1/migration/inventory` serves that file. Never configure it with
+a raw backup, credential file or private metainfo. Local reports stay in the
+browser. Hashes alone are sensitive.
+
+The verifier checks file types, lengths, read-only flags on actual open
+descriptors, full v1 piece hashes and v2 file roots, then reopens all files
+to compare device, inode, length and timestamps. A proof is point-in-time
+evidence. It cannot authorize a later source stop on its own.
+
+The SQLite journal reserves aliases and physical file groups and checks
+generation-bound transitions, including failed announces and conditional
+rollback. It is a library under test. There is no production command
+dispatcher. An ambiguous result freezes ownership for reconciliation.
+
 ## Why the existing importer is insufficient
 
-- The [bulk importer](../crates/rt-migrate/src/lib.rs) uses a
-  [database upsert](../crates/rt-db/src/torrent_row.rs) that can replace
-  paths, progress, counters and trackers on a hash conflict. The
-  [CLI](../crates/torrentngd/src/migrate.rs) also writes hash-named
-  metainfo before the database import. Never use bulk apply on an existing
-  production session for this procedure.
+- The [bulk importer](../crates/rt-migrate/src/lib.rs) now rejects primary
+  key conflicts under a SQLite write lock and the CLI creates blobs
+  exclusively. A failed batch can still leave new orphan blobs. The importer
+  cannot reconcile full live identities, enforce seed-only ownership or
+  roll back cross-client changes. Never use bulk apply for this procedure.
 - The [existing seeding helper](../scripts/tng_library.py) demonstrates
   independent verification, paused add and readback. It lacks coordination
   of multiple sources, durable ownership and conditional rollback.

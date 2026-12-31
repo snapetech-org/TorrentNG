@@ -37,6 +37,7 @@ import { getOidcProviderPresentation } from './lib/oidcProvider'
 
 const EnginePanel = lazy(() => import('./components/EnginePanel').then(module => ({ default: module.EnginePanel })))
 const StoragePanel = lazy(() => import('./components/StoragePanel').then(module => ({ default: module.StoragePanel })))
+const MigrationPanel = lazy(() => import('./components/MigrationPanel'))
 const UserAgentPanel = lazy(() => import('./components/UserAgentPanel').then(module => ({ default: module.UserAgentPanel })))
 const CrashSafetyPanel = lazy(() => import('./components/CrashSafetyPanel').then(module => ({ default: module.CrashSafetyPanel })))
 const RatioGroupsPanel = lazy(() => import('./components/RatioGroupsPanel').then(module => ({ default: module.RatioGroupsPanel })))
@@ -1539,6 +1540,7 @@ function SettingsView({ native, section, onSection, mediaInference, onMediaInfer
           <PanelTitle title={localized('Library')} subtitle={localized('Categories, storage roots, and tracker summaries')} />
           <PanelFrame><CategoriesPanel /></PanelFrame>
           <PanelFrame><StoragePanel /></PanelFrame>
+          <PanelFrame><MigrationPanel /></PanelFrame>
           <PanelFrame><TrackerHealthPanel onSelectTracker={onSelectTracker} /></PanelFrame>
         </section>)}
         {section === 'engine' && (<section id="settings-panel-engine" role="tabpanel" aria-labelledby="settings-tab-engine" tabIndex={0}>

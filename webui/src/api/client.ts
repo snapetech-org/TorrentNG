@@ -1076,6 +1076,7 @@ async function torrentNgTorrentFiles(hash: string): Promise<TorrentFile[]> {
 }
 
 export const api = {
+  migrationInventory: (): Promise<unknown> => get("/migration/inventory"),
   auth: {
     login,
     logout,
