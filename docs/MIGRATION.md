@@ -1,5 +1,9 @@
 # Migration Guide
 
+For overlapping qBittorrent and rTorrent libraries on shared storage, see the
+[seed migration plan and offline inventory tool](SEED_MIGRATION_PLAN.md).
+The plan describes the safeguards required before an automated handoff.
+
 Start with a [paused trial in a separate session](LIBRARY_TOOLS.md#stage-a-reversible-native-migration).
 Keep the original client stopped during cutover. Check the download folders,
 file selections and limits before resuming any imported torrent. To roll back,

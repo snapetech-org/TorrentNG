@@ -1,0 +1,166 @@
+# Moving existing seeds from qBittorrent and rTorrent to TorrentNG
+
+**Status — design and offline inventory only.** The goal is to hand over
+seeding one swarm at a time, keeping the existing files in place and the
+original registrations available for rollback. No production cutover is
+authorized by a successful inventory comparison.
+
+Download [the offline migration planner](seed-migration-planner.html) and
+open the saved HTML locally. Its **Inventory map** tab includes collection
+commands, overlap detection and a review export. **Tests & evidence** links
+to the code reviewed at [2523e79](https://github.com/snapetech-org/TorrentNG/commit/2523e79fe7aef0e20e1ff813a9ac26833d7ce292).
+The planner makes no client calls. Keep reports, metainfo, tracker URLs,
+credentials, paths and the recovery journal private.
+
+## Why the existing importer is insufficient
+
+- The [bulk importer](../crates/rt-migrate/src/lib.rs) uses a
+  [database upsert](../crates/rt-db/src/torrent_row.rs) that can replace
+  paths, progress, counters and trackers on a hash conflict. The
+  [CLI](../crates/torrentngd/src/migrate.rs) also writes hash-named
+  metainfo before the database import. Never use bulk apply on an existing
+  production session for this procedure.
+- The [existing seeding helper](../scripts/tng_library.py) demonstrates
+  independent verification, paused add and readback. It lacks coordination
+  of multiple sources, durable ownership and conditional rollback.
+- An [active recheck](../crates/rt-engine/src/torrent_task.rs) can return to
+  downloading. A completed scan can have invalid pieces. The
+  [storage shrink guard](../crates/rt-storage/src/scheduler.rs) still allows
+  write opens. The [v2 task](../crates/rt-engine/src/torrent_task_v2.rs)
+  can request file preparation for genuine empty files even on a recheck.
+
+## Safety requirements
+
+1. Give the seeding process an OS-enforced read-only view of every payload,
+   including nested mounts and aliases. Keep writable state separate. Verify
+   the expected mounted volume exists before startup and each handoff. Deny
+   fallback directories, writable aliases and alternate staging paths. Use an
+   isolated seeding instance if the destination also needs writable downloads.
+2. Persist a proposed `seed_only` policy **before** the new entry can run.
+   Allow paused verification and verified uploads. Block peer and web-seed
+   payload requests, repair, file creation, preallocation, writes, truncation,
+   moves, renames and deletion. Enforce this in storage and all transfer paths,
+   including restart, late verification, job recovery and API commands.
+   On integrity loss, stop the entry and record the error.
+3. Never modify a pre-existing destination entry, including a paused or
+   zero-progress one. Never remove source registrations or payload files.
+   Never create a second copy, link or alternate folder to fix a mismatch.
+4. Allow at most one active owner per swarm. Prevent other clients, schedulers,
+   watched folders, external automation and stale workers from restarting or
+   mutating the affected entries. Keep unrelated transfers running.
+
+## Inventory and mapping
+
+Take consistent backups of all client state and prove they restore in
+isolation. Take a storage recovery snapshot where available. Read both live
+source lists and reconcile every ID with source session snapshots. Use both
+Markdown and JSON dry runs from the [migration guide](MIGRATION.md).
+The JSON omits skipped records. A dry run with `--policy verify` does not
+hash the payload. Treat resume flags and sizes as hints.
+
+- **qBittorrent** — record API version, client ID, full hashes, save and
+  content paths, actual file names, priorities, state, force-start,
+  automatic management, trackers and original metainfo. Use per-ID stop
+  and start for v5, or the appropriate pause and resume actions on older
+  versions. Confirm each transition by reading back state.
+- **rTorrent** — use its authorized RPC interface and session directory.
+  Capture directory, multi-file flag, actual file paths and lengths, completion,
+  active and stopped state, trackers and metainfo. A tied file can be stale.
+  Verify inactivity after `d.stop`. Starting with `d.start` can trigger hashing.
+- **TorrentNG** — collect unfiltered native list pages from one snapshot.
+  Require the advertised total and distinct hashes. Restart enumeration if
+  the snapshot expires. Include dormant entries, pending adds, other
+  destination instances and full file manifests in the coordinator.
+
+Index all full v1 and v2 identities from the original metainfo, including
+both aliases for hybrids. Keep local client IDs separate. Resolve every
+relative path below an approved destination root without traversing links.
+Compare volume and physical file identity across the actual client views.
+For a torrent containing `Album/01.flac` at `/seed/Album/01.flac`, the save
+parent is `/seed`. Check every file after remapping.
+
+| Observation | Decision |
+| --- | --- |
+| Destination already has any alias | Protect and skip. Never recheck or update that entry during migration. |
+| Same swarm, same objects and tracker configuration | Plan one registration. Preserve all source records. Hold multiple active owners for a decision. |
+| Same swarm, different location, tracker credentials or tiers | Hold for review. Never merge trackers or sum counters. |
+| Different hashes sharing physical files | Preserve intentional cross-seeds only after each verifies independently. Serialize access to shared files. |
+| Renamed, missing, ambiguous, partial or unselected content | Hold without changing the original. Distinguish declared padding from real files. |
+| Matching names or sizes only | Insufficient evidence. Never deduplicate by title or size. |
+
+## Recoverable handoff
+
+Use a durable SQLite journal outside the payload. Record the operation ID,
+full hash aliases, source IDs and original states, metainfo digest, protected
+tracker configuration reference, storage generation and manifest, destination
+absence, creation ID, verification job, confirmed owner and rollback outcome.
+Persist each intent before sending it and the observed result afterward.
+
+1. **Preflight while seeding.** Independently verify every v1 piece across
+   file boundaries and every v2 file tree from the destination view. Require
+   both for hybrids. Handle declared padding virtually and require genuine
+   empty files. Check identity and generation before and after. A failure
+   leaves the original running and the destination untouched.
+2. **Reserve and stop.** Lock all alias and intersecting file groups.
+   Revalidate target absence, source state and mount identity. Stop the
+   selected original. Confirm every owner is inactive and writes have drained.
+3. **Create paused.** Require an atomic create-if-absent operation tied to
+   this migration. Pass original metainfo, explicit parent, `start: false`
+   and the persistent seed-only policy. Record the immutable creation ID.
+   Reconcile ambiguous responses before retrying anything.
+4. **Verify again.** Compare the actual target paths, identities, lengths
+   and hashes. Require a fresh full native job for this generation, zero
+   invalid or missing pieces, all real files fully verified, zero bytes left,
+   no finalization and no error. Reject stale, sampled or incomplete results.
+5. **Activate and confirm.** Reconfirm exclusive ownership. Allow uploads
+   only. Verify stable seeding, zero new payload download and an accepted
+   seed announce with zero left where applicable. Respect private discovery
+   restrictions and tracker client policies. An idle seed needs no peers.
+6. **Commit.** Persist the new owner, keep source entries stopped and
+   protect their original sessions. Reconcile again after restart. Removing
+   retired source entries is outside the migration.
+
+## Rollback and restart
+
+On a failed check, start or announce, isolate the new entry from networking
+and prevent restart. Stop and drain its jobs. Remove only its registration
+and private resume state after matching the operation, creation ID and
+generation. Enforce metadata-only removal server-side. A hash alone cannot
+prove ownership. Confirm absence and no outstanding target jobs.
+
+If the target add certainly failed, skip removal. In either case, restore
+the previously active original only after proving its storage still matches,
+the target cannot run and the original can resume without repair. Confirm
+seeding and leave previously stopped copies stopped.
+
+On a timeout, crash, network partition, changed storage or unknown owner,
+freeze the affected work and alert. Reconcile both clients and durable jobs
+before continuing. An expired lease cannot establish inactivity. Never
+blindly repeat a request, start a second owner or repair damaged files.
+Both clients must respect the ownership record on restart.
+
+## Implementation and rollout
+
+- [ ] Implement permanent seed-only enforcement across v1, v2 and hybrid
+      tasks, storage, recovery, scheduling and API operations.
+- [ ] Implement live inventory adapters, alias and path reconciliation,
+      journaled transitions, exclusive creation and conditional removal.
+- [ ] Expose inventory, conflicts, path review, preflight, per-entry progress,
+      rollback and restart reconciliation in the WebUI. Keep dry run the default.
+- [ ] On disposable fixtures test wrong bytes at the correct length, missing
+      mounts, oversized and empty files, partial selection, shared files,
+      stale resume, duplicate adds, existing 0% entries and tracker rejection.
+- [ ] Interrupt every transition before and after the reply. Restart clients
+      and coordinator. Prove no duplicate owner, payload mutation, repair
+      request or change to existing target state using independent filesystem
+      and network observations. Test a late integrity failure after success.
+- [ ] Rehearse with large overlapping inventories and incomplete target
+      snapshots. Check that a second run leaves committed entries untouched.
+- [ ] Qualify the actual deployment. Start with one verified seed per source,
+      sequentially. Observe restart and tracker behavior before batches of
+      10, 50 and 100. Start with one full check per physical storage pool.
+      Pause the queue on any unexpected outcome.
+
+Budget two full reads per swarm plus extra engine checks. Estimate each
+pass from logical bytes divided by the sustained verification rate. The old
+owner can seed during preflight. Only the current handoff needs downtime.

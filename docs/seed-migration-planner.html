@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<title>TorrentNG · Seed migration planner</title>
+<style>
+:root{--ink:#152d32;--muted:#50686b;--bg:#f4f6f5;--line:#d9e3e0;--ocean:#006956;--navy:#10383d;--gold:#905513;--light:#e4f5ee;--red:#993824;--paper:#fff;--mono:ui-monospace,'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+main,.wrap{width:min(1160px,92%);margin:auto}
+header{background:var(--navy);color:white;padding:27px 0 25px}
+header .wrap,.split,.nav,.toolbar{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:11px;letter-spacing:-.3px;font-size:20px;font-weight:700}
+small,.small{font-size:13px;color:var(--muted)}
+header small{color:#cae2dc}
+.flag,.tag{font-size:12px;display:inline-block;letter-spacing:.02em;line-height:1.45;border-radius:5px;padding:4px 9px;font-weight:650}
+.flag{color:#a4f2d7;border:1px solid #47726f}
+nav{background:white;border-bottom:1px solid var(--line)}
+.nav{justify-content:flex-start;gap:28px;flex-wrap:nowrap}
+button,select,input{font:inherit;color:inherit;max-width:100%}
+button,select,input:not([type=file]){border:1px solid #baccca;border-radius:7px;padding:9px 14px;background:white;font-size:14px}
+button{font-weight:600;cursor:pointer}
+button:hover:not(:disabled),select:hover{background:#eff7f4}
+button:disabled{opacity:.4;cursor:default}
+.nav button{padding:15px 0;border:0;border-radius:0;border-bottom:3px solid transparent;background:transparent;font-size:15px;color:var(--muted)}
+.nav button[aria-pressed=true]{border-color:var(--ocean);color:var(--ocean)}
+button.main{color:white;background:var(--ocean);border-color:var(--ocean)}
+button.main:hover:not(:disabled){background:#005040}
+:focus-visible{outline:3px solid #409cbf;outline-offset:3px}
+section{margin:32px 0}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(29px,4vw,44px);line-height:1.15;letter-spacing:-1.35px;max-width:900px}
+h2{font-size:23px;line-height:1.3;letter-spacing:-.5px;margin:32px 0 13px}
+h3{font-size:17px;letter-spacing:-.15px;margin-bottom:6px}
+p+p,li+li{margin-top:8px}
+a{color:var(--ocean);text-underline-offset:3px}
+.lead{color:var(--muted);max-width:910px;font-size:17px;margin:12px 0 22px}
+.eyebrow{font-size:12px;font-weight:700;letter-spacing:1.25px;text-transform:uppercase;color:var(--ocean);margin-bottom:9px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
+.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.card,details,.tablewrap,.steps{background:var(--paper);border:1px solid var(--line);border-radius:12px}
+.card{padding:21px;overflow-wrap:anywhere}
+.card p,.steps p,li{font-size:15px}
+.accent{border-top:4px solid var(--ocean)}
+.note{padding:15px 18px;border-radius:8px;background:#e5f2f0;font-size:15px;overflow-wrap:anywhere}
+.warn{background:#fff0d9;color:#73430b}
+.bad{background:#fbe8e1;color:var(--red)}
+.note+.note,.grid+.note,.steps+.note,.tablewrap+.note,.card+.note{margin-top:14px}
+.steps{padding:0 20px}
+.step{display:grid;grid-template-columns:42px 216px 1fr;gap:14px;align-items:start;padding:18px 0}
+.step+.step{border-top:1px solid var(--line)}
+.step h3{margin-top:2px}
+.n{display:inline-flex;width:31px;height:31px;justify-content:center;align-items:center;background:var(--light);border-radius:50%;font-size:14px;font-weight:700;color:var(--ocean)}
+code,pre,.mono{font-family:var(--mono);font-size:.9em}
+code{color:#164d4b;background:#eaf2f0;border-radius:4px;padding:1px 4px;overflow-wrap:anywhere}
+pre{background:#12353a;color:#dcf4ec;border-radius:9px;white-space:pre;overflow:auto;padding:17px;line-height:1.65;margin:12px 0}
+.tablewrap{overflow:auto}
+table{width:100%;text-align:left;border-collapse:collapse;font-size:14px}
+td,th{padding:13px 16px;vertical-align:top;border-bottom:1px solid var(--line);overflow-wrap:anywhere;min-width:130px}
+th{font-weight:650;background:#eef3f1;color:#476362;font-size:13px}
+tr:last-child td{border:0}
+td:first-child{font-weight:600}
+table.rules td:first-child{width:27%}
+details{padding:15px 20px;margin:12px 0}
+details[open] summary{margin-bottom:12px}
+summary{font-weight:650;cursor:pointer}
+details p,details li{font-size:15px}
+ul,ol{padding-left:21px;margin:9px 0}
+footer{padding:22px 0 35px;margin-top:30px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+label{display:block;font-size:14px;font-weight:600}
+input[type=file]{font-size:13px;margin:13px 0;width:100%}
+input::file-selector-button{border:1px solid #b6cbc4;border-radius:6px;padding:8px 10px;margin-right:9px;background:#edf6f2;color:var(--ink);cursor:pointer}
+.toolbar{margin:16px 0;gap:10px;justify-content:flex-start}
+.toolbar input[type=search]{flex:1;min-width:160px}
+.toolbar label{min-width:130px;flex:1}
+.toolbar label input{margin-top:5px;display:block;width:100%}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0 16px}
+.stat{padding:14px 17px;background:white;border-radius:10px;border:1px solid var(--line)}
+.stat strong{display:block;font-size:29px;font-weight:650;letter-spacing:-.75px;font-variant-numeric:tabular-nums}
+.stat span{font-size:13px;color:var(--muted)}
+.tag{background:#e3edf6;color:#254e75}
+.tag.hold{background:#fee8df;color:#8f3820}
+.tag.protect{background:#e6e5f7;color:#493f7e}
+.tag.overlap{background:#fff1d9;color:#83500b}
+#results{table-layout:fixed;min-width:755px}
+#results th:first-child{width:30%}#results th:nth-child(2){width:17%}#results th:nth-child(3){width:25%}
+#results td{font-size:13px}
+#results td div+div{margin-top:6px}
+#results tr:hover{background:#f9fcfa}
+#results .mono{font-weight:400;color:var(--muted);display:block;user-select:all;margin-top:5px}
+#results .path{font-family:var(--mono);font-size:12px;white-space:pre-wrap;unicode-bidi:plaintext}
+#results button{font-size:12px;padding:4px 8px;margin-top:7px}
+#pagebar{margin-top:12px}
+[hidden]{display:none!important}
+dialog{border:1px solid var(--line);border-radius:12px;color:var(--ink);max-width:min(800px,94vw);max-height:85vh;padding:22px;overflow-wrap:anywhere}
+dialog::backdrop{background:#0d2729a6}
+dialog h2{margin:0;max-width:80%;font-size:20px}
+dialog .scroll{max-height:320px;overflow:auto;margin-top:8px;font-size:13px;white-space:pre-wrap;font-family:var(--mono);background:#f2f6f5;padding:12px;border-radius:7px}
+#counts{font-size:15px;color:var(--muted)}
+#estimate{display:block;color:var(--ocean);font-size:17px;font-weight:600}
+@media(max-width:760px){.grid,.three{grid-template-columns:1fr}.step{grid-template-columns:32px 1fr;gap:6px 11px}.step p{grid-column:2}.nav{gap:18px}.nav button{font-size:13px}.stats{grid-template-columns:repeat(2,1fr)}.card,details{padding:16px}header{padding:17px 0}.wrap,main{width:93%}header small{display:none}.brand{font-size:17px}section{margin:23px 0}td,th{padding:10px}.steps{padding:0 13px}}
+@media print{nav,button,input,select,dialog,.noprint{display:none!important}section[hidden]{display:block!important}body{background:white;font-size:11pt}header{background:white;color:var(--ink)}.step,.card,tr{break-inside:avoid}#map{break-before:page}#proof{break-before:page}pre{white-space:pre-wrap;background:#eee;color:var(--ink)}.tablewrap{overflow:visible}#results{min-width:0;width:100%}td,th{min-width:0}}
+</style>
+</head>
+<body>
+<header><div class="wrap"><div class="brand"><svg width="31" height="31" viewBox="0 0 32 32" fill="none" aria-hidden="true"><g stroke="#94e4c3" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h5c6 0 5 9 11 9h6m-6-6 6 6-6 6M5 25h5c4 0 5-5 7-7"/><circle cx="5" cy="7" r="3" fill="#10383d"/><circle cx="5" cy="25" r="3" fill="#10383d"/></g></svg>TorrentNG <small>Seed migration planner</small></div><span class="flag">Offline · Planning only</span></div></header>
+<nav><div class="wrap nav" aria-label="Planner sections"><button data-tab="plan" aria-pressed="true">Handoff plan</button><button data-tab="map" aria-pressed="false">Inventory map</button><button data-tab="proof" aria-pressed="false">Tests &amp; evidence</button></div></nav>
+<main>
+<section id="plan">
+<div class="eyebrow">qBittorrent &amp; rTorrent → TorrentNG</div>
+<h1>Move the seed, keep every file in place.</h1>
+<p class="lead">Prove that the existing files match before stopping an owner. Import only the original .torrent metadata. Leave the old entry stopped and intact as the recovery point.</p>
+<div class="note warn"><strong>Decision — inventory only.</strong> The current source supports parts of the handoff. A persistent no-download rule, conditional rollback and restart safety still need implementation or proof on the deployed build. This planner cannot control clients.</div>
+<h2>Two protections must work independently</h2>
+<div class="grid">
+<div class="card accent"><h3>1 · The operating system prevents file changes</h3><p>Use a dedicated unprivileged seeding process with a read-only view of the actual storage on the TorrentNG host. Give it write access only to separate private state. Keep payload paths, parent directories, nested mounts and aliases protected. Check the NAS permissions and mount identity from inside the process.</p><p>Expose no other writable copy of that tree, hard-link alias, alternate staging directory or fallback download share. A missing mount must stop the service from adopting files on the underlying local directory. Verify read-only enforcement on nested mounts explicitly, especially with Docker on Linux kernels before 5.12.</p></div>
+<div class="card accent"><h3>2 · TorrentNG prevents repair traffic</h3><p>Persist a per-entry seed-only policy before the engine sees an import. Allow only dormant, read-only verification, verified seeding and a stopped error state. Block payload requests to peers and web seeds, unsolicited data writes, preallocation, moves, file creation, cleanup and deletion. Apply this to every transport, API and restart path.</p><p>If the proof expires or storage fails, stop the entry and record the reason. An upload rate setting or a watcher that pauses downloads after they start cannot enforce this.</p></div>
+</div>
+<div class="note">If TorrentNG also downloads, use a separate seed-only daemon behind the same management surface or equivalent isolation. Inventory both instances and reserve hashes across them. Keep the read-only protection after migration.</div>
+<h2>One handoff per torrent identity</h2>
+<div class="steps">
+<div class="step"><span class="n">1</span><h3>Inventory all owners</h3><p>Capture the three live inventories, consistent backups of all client state and original metainfo. Test restoring them in isolation. Take a storage-side recovery snapshot where available. Record state, force-start, tracker configuration, categories, tags, selected files, save roots, actual file paths and totals. Index both full v1 and v2 hashes of hybrids. Keep the client’s local ID separately. Compare all hashes and the complete file list against TorrentNG, including paused and pending entries.</p></div>
+<div class="step"><span class="n">2</span><h3>Prove the bytes first</h3><p>While the old owner keeps seeding, run an independent read-only check from the destination’s mount view. Verify all v1 pieces across file boundaries, v2 file trees and both for hybrids. Handle declared padding virtually. Require every real file, including empty files. Store the raw metainfo digest, generation and file identities before and after. If anything fails here, leave the original alone.</p></div>
+<div class="step"><span class="n">3</span><h3>Reserve and stop</h3><p>Acquire a durable reservation for every hash alias and affected file group. Freeze outside automation and source restarts. Refresh target absence, source state and file identities. Journal the intended stop, then stop the active original by exact ID. Poll for stopped, inactive and no pending writes. If both clients own the same hash, all must be inactive before takeover. Hold two active originals for an owner decision.</p></div>
+<div class="step"><span class="n">4</span><h3>Add paused and verify</h3><p>Use one create-if-absent operation tied to a migration ID. Pass the original .torrent bytes, explicit save parent, seed-only policy and <code>start: false</code>. Require no network activity while paused. Compare the returned hash, root and all file identities to the plan. Force a fresh full check, then match the result to this specific operation and generation. Never import the old resume bitfield as proof.</p></div>
+<div class="step"><span class="n">5</span><h3>Allow uploads</h3><p>Require a successful full scan, zero invalid or missing pieces, zero bytes left, exact verified length on every real file, no errors or finalization and unchanged storage. Reconfirm the old client is stopped. Start only through a guarded seed transition. Confirm the torrent stays seeding, downloads no payload, and the intended tracker accepts a seed announce with zero left when applicable. Idle seeds need no interested peers.</p></div>
+<div class="step"><span class="n">6</span><h3>Keep the way back</h3><p>Record the new active owner and keep the originals stopped, protected from automation and available for rollback. Check persistence after restart. Archive source sessions, metainfo and original settings privately. Removing retired source entries is a separate decision outside this plan.</p></div>
+</div>
+<h2>Failure handling</h2>
+<div class="tablewrap"><table class="rules"><thead><tr><th>Observed condition</th><th>Required response</th></tr></thead><tbody>
+<tr><td>Preflight fails, or target already exists</td><td>Do nothing to any client. Protect every existing target even if it shows 0%. List the conflict for review. Never recheck, update, remove or merge a pre-existing transfer.</td></tr>
+<tr><td>Source stopped, add certainly rejected</td><td>Verify no pending or active target. If the original is still independently verified at the same mount, restore its saved running or stopped state and confirm the result. Leave any previously stopped copies stopped.</td></tr>
+<tr><td>New entry fails recheck, resume or announce</td><td>Block its network and restart path first. Stop and drain tasks. Confirm the immutable creation ID and generation match this operation. Remove only that new registration and its private resume data with file deletion forbidden. Verify absence and no outstanding jobs. Revalidate the source before restarting it.</td></tr>
+<tr><td>Timeout, lost reply, crash or wrong owner</td><td>Freeze the batch. Reconcile the journal with both clients, durable jobs, creation ID and restart policy. Never retry an uncertain add, delete by hash alone or resume against a possibly active target. If inactivity cannot be proved, keep the source stopped and alert.</td></tr>
+<tr><td>Storage missing, changed or truly corrupt</td><td>Stop affected transfers and block repair. If the source was stopped, leave it stopped until a known-good view is proven. A restart on bad data may trigger a download. Restore the mount or verified backup separately. Never auto-repair production files.</td></tr>
+</tbody></table></div>
+<div class="note warn"><strong>Rollback has a safety condition.</strong> A verified, unchanged original can resume after the new owner is gone. If the original client can write or start a repair on resume, restrict its view and prove its recovery behavior on disposable data first. Otherwise require manual recovery. No two independent client APIs can guarantee both uninterrupted service and exclusive ownership during every network failure.</div>
+<h2>How to classify overlaps</h2>
+<div class="tablewrap"><table class="rules"><thead><tr><th>What matches</th><th>Decision</th></tr></thead><tbody>
+<tr><td>Same hash, same files and tracker configuration</td><td>One intended target. Keep all source references for rollback. Never concatenate counters. A different passkey or tracker tier needs review even with the same infohash.</td></tr>
+<tr><td>Same hash, different files or roots</td><td>Hold until the original mapping and one authoritative copy are independently verified. No automatic choice, cleanup or second target.</td></tr>
+<tr><td>Different hashes, shared files</td><td>Possible cross-seed. Preserve distinct swarms only if intentional and each fully verifies using the same existing read-only objects. Group their storage locks and block any other writer. Do not create hard links, copies or alternate folders.</td></tr>
+<tr><td>Same title, different hashes</td><td>Titles are weak evidence. Compare the file manifest and physical objects. Never merge by name or size. Existing separate copies remain untouched.</td></tr>
+<tr><td>Renamed layout, partial selection or missing files</td><td>Hold. Require a tested, persistent path mapping that resolves every file on restart before adoption. Do not “fix” paths with a move or new download.</td></tr>
+</tbody></table></div>
+<h2>Budget the verification reads</h2>
+<div class="card"><p>Estimate one independent pass before the stop and one native pass while paused. The first pass can run while the original is seeding. Only the current item needs a handoff window. Time depends on bytes and measured storage speed.</p>
+<div class="toolbar"><label>Logical data, decimal TB<input id="tb" type="number" min="0.000001" step="any" placeholder="Enter TB"></label><label>Sustained check rate, MB/s<input id="rate" type="number" min="0.001" step="any" placeholder="Measured rate"></label><label>Full reads<input id="passes" type="number" value="2" step="1" min="1" max="20"></label></div>
+<output id="estimate">Enter the data volume and measured verification rate.</output>
+<p class="small" style="margin-top:8px">Include repeated reads of shared files when verifying different swarms. Add time for seeks, network storage, CPU limits, contention, tracker responses and extra engine checks. Reuse a pass only with a tested proof tied to immutable storage and the exact metainfo.</p></div>
+<div class="toolbar noprint"><button class="main" data-go="map">Open inventory map</button><button data-go="proof">Review deployment tests</button></div>
+</section>
+<section id="map" hidden>
+<div class="eyebrow">Local comparison · No client connections</div>
+<h1>Inventory map</h1>
+<p class="lead">Choose two TorrentNG dry-run JSON reports. Add the native target inventory to protect existing entries. The comparison runs in this browser tab. The page does not upload or store your reports. Only a comparison you explicitly save is exported.</p>
+<details open><summary>Collect the reports without changing a client</summary>
+<p>Use the matching TorrentNG build on a trusted host with read-only, consistent source session snapshots. Replace the example paths. Use a new private report directory outside the sessions and payload trees. The commands create report files there. They do not apply an import. Run them in a separate shell so the temporary shell settings stay local.</p>
+<pre>set -eu
+umask 077
+out=$(mktemp -d)
+printf 'Report directory: %s\n' "$out"
+torrentngd migrate --source qbittorrent --from /snapshot/qbit/BT_backup \
+    --policy verify --report "$out/qbit.md" --report-json "$out/qbit.json"
+torrentngd migrate --source rtorrent --from /snapshot/rtorrent/session \
+    --policy verify --report "$out/rtorrent.md" --report-json "$out/rtorrent.json"</pre>
+<p>Use the actual rTorrent session directory used by the source daemon. If the client paths differ, add a reviewed <code>--remap /original/root=/actual/readonly/root</code> to the corresponding command. The comparison uses <code>target_path</code> in that shared namespace. Never set a default fallback path. The verify policy in a dry run does not read and verify all pieces.</p>
+<p><strong>Check both Markdown reports for “Skipped”.</strong> The JSON lists the rows the scanner could parse. Reconcile them by identity with the live client lists. If qBittorrent uses a database or a different layout, use a supported metadata export and a live file manifest. This map needs TorrentNG dry-run reports and cannot ingest raw client backups. A missing or partial report cannot establish absence.</p>
+<p><strong>Target inventory.</strong> In an authenticated read-only session, save the unfiltered native response from <code>GET /api/v1/torrents?limit=5000&amp;offset=0</code> on the TorrentNG host as JSON. For more pages use the returned <code>snapshot</code> and advance <code>offset</code> by the number of rows received. Use the same limit and ordering. If a snapshot expires, restart at zero. Select all pages together. An empty destination still needs the actual response with <code>total = 0</code>.</p>
+<p>Keep raw reports and tracker data private. Select only local JSON files here. Do not paste tokens, cookies or credentials into the planner.</p>
+</details>
+<div class="grid three noprint">
+<div class="card"><label for="qb">01 · qBittorrent</label><input type="file" id="qb" accept=".json,application/json"><div class="small">QBittorrent dry-run JSON</div></div>
+<div class="card"><label for="rt">02 · rTorrent</label><input type="file" id="rt" accept=".json,application/json"><div class="small">RTorrent dry-run JSON</div></div>
+<div class="card"><label for="dest">03 · TorrentNG</label><input type="file" id="dest" multiple accept=".json,application/json"><div class="small">Native list pages from one snapshot</div></div>
+</div>
+<div class="toolbar noprint"><button class="main" id="compare">Compare inventories</button><button id="clear">Clear local data</button><button id="export" disabled>Save comparison JSON</button></div>
+<div id="status" role="status" aria-live="polite" class="note">Waiting for the two source reports. No client or payload has been inspected.</div>
+<div id="output" hidden>
+<div class="stats"><div class="stat"><strong id="sourceCount">—</strong><span>Source rows</span></div><div class="stat"><strong id="hashCount">—</strong><span>Distinct reported hashes</span></div><div class="stat"><strong id="common">—</strong><span>In both sources</span></div><div class="stat"><strong id="existing">—</strong><span>Already in TorrentNG</span></div></div>
+<div id="counts"></div>
+<div class="toolbar noprint"><input type="search" aria-label="Search the inventory" id="query" placeholder="Find by name, hash or root"><select id="filter" aria-label="Review category"><option value="all">All hashes</option><option value="protect">Protect existing</option><option value="hold">Review conflict</option><option value="overlap">Source overlap</option><option value="verify">Needs verification</option><option value="shared">Shared path flag</option><option value="both">Both sources</option></select></div>
+<div class="tablewrap"><table id="results"><thead><tr><th>Name and reported hash</th><th>Sources</th><th>Proposed save parent</th><th>Review decision</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="split" id="pagebar"><span id="page" class="small" role="status"></span><div class="noprint"><button id="prev">Previous</button> <button id="next">Next</button></div></div>
+</div>
+<div class="note" style="margin-top:18px"><strong>No row is approved for migration.</strong> This is a comparison of reported hashes and projected paths. It cannot inspect disk, verify content, see hard links, reconcile tracker credentials or resolve every hybrid alias. The target list is a summary without a full file manifest. “Needs verification” is a work item. “Source overlap” still needs a single owner and matching tracker settings. The saved JSON contains private names and paths.</div>
+<details><summary>How the map classifies rows</summary>
+<ul><li>One group per reported 40- or 64-digit hexadecimal hash, ignoring letter case. TorrentNG reports a hybrid by its v1 hash. Reconcile the full v2 alias from the raw metainfo before any action.</li>
+<li>Any target match is protected. The map checks the count, snapshot and unique hashes of the selected target pages. It cannot detect an intentional filter that reduces the server’s reported total.</li>
+<li>Conflicting layouts, missing or relative roots, path traversal, same-client duplicates, incomplete or ambiguous resume data, source warnings, stopped or unknown state and unselected files are flagged for review. A padding entry can trigger review because the source report lacks an explicit padding flag.</li>
+<li>Projected source file names are compared across hashes with Unicode NFC normalization and lowercase matching. This intentionally raises some false alarms on case-sensitive filesystems. Match actual file IDs, permissions and mount identity separately. An existing target with another hash may still share a file.</li>
+<li>“Source overlap” is a reported match without other flags. The table shows source groups only. The path checks assume absolute Unix paths for the proposed destination. Target-only entries are counted and left out of the handoff list. JSON export includes all compared groups regardless of the active filter.</li></ul>
+</details>
+</section>
+<section id="proof" hidden>
+<div class="eyebrow">Engineering acceptance criteria</div>
+<h1>What must pass before cutover</h1>
+<p class="lead">Start with disposable torrents on an isolated test tracker. Reproduce the real mounts, versions, daemon startup rules and credentials policy. Keep production files out of fault injection.</p>
+<div class="note warn"><strong>Readiness remains unverified.</strong> The references below describe source at commit <a href="https://github.com/snapetech-org/TorrentNG/commit/2523e79fe7aef0e20e1ff813a9ac26833d7ce292" target="_blank" rel="noreferrer">2523e79</a>. Confirm the deployed binaries and backend before relying on those behaviors.</div>
+<h2>Capture a recovery record first</h2>
+<div class="grid">
+<div class="card"><h3>qBittorrent</h3><p>Identify the Web API version and backup format. Read the torrent list, properties, files and trackers, including actual content paths, per-file wanted status, force-start and automatic management. Export original metadata when supported or use the corresponding backed-up .torrent. Compare both full hashes with metainfo. Keep its API ID for operations.</p><p>For v5 use the per-hash stop and start actions. On older versions confirm pause and resume support. Read the state back. The API can return HTTP 200 even if the intended transition did not occur.</p></div>
+<div class="card"><h3>rTorrent via ruTorrent</h3><p>Identify the backend and its authorized RPC interface. Read hashes, directory, name, multi-file flag, file paths and lengths, trackers, completion, state and activity. Preserve the session and its sidecars. A watch-folder path or tied file can be absent or stale.</p><p>Use <code>d.stop</code> followed by observed inactive, stopped state. Preserve the old entry and tied files. Guard <code>d.start</code> on rollback because startup can rehash. Block automation that restarts stopped items.</p></div>
+</div>
+<div class="card" style="margin-top:15px"><h3>Map each path from the process that will serve it</h3>
+<p>Example with one existing file. The original path <code>/downloads/Album/01.flac</code> and the read-only target path <code>/seed/Album/01.flac</code> must identify the same storage object. If metainfo names <code>Album/01.flac</code>, the correct target save parent is <code>/seed</code>. Supplying <code>/seed/Album</code> would add a second Album component.</p>
+<p>Resolve each file beneath its approved mount without symlink traversal. Across hosts, compare volume IDs and file identities from the storage server. Device and inode pairs alone are local to a filesystem view. Require a stable generation, matching size and complete byte verification. Hold an unexplained change in mtime, inode, path, mount or metadata. Do not infer identity from an equal hash alone when two actual copies exist.</p>
+</div>
+<h2>Coordinator requirements</h2>
+<div class="card"><p><strong>One durable ledger.</strong> Record a unique operation ID, source-local IDs and original states, full infohash aliases, original metainfo digest, protected tracker configuration reference, file manifest and storage generations, target absence, immutable target creation ID, verification job and result, last confirmed owner, intent and observation times, and rollback result. Keep passkeys out of logs. Store recovery state separately from the payload.</p>
+<p><strong>One owner at a time.</strong> Enforce uniqueness across jobs. Hold locks across all aliases and intersecting payload sets. Disable competing watch folders, RSS, automatic management, external adders, cross-seed injection, completion scripts, queue restarts, cleanup and file movers for these items. Preserve unrelated downloads. Make the engine reject commands from a worker whose ownership token has expired. Expiring a lock alone does not prove a former owner stopped.</p>
+<p><strong>Crash recovery.</strong> Persist every intent before sending the command and every confirmation afterward. On restart reconcile outstanding commands before admitting new work. Both sides must boot into a state that respects the ownership record. A missing or ambiguous record keeps migrated items inactive. Do not reuse a timed-out operation ID for a different torrent.</p>
+<p><strong>Private trackers.</strong> Confirm the actual client build is permitted, preserve tracker tiers and the private bit, and suppress public discovery for private torrents. Compare live trackers against the original .torrent. Never combine credentials across sources. Require a successful announce where applicable. A delayed tracker record can outlive a stopped process. If tracker-side exclusivity is mandatory, require proof the old registration cleared before activation.</p></div>
+<h2>Fault tests on disposable data</h2>
+<div class="tablewrap"><table class="rules"><thead><tr><th>Test</th><th>Pass condition</th></tr></thead><tbody>
+<tr><td>File protection</td><td>From the actual daemon identity and mount namespace, attempts to create, truncate, write, rename, link and unlink disposable fixtures are denied. Repeat for nested shares, alternate paths and after reboot. No writable descriptors survive. State writes still work.</td></tr>
+<tr><td>Wrong mapping or wrong bytes</td><td>Exercise missing mount, doubled root, partial selection, renamed file, bad piece at identical length, short file, oversized file, stale complete bitfield and interrupted hash. No data requests, web-seed fetches, fallback files or writes. Record a specific failure.</td></tr>
+<tr><td>Good swarms</td><td>Use v1, v2 and hybrid, single-file and multi-file, pieces spanning files, padding and real zero-byte files. Verify a test peer can fetch correct data. A read-only failure on an empty file must be fixed in the engine, never by opening up the share.</td></tr>
+<tr><td>Duplicate and conflict</td><td>Inject two workers, a pre-existing entry at 0%, an existing paused seed, duplicate source entries, conflicting roots, a tracker mismatch, a shared hard link and an add racing the coordinator. No existing row, session blob, counters, file mapping or file bytes change because of the import.</td></tr>
+<tr><td>Rollback</td><td>Reject the new announce, fail the native check and reject resume. Prove only the new registration disappears, no repair is attempted and the known-good original becomes the only active seed. Previously stopped entries stay stopped. Simulate old-client restart failure and retain the incident until confirmed.</td></tr>
+<tr><td>Power loss and partitions</td><td>Kill the coordinator and daemons after each transition, including after an add or delete commits but before its reply arrives. Drop the share, change the mount and restart both clients. Uncertain ownership blocks activation and removal. Recover with no duplicate active owner.</td></tr>
+<tr><td>After success</td><td>Trigger a late recheck failure and remove a share after restart. Verify the durable policy blocks all repair requests and payload changes. Compare byte digests, file identities, sizes and tree membership before and after. Check network request counters and file-operation traces separately.</td></tr>
+</tbody></table></div>
+<h2>Roll out by storage device</h2>
+<p class="lead">After every test passes, try one fully verified, unambiguous seed from each source, one at a time. Prove rollback and restart first on fixtures. Observe real tracker acceptance, then process small batches. Start with one full check per physical storage pool. Raise concurrency only after measuring throughput, latency and seeding health. Stop the queue on the first unexpected result.</p>
+<h2>Source review</h2>
+<div class="card"><ul>
+<li><a data-src="crates/rt-migrate/src/lib.rs#L171-L209">Bulk import</a> and <a data-src="crates/rt-db/src/torrent_row.rs#L356-L377">conflict updates</a> can replace a stored path, state, counters and trackers. The CLI also <a data-src="crates/torrentngd/src/migrate.rs#L487-L506">writes the hash-named .torrent</a> before committing the database import. This is session metadata. It can replace an existing metadata file. Database and resume persistence are separate steps.</li>
+<li><a data-src="crates/rt-migrate/src/lib.rs#L901-L954">Scanner limits and skipped entries</a>, <a data-src="crates/torrentngd/src/migrate.rs#L354-L433">JSON projection</a> and <a data-src="crates/rt-migrate/src/lib.rs#L2117-L2167">rTorrent parent adjustment</a> explain why the proposed paths and counts need a live cross-check.</li>
+<li><a data-src="scripts/tng_library.py#L477-L575">Existing seed helper</a> verifies data, submits a paused transfer, checks the resulting files and starts it. It is loopback-only and does not coordinate two sources. <a data-src="scripts/test_tng_seed.py#L241-L279">Existing regression tests</a> cover wrong bytes and changes during recheck.</li>
+<li><a data-src="crates/rt-engine/src/engine/lifecycle.rs#L8-L23">Duplicate guard</a>, <a data-src="crates/rt-api-native/src/handlers.rs#L1185-L1192">default start behavior</a>, <a data-src="crates/rt-api-native/src/handlers.rs#L719-L795">snapshot pagination</a> and <a data-src="crates/rt-api-native/src/handlers.rs#L1691-L1729">native removal</a>. Removal by hash with <code>delete_files=false</code> exists. A conditional remove bound to an immutable creation ID is still required for safe unattended cleanup.</li>
+<li><a data-src="crates/rt-engine/src/torrent_task.rs#L5818-L5891">Active recheck</a> can return to downloading. A completed scan can contain <a data-src="crates/rt-engine/src/torrent_task.rs#L6911-L6944">invalid pieces</a>. The <a data-src="crates/rt-storage/src/scheduler.rs#L5748-L5844">shrink protection</a> still opens for write. <a data-src="crates/rt-engine/src/torrent_task_v2.rs#L4588-L4600">V2 runtime verification</a> prepares empty files.</li>
+<li><a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)">qBittorrent WebUI 5</a> · <a href="https://rtorrent-docs.readthedocs.io/en/latest/cmd-ref.html">rTorrent commands</a> · <a href="https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts">Docker submounts</a> · <a href="https://www.bittorrent.org/beps/bep_0003.html">BEP 3</a> · <a href="https://www.bittorrent.org/beps/bep_0052.html">BEP 52</a> · <a href="https://www.bittorrent.org/beps/bep_0027.html">BEP 27</a></li>
+</ul></div>
+</section>
+<dialog id="detail"><div class="split"><h2 id="detailtitle"></h2><button id="close">Close</button></div><div id="detailbody"></div></dialog>
+<footer>TorrentNG · 30 December 2026 &nbsp; / &nbsp; Local planning only. No client actions, automatic uploads or background requests.</footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+for(const a of document.querySelectorAll('a[data-src]')) a.href='https://github.com/snapetech-org/TorrentNG/blob/2523e79fe7aef0e20e1ff813a9ac26833d7ce292/'+a.dataset.src;
+for(const a of document.querySelectorAll('a')) {a.target='_blank';a.rel='noreferrer noopener'}
+function show(id){
+  for(const x of document.querySelectorAll('main>section')) x.hidden=x.id!==id;
+  for(const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed',String(b.dataset.tab===id));
+  window.scrollTo(0,0);
+}
+for(const b of document.querySelectorAll('[data-tab],[data-go]')) b.onclick=()=>show(b.dataset.tab||b.dataset.go);
+function estimate(){
+  const tb=Number($('tb').value),r=Number($('rate').value),p=Number($('passes').value);
+  const h=tb*1e6/r/3600;
+  const fmt=n=>n<1?(n*60).toFixed(1)+' min':n<48?n.toFixed(1)+' hours':(n/24).toFixed(1)+' days';
+  $('estimate').textContent=tb>0&&r>0&&Number.isInteger(p)&&p>0&&p<=20&&Number.isFinite(h*p)?
+    fmt(h)+' per pass · '+fmt(h*p)+' total at the entered rate':'Enter positive TB, MB/s and 1–20 whole passes.';
+}
+for(const id of ['tb','rate','passes']) $(id).oninput=estimate;
+const titles={protect:'Protect existing',hold:'Review conflict',overlap:'Source overlap',verify:'Needs verification'};
+const rank={protect:0,hold:1,overlap:2,verify:3};
+const count=n=>n.toLocaleString('en-CA');
+const fail=s=>{throw new Error(s)};
+const safeNum=n=>Number.isSafeInteger(n)&&n>=0;
+function key(h){
+  if(typeof h!=='string'||! /^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/.test(h))fail('Invalid or missing full hash in input. Use the native JSON reports.');
+  return h.toLowerCase();
+}
+function normalizePath(p){return p.normalize('NFC').toLowerCase()}
+function pathOK(s,abs){
+  if(typeof s!=='string'||s===''||s.startsWith('/')!==abs||s!==s.trim()||/[\\:\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(s))return false;
+  return (abs?s.slice(1):s).split('/').every(c=>c&&c!=='.'&&c!=='..');
+}
+function readSource(data,source){
+  if(!data||data.source!==source||!Array.isArray(data.torrents)||data.torrent_count!==data.torrents.length)fail('Expected a matching '+source+' dry-run JSON report with a correct torrent_count.');
+  if(!data.torrent_count)fail(source+' has no rows. Check the backup format, session directory and skipped records.');
+  return data.torrents.map(t=>{
+    if(!t||typeof t.name!=='string'||!Array.isArray(t.files)||!Array.isArray(t.warnings))fail('Missing name, file list or warnings in '+source+' report.');
+    const issues=new Set(),h=key(t.info_hash),root=typeof t.target_path==='string'?t.target_path.replace(/\/$/,''):'';
+    if(!t.save_path||!pathOK(root,true))issues.add('Check save root');
+    if(t.completed!==true)issues.add(t.completed===false?'Incomplete flag':'Completion unknown');
+    if(t.paused!==false)issues.add(t.paused===true?'Source paused':'Source state unknown');
+    if(t.resume_confidence!=='Trusted')issues.add('Limited resume evidence');
+    if(t.warnings.length)issues.add(count(t.warnings.length)+' scanner warning(s)');
+    if(!t.files.length)issues.add('No file list');
+    const seen=new Set(),files=[];
+    for(const f of t.files){
+      if(!f||!safeNum(f.length)||typeof f.path!=='string')fail('Missing or invalid file length or path in '+source+'.');
+      const valid=pathOK(f.path,false);
+      if(!valid)issues.add('Unsafe or ambiguous file path');
+      const k=normalizePath(f.path);
+      if(seen.has(k))issues.add('Repeated or case-variant file path');
+      seen.add(k);
+      if(f.wanted!==true||f.priority===0)issues.add('Selection or padding');
+      if(f.completed_bytes!=null&&f.completed_bytes!==f.length)issues.add('File completion mismatch');
+      if(f.length===0)issues.add('Empty file');
+      files.push({path:f.path,length:f.length,valid:valid});
+    }
+    return {h,client:source==='QBittorrent'?'qBittorrent':'rTorrent',name:t.name,root,issues,files,
+      sourceRoot:typeof t.save_path==='string'?t.save_path:'',warnings:t.warnings.map(String),resume:String(t.resume_confidence||'Unknown')};
+  });
+}
+function readTarget(pages){
+  if(!pages.length)return null;
+  const items=new Map(),snap=pages[0]?.snapshot,total=pages[0]?.total;
+  if(!safeNum(snap)||!safeNum(total))fail('Missing or unsafe snapshot or total. Select unmodified native list pages with exact integer IDs.');
+  for(const p of pages){
+    if(!p||!Array.isArray(p.torrents)||p.snapshot!==snap||p.total!==total)fail('Mismatched target pages. Collect one complete, unfiltered snapshot.');
+    for(const t of p.torrents){
+      const h=key(t?.info_hash);
+      if(items.has(h))fail('Repeated target hash. Check for a duplicate page or overlapping offsets.');
+      if(typeof t.save_path!=='string'||typeof t.state!=='string')fail('Target row lacks a save path or state. Check the native API version.');
+      items.set(h,{root:t.save_path,state:t.state});
+    }
+  }
+  if(items.size!==total)fail('Incomplete target snapshot. Received '+count(items.size)+' of '+count(total)+' unique target entries.');
+  return {items,snapshot:snap,total};
+}
+function sameLayout(a,b){
+  if(a.root!==b.root||a.files.length!==b.files.length)return false;
+  return a.files.every((x,i)=>x.path===b.files[i].path&&x.length===b.files[i].length);
+}
+function compare(q,r,target){
+  const groups=new Map(),paths=new Map();
+  for(const x of [...q,...r]){
+    let g=groups.get(x.h);
+    if(!g){
+      g={hash:x.h,entries:[],issues:new Set(),shared:false,clients:new Set(),other:target?.items.get(x.h)||null};
+      groups.set(x.h,g);
+    }
+    for(const i of x.issues)g.issues.add(i);
+    if(g.clients.has(x.client))g.issues.add('Repeated within one source');
+    if(g.entries.length&&!sameLayout(g.entries[0],x))g.issues.add('Different roots or file layouts');
+    g.entries.push(x);g.clients.add(x.client);
+    if(!pathOK(x.root,true))continue;
+    for(const f of x.files){
+      if(!f.valid)continue;
+      const k=normalizePath(x.root+'/'+f.path);
+      const previous=paths.get(k);
+      if(!previous){paths.set(k,{g,length:f.length});continue}
+      if(previous.g===g)continue;
+      for(const m of [g,previous.g]){
+        m.shared=true;
+        m.issues.add('Another hash shares a projected path');
+        if(previous.length!==f.length)m.issues.add('Conflicting lengths');
+      }
+    }
+  }
+  const list=Array.from(groups.values());
+  for(const g of list){
+    g.both=g.clients.size>1;
+    if(g.other&&g.entries.some(x=>x.root!==g.other.root.replace(/\/$/,'')))g.issues.add('Target root differs');
+    g.category=g.other?'protect':g.issues.size?'hold':g.both?'overlap':'verify';
+    g.roots=Array.from(new Set(g.entries.map(x=>x.root||'(unresolved)')));
+    g.names=Array.from(new Set(g.entries.map(x=>x.name)));
+    g.search=[g.hash,...g.names,...g.roots,...g.entries.map(x=>x.sourceRoot),g.other?.root||''].join(' ').toLowerCase();
+    g.reasons=Array.from(g.issues);
+    if(g.other)g.reasons.unshift('Existing target · '+g.other.state);
+    if(!target)g.reasons.unshift('Target unknown');
+  }
+  list.sort((a,b)=>rank[a.category]-rank[b.category]||a.hash.localeCompare(b.hash));
+  return {list,sourceRows:q.length+r.length,q:q.length,r:r.length,targetTotal:target?.total??null,snapshot:target?.snapshot??null};
+}
+let model=null,view=[],page=0,serial=0;
+const pageSize=40;
+function status(msg,kind=''){ $('status').className='note '+kind;$('status').textContent=msg }
+function reset(clear){
+  serial++;
+  model=null;view=[];page=0;
+  if(clear) for(const id of ['qb','rt','dest'])$(id).value='';
+  $('output').hidden=true;$('query').value='';$('filter').value='all';$('export').disabled=true;$('compare').disabled=false;
+  $('rows').replaceChildren();$('detail').close();$('detailtitle').textContent='';$('detailbody').replaceChildren();
+  for(const id of ['counts','page','sourceCount','hashCount','common','existing'])$(id).textContent='';
+  status('Choose both source reports and compare. Include a complete target snapshot to identify existing entries.');
+}
+async function json(file){
+  if(!file)fail('Select both source reports first.');
+  const s=await file.text();
+  try{return JSON.parse(s)}catch{fail('One of the selected files is not valid JSON. Use the raw report files.')}
+}
+async function loadMap(){
+  reset(false);
+  const n=serial;
+  $('compare').disabled=true;
+  status('Reading local JSON reports…');
+  try{
+    const files=[$('qb').files[0],$('rt').files[0],...$('dest').files];
+    const q=readSource(await json(files[0]),'QBittorrent');
+    const r=readSource(await json(files[1]),'RTorrent');
+    const pages=[];
+    for(const file of files.slice(2)) pages.push(await json(file));
+    if(n!==serial)return;
+    const target=readTarget(pages);
+    model=compare(q,r,target);
+    const a=model.list,how=fn=>a.reduce((s,x)=>s+Number(fn(x)),0);
+    $('sourceCount').textContent=count(model.sourceRows);
+    $('hashCount').textContent=count(a.length);
+    $('common').textContent=count(how(x=>x.both));
+    const matched=how(x=>!!x.other);
+    $('existing').textContent=target?count(matched):'Unknown';
+    $('counts').textContent='qBittorrent '+count(q.length)+' · rTorrent '+count(r.length)+' · '+count(how(x=>x.shared))+' hashes with shared paths · '+count(how(x=>x.category==='hold'))+' conflict groups'+(target?' · '+count(target.total-matched)+' target-only entries':'');
+    if(target)status('Compared with '+count(target.total)+' target entries from snapshot '+target.snapshot+'. Reconcile the live sources and skipped entries before further work.');
+    else status('Target inventory absent. Target conflicts are unknown for every row. No absence or migration eligibility has been established.','warn');
+    $('output').hidden=false;$('export').disabled=false;filter();
+  }catch(e){if(n===serial){reset(false);status(e.message||'Could not load reports.','bad')}}
+  finally{if(n===serial)$('compare').disabled=false}
+}
+function el(tag,value,cls){
+  const x=document.createElement(tag);
+  if(value!==undefined)x.textContent=value;
+  if(cls)x.className=cls;
+  return x;
+}
+function detail(g){
+  $('detailtitle').textContent=g.names.join(' / ');
+  const p=$('detailbody');p.replaceChildren(el('p',g.hash,'mono'));
+  if(g.other)p.append(el('p','Protected target · '+g.other.state+' · '+g.other.root,'note'));
+  if(g.reasons.length)p.append(el('p',g.reasons.join(' · '),'note warn'));
+  for(const x of g.entries){
+    p.append(el('h2',x.client+' · '+count(x.files.length)+' file rows'));
+    p.append(el('p','Reported source root — '+(x.sourceRoot||'Unknown')),el('p','Proposed save parent — '+(x.root||'Unknown')));
+    p.append(el('p','Resume evidence — '+x.resume,'small'));
+    if(x.warnings.length)p.append(el('p',x.warnings.join(' · '),'note warn'));
+    const lines=x.files.slice(0,1500).map(f=>f.path+'   ·   '+count(f.length)+' B');
+    if(x.files.length>1500)lines.push('Showing the first 1,500 entries. Comparison used all rows. See the original report for the full list.');
+    p.append(el('div',lines.join('\n'),'scroll'));
+  }
+  $('detail').showModal();
+}
+function filter(){
+  if(!model)return;
+  const needle=$('query').value.trim().toLowerCase(),f=$('filter').value;
+  view=model.list.filter(x=>(f==='all'||x.category===f||(f==='both'&&x.both)||(f==='shared'&&x.shared))&&x.search.includes(needle));
+  page=0;render();
+}
+function render(){
+  const rows=$('rows');rows.replaceChildren();
+  const start=page*pageSize,end=Math.min(start+pageSize,view.length);
+  for(const g of view.slice(start,end)){
+    const tr=el('tr'),name=el('td'),clients=el('td'),paths=el('td'),review=el('td');
+    name.append(el('div',g.names.join(' / ')),el('span',g.hash,'mono'));
+    const more=el('button','View files');more.onclick=()=>detail(g);name.append(more);
+    for(const c of g.clients)clients.append(el('div',c));
+    for(const s of g.roots)paths.append(el('div',s,'path'));
+    review.append(el('span',titles[g.category],'tag '+g.category));
+    if(g.reasons.length)review.append(el('div',g.reasons.slice(0,3).join(' · ')+(g.reasons.length>3?' · +'+(g.reasons.length-3):''),'small'));
+    tr.append(name,clients,paths,review);rows.append(tr);
+  }
+  $('page').textContent=view.length?count(start+1)+'–'+count(end)+' of '+count(view.length)+' groups':'No matching groups';
+  $('prev').disabled=!page;$('next').disabled=end>=view.length;
+}
+$('compare').onclick=loadMap;$('clear').onclick=()=>reset(true);
+for(const id of ['qb','rt','dest'])$(id).onchange=()=>reset(false);
+$('filter').onchange=filter;$('query').oninput=filter;
+$('prev').onclick=()=>{if(page){page--;render()}};
+$('next').onclick=()=>{if((page+1)*pageSize<view.length){page++;render()}};
+$('close').onclick=()=>$('detail').close();
+$('export').onclick=()=>{
+  if(!model)return;
+  const report={purpose:'Review only. Not an import manifest. No file bytes or live client states verified.',sourceRows:model.sourceRows,qBittorrent:model.q,rTorrent:model.r,reportedHashes:model.list.length,targetTotal:model.targetTotal,snapshot:model.snapshot,
+    groups:model.list.map(g=>({reportedHash:g.hash,review:titles[g.category],reasons:g.reasons,sharedProjectedPath:g.shared,appearsInBothSources:g.both,targetMatch:g.other,
+      sources:g.entries.map(x=>({client:x.client,name:x.name,sourceRoot:x.sourceRoot,proposedParent:x.root,fileCount:x.files.length,resumeEvidence:x.resume}))}))};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+  const link=el('a');link.href=url;link.download='TorrentNG-inventory-review.json';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+};
+</script>
+</body>
+</html>
