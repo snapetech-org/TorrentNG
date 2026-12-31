@@ -6,7 +6,7 @@ use anyhow::ensure;
 
 const LOCKED: &str = "seed-only migration is protected; use the ownership coordinator";
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
     hash: String,
@@ -18,7 +18,7 @@ struct Registration {
 }
 
 #[derive(Default)]
-pub(super) struct SeedStage(HashMap<String, TorrentMeta>);
+pub(super) struct SeedStage(HashMap<String, TorrentMeta>, Vec<Registration>, Vec<u8>);
 
 impl SeedStage {
     fn contains(&self, hash: &str) -> bool {
@@ -33,14 +33,26 @@ impl SeedStage {
         }
     }
 
+    fn extends(&self, previous: &Self) -> bool {
+        previous.1.iter().all(|old| self.1.contains(old))
+    }
+
+    #[cfg(test)]
     fn load(dir: &Path) -> anyhow::Result<(Self, Vec<TorrentEntry>)> {
+        Ok(Self::changed(dir, &[])?.unwrap())
+    }
+
+    fn changed(dir: &Path, previous: &[u8]) -> anyhow::Result<Option<(Self, Vec<TorrentEntry>)>> {
         let index = rt_storage::read_file_no_follow_limited(&dir.join("index.json"), 1024 * 1024)?;
+        if !previous.is_empty() && index == previous {
+            return Ok(None);
+        }
         let records: Vec<Registration> = serde_json::from_slice(&index)?;
         ensure!(records.len() <= 256, "oversized migration stage");
         let mut catalog = Self::default();
         let mut entries = Vec::new();
         let mut budget = 32usize * 1024 * 1024;
-        for r in records {
+        for r in &records {
             ensure!(
                 r.hash.len() == 40 && r.hash.bytes().all(|b| b.is_ascii_hexdigit()),
                 "invalid stage identity"
@@ -84,15 +96,17 @@ impl SeedStage {
             entry.total_length = r.bytes;
             entry.amount_left = 0;
             entry.added_at = r.checked;
-            entry.category = Some(r.category);
+            entry.category = Some(r.category.clone());
             entry.tags = vec!["seed_only".into(), "staged".into()];
             ensure!(
-                catalog.0.insert(r.hash, meta).is_none(),
+                catalog.0.insert(r.hash.clone(), meta).is_none(),
                 "duplicate migration entry"
             );
             entries.push(entry);
         }
-        Ok((catalog, entries))
+        catalog.1 = records;
+        catalog.2 = index;
+        Ok(Some((catalog, entries)))
     }
 
     // Reject before any task, storage plan, job or tracker request can start.
@@ -195,8 +209,18 @@ impl Engine {
         let Some(dir) = std::env::var_os("TNG_SEED_STAGE") else {
             return Ok(());
         };
-        let (stage, entries) =
-            tokio::task::spawn_blocking(move || SeedStage::load(Path::new(&dir))).await??;
+        let previous = self.seed_stage.2.clone();
+        let Some((stage, mut entries)) =
+            tokio::task::spawn_blocking(move || SeedStage::changed(Path::new(&dir), &previous))
+                .await??
+        else {
+            return Ok(());
+        };
+        ensure!(
+            stage.extends(&self.seed_stage),
+            "existing seed registration changed"
+        );
+        entries.retain(|entry| !self.seed_stage.contains(&entry.info_hash));
         let mut registry = self.registry.write().await;
         for entry in &entries {
             ensure!(
@@ -219,6 +243,16 @@ struct Lease {
     active: HashMap<String, u64>,
 }
 
+fn projected_state(hash: &str, lease: Option<&Lease>, checking: Option<&Lease>) -> TorrentState {
+    if lease.is_some_and(|l| l.active.contains_key(hash)) {
+        TorrentState::Seeding
+    } else if lease.is_some() && checking.is_some_and(|l| l.active.contains_key(hash)) {
+        TorrentState::Checking
+    } else {
+        TorrentState::Paused
+    }
+}
+
 fn read_lease(path: &Path, now: i64) -> Option<Lease> {
     let bytes = rt_storage::read_file_no_follow_limited(path, 65536).ok()?;
     let lease: Lease = serde_json::from_slice(&bytes).ok()?;
@@ -226,26 +260,30 @@ fn read_lease(path: &Path, now: i64) -> Option<Lease> {
 }
 
 impl Engine {
-    pub(super) async fn refresh_seed_status(&self) {
+    pub(super) async fn refresh_seed_status(&mut self) {
+        if let Err(error) = self.restore_seed_stage().await {
+            warn!(%error, "Rejected seed catalog update");
+        }
         if self.seed_stage.0.is_empty() {
             return;
         }
         let Some(path) = std::env::var_os("TNG_SEED_STATUS") else {
             return;
         };
-        let lease =
-            tokio::task::spawn_blocking(move || read_lease(Path::new(&path), unix_now_i64()))
-                .await
-                .ok()
-                .flatten();
+        let (lease, checking) = tokio::task::spawn_blocking(move || {
+            let now = unix_now_i64();
+            let path = Path::new(&path);
+            (
+                read_lease(path, now),
+                read_lease(&path.with_file_name("checking.json"), now),
+            )
+        })
+        .await
+        .unwrap_or_default();
         let mut registry = self.registry.write().await;
         for hash in self.seed_stage.0.keys() {
             let uploaded = lease.as_ref().and_then(|l| l.active.get(hash)).copied();
-            let state = if uploaded.is_some() {
-                TorrentState::Seeding
-            } else {
-                TorrentState::Paused
-            };
+            let state = projected_state(hash, lease.as_ref(), checking.as_ref());
             let Some(before) = registry.get(hash) else {
                 continue;
             };
@@ -260,6 +298,8 @@ impl Engine {
                     "seed_only".into(),
                     if uploaded.is_some() {
                         "migrated".into()
+                    } else if entry.state == TorrentState::Checking {
+                        "checking".into()
                     } else {
                         "staged".into()
                     },
@@ -310,6 +350,42 @@ mod tests {
         assert!(rx.try_recv().unwrap().is_err());
         std::fs::write(dir.path().join(format!("{id}.torrent")), b"changed").unwrap();
         assert!(SeedStage::load(dir.path()).is_err());
+    }
+
+    #[test]
+    fn catalog_is_append_only_and_checks_are_distinct_from_seeding() {
+        let (dir, id) = fixture();
+        let (stage, _) = SeedStage::load(dir.path()).unwrap();
+        assert!(SeedStage::changed(dir.path(), &stage.2).unwrap().is_none());
+        assert!(stage.extends(&SeedStage::default()));
+        assert!(!SeedStage::default().extends(&stage));
+        let (mut altered, _) = SeedStage::load(dir.path()).unwrap();
+        altered.1[0].bytes += 1;
+        assert!(!altered.extends(&stage));
+        let idle = Lease {
+            at: 0,
+            active: HashMap::new(),
+        };
+        let live = Lease {
+            at: 0,
+            active: HashMap::from([(id.clone(), 0)]),
+        };
+        assert_eq!(
+            projected_state(&id, Some(&idle), Some(&live)),
+            TorrentState::Checking
+        );
+        assert_eq!(
+            projected_state(&id, Some(&live), Some(&live)),
+            TorrentState::Seeding
+        );
+        assert_eq!(
+            projected_state(&id, None, Some(&live)),
+            TorrentState::Paused
+        );
+        assert_eq!(
+            projected_state(&id, Some(&idle), None),
+            TorrentState::Paused
+        );
     }
 
     #[test]
