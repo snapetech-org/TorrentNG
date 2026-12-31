@@ -14,6 +14,7 @@ pub mod io_class;
 #[cfg(all(target_os = "linux", feature = "seed-mmap"))]
 pub mod mapped_upload;
 mod open;
+pub mod payload;
 pub mod plan;
 pub mod runtime;
 pub mod scheduler;

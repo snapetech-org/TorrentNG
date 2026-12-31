@@ -14,6 +14,7 @@ seed-diagnostics = []
 thiserror.workspace = true
 tracing.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "sync", "rt"] }
 bytes.workspace = true
 sha1.workspace = true

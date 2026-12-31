@@ -2335,6 +2335,7 @@ pub(crate) struct TorrentTask {
     /// Durable state captured when a dormant task is promoted. Most dormant
     /// tasks stage through `Paused`, but an `Error` task must remain `Error`
     /// until an explicit resume/recheck command can move it to `Checking`.
+    integrity_strikes: u8,
     initial_state: TorrentState,
     max_peers: usize,
     torrent_max_peers: Option<usize>,
@@ -2377,6 +2378,22 @@ impl TorrentTask {
     }
 
     /// Share the engine's crash-safety runtime with this task.
+    pub(crate) fn bind_payload(&mut self, session: &std::path::Path) {
+        use rt_storage::payload::PayloadGuard;
+        let files = self
+            .meta
+            .files
+            .iter()
+            .filter(|f| !f.pad)
+            .map(|f| f.path.resolve(&self.save_root));
+        let guard = PayloadGuard::open(session, &self.info_hash_hex, &self.save_root, files)
+            .unwrap_or_else(|error| {
+                warn!(torrent=%self.info_hash_hex,%error,"blocking changed or unavailable payload");
+                PayloadGuard::blocked(session, &self.info_hash_hex)
+            });
+        self.storage.payload = Some(Arc::new(guard));
+    }
+
     pub(crate) fn attach_crash_safety(&mut self, runtime: Arc<CrashSafetyRuntime>) {
         self.crash_safety = runtime;
     }
@@ -2699,6 +2716,7 @@ impl TorrentTask {
                 TorrentState::Stopped => Some(TorrentState::Stopped),
                 _ => None,
             },
+            integrity_strikes: 0,
             initial_state,
             max_peers,
             torrent_max_peers: None,
@@ -2902,6 +2920,17 @@ impl TorrentTask {
                             }
                         }
                         TorrentCmd::Resume { reply } => {
+                            if self.picker.is_complete() && self.storage.payload_trusted() && self.initial_state != TorrentState::Checking {
+                                let result=if self.paused {
+                                    self.paused=false;
+                                    self.restart_tracker_session();
+                                    let saved=self.set_state_checked(TorrentState::Seeding).await;
+                                    if saved.is_err(){self.paused=true; self.cancel_tracker_announces();}
+                                    saved
+                                } else {self.set_state_checked(TorrentState::Seeding).await};
+                                if let Some(reply)=reply {let _=reply.send(result);}
+                                continue;
+                            }
                             let result = self.prepare_resume().await;
                             if let Some(reply) = reply {
                                 // Do not make API callers wait for a full
@@ -2984,6 +3013,7 @@ impl TorrentTask {
                         } => {
                             if let Some(new_root) = new_save_root {
                                 self.save_root = new_root.clone();
+                                let session = self.storage.payload.as_ref().map(|p|p.session());
                                 self.storage = MountScheduler::new_for_path(
                                     StorageRootId::new(),
                                     &new_root,
@@ -2994,6 +3024,7 @@ impl TorrentTask {
                                         ..Default::default()
                                     },
                                 );
+                                if let Some(dir)=session {self.bind_payload(&dir);}
                                 // Any file-prepared bookkeeping refers to
                                 // handles/allocations at the old path; the
                                 // files now live at a verified-identical
@@ -4264,6 +4295,7 @@ impl TorrentTask {
     }
 
     async fn prepare_resume(&mut self) -> Result<(), String> {
+        self.integrity_strikes = 0;
         let was_paused = self.paused;
         self.paused = false;
         self.restart_tracker_session();
@@ -4617,7 +4649,20 @@ impl TorrentTask {
         .await;
         self.save_fastresume(subset.is_none()).await;
 
-        let final_state = if self.paused {
+        let unsafe_payload = if self.picker.is_complete() {
+            self.storage.checkpoint_payload(true).is_err()
+        } else {
+            !self.storage.payload_writable()
+        };
+        let final_state = if unsafe_payload {
+            self.paused = true;
+            self.cancel_tracker_announces();
+            self.recheck_restore_state = Some(TorrentState::Paused);
+            if let Some(mut entry) = self.registry.write().await.get_mut(&self.info_hash_hex) {
+                entry.error_message=Some("Existing payload missing, changed or incomplete. Repair is disabled. Check the mount and original files before rechecking.".into());
+            }
+            TorrentState::Error
+        } else if self.paused {
             if let Some(restore_state) = self.recheck_restore_state {
                 // A recheck requested for a paused or stopped torrent must
                 // not silently start it. Dormant tasks are also constructed
@@ -4888,6 +4933,7 @@ impl TorrentTask {
                 }) => {
                     if let Some(new_root) = new_save_root {
                         self.save_root = new_root.clone();
+                        let session = self.storage.payload.as_ref().map(|p| p.session());
                         self.storage = MountScheduler::new_for_path(
                             StorageRootId::new(),
                             &new_root,
@@ -4898,6 +4944,9 @@ impl TorrentTask {
                                 ..Default::default()
                             },
                         );
+                        if let Some(dir) = session {
+                            self.bind_payload(&dir);
+                        }
                         lock_prepared_files(&self.prepared_files).clear();
                     }
                     self.paused = resume_paused;
@@ -4916,6 +4965,10 @@ impl TorrentTask {
     }
 
     async fn restore_fastresume(&mut self) -> bool {
+        // A saved bitmap is usable only for the generation that passed verification.
+        if self.storage.payload.is_some() && !self.storage.payload_trusted() {
+            return false;
+        }
         let mut state = match self.fastresume.load(&self.info_hash_hex) {
             Ok(state) => state,
             Err(rt_fastresume::FastresumeError::NotFound) => {
@@ -5922,6 +5975,12 @@ impl TorrentTask {
     }
 
     async fn finish_completion(&mut self) {
+        if self.storage.checkpoint_payload(true).is_err() {
+            self.paused = true;
+            self.cancel_tracker_announces();
+            let _ = self.set_state_checked(TorrentState::Error).await;
+            return;
+        }
         if let Some(gate) = self.completion_gate.take() {
             let attempts = gate.attempts;
             let waited_ms = gate.started.elapsed().as_millis() as u64;
@@ -6322,6 +6381,12 @@ impl TorrentTask {
         state.durability.last_data_write_unix = self
             .last_data_write_unix
             .load(std::sync::atomic::Ordering::Relaxed);
+        // Only files exclusively created by this task can retain a partial grant.
+        if !self.picker.is_complete() && self.storage.payload_writable() {
+            if let Err(error) = self.storage.checkpoint_payload(false) {
+                warn!(%error,"could not preserve partial download ownership");
+            }
+        }
         state.file_hints = collect_file_hints(&self.save_root, &self.meta);
         if full_verify {
             state.last_full_verify = SystemTime::now()

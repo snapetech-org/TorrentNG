@@ -1491,6 +1491,20 @@ impl TorrentTask {
         }
     }
 
+    async fn hold_transfer(&mut self, reason: String) {
+        if self.paused {
+            return;
+        }
+        self.paused = true;
+        self.recheck_restore_state = Some(TorrentState::Paused);
+        self.cancel_tracker_announces();
+        if let Some(mut entry) = self.registry.write().await.get_mut(&self.info_hash_hex) {
+            entry.error_message = Some(reason);
+        }
+        let _ = self.set_state_checked(TorrentState::Error).await;
+        self.save_fastresume(false).await;
+    }
+
     pub(super) async fn handle_transfer_completion(&mut self, completion: TransferCompletion) {
         match completion {
             TransferCompletion::BlockWritten {
@@ -1534,6 +1548,9 @@ impl TorrentTask {
                 };
                 let succeeded = result.is_ok();
                 let error = result.err();
+                let failure = error
+                    .as_ref()
+                    .map(|error| format!("Download stopped on disk write failure: {error}"));
                 work.writes_in_flight = work.writes_in_flight.saturating_sub(1);
                 if let Some(error) = error {
                     work.failed = true;
@@ -1579,6 +1596,9 @@ impl TorrentTask {
                     self.pending_transfer_pieces.remove(&piece);
                 }
 
+                if let Some(message) = failure {
+                    self.hold_transfer(message).await;
+                }
                 if failed_after_drain {
                     self.fail_piece_transfer(piece);
                 } else {
@@ -1628,11 +1648,19 @@ impl TorrentTask {
                         false
                     }
                     VerifyResult::Valid => {
+                        self.integrity_strikes = 0;
                         self.finish_verified_piece(piece).await;
                         false
                     }
                     VerifyResult::Invalid => {
                         warn!(piece, torrent = %self.info_hash_hex, "piece verification failed");
+                        self.integrity_strikes = self.integrity_strikes.saturating_add(1);
+                        if self.integrity_strikes >= 3 {
+                            self.hold_transfer(
+                                "Repeated invalid pieces. Check sources before resuming.".into(),
+                            )
+                            .await;
+                        }
                         self.fail_piece_transfer(piece);
                         true
                     }
@@ -1685,6 +1713,7 @@ impl TorrentTask {
                 match result {
                     Ok(()) => {
                         self.note_data_write();
+                        self.integrity_strikes = 0;
                         self.finish_verified_piece(piece).await;
                         if !self.picker.is_complete() {
                             self.persist_progress_throttled(false).await;
@@ -1700,6 +1729,10 @@ impl TorrentTask {
                             error = %error,
                             "completed piece write failed"
                         );
+                        self.hold_transfer(format!(
+                            "Download stopped on disk write failure: {error}"
+                        ))
+                        .await;
                         self.fail_piece_transfer(piece);
                         self.persist_progress_throttled(false).await;
                     }

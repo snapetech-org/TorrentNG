@@ -837,9 +837,11 @@ impl MountScheduler {
         priority: IoRequestPriority,
         reused_regions: bool,
     ) -> Result<(StorageRead, bool), StorageError> {
+        self.check_peer_payload(path)?;
         let (data, missed) = self
             .read_scatter_inner(path, offsets, block_len, priority, reused_regions, false)
             .await?;
+        self.check_peer_payload(path)?;
         let PeerScatter::Single(data) = data else {
             unreachable!("contiguous scatter requested")
         };
@@ -856,6 +858,7 @@ impl MountScheduler {
         priority: IoRequestPriority,
         reused_regions: bool,
     ) -> Result<(PeerScatter<bytes::Bytes>, bool), StorageError> {
+        self.check_peer_payload(path)?;
         let (data, missed) = self
             .read_scatter_inner(
                 path,
@@ -866,6 +869,7 @@ impl MountScheduler {
                 self.pair_scatter_frames,
             )
             .await?;
+        self.check_peer_payload(path)?;
         Ok((data.map_single(StorageRead::into_bytes), missed))
     }
 
@@ -1106,7 +1110,8 @@ impl MountScheduler {
         block_len: usize,
         priority: IoRequestPriority,
     ) -> Option<Box<RetainedPeerGroup>> {
-        if !self.warm_read.retained()
+        if self.payload.is_some()
+            || !self.warm_read.retained()
             || priority.is_urgent()
             || !path.is_absolute()
             || !(2..=self.peer_scatter_limit()).contains(&offsets.len())

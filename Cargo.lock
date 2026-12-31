@@ -1907,6 +1907,7 @@ dependencies = [
  "rt-path",
  "rt-piece-map",
  "serde",
+ "serde_json",
  "sha1 0.11.0",
  "tempfile",
  "thiserror 2.0.20",

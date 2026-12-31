@@ -1228,6 +1228,7 @@ impl FileSyncFenceRegistry {
 /// Per-mount I/O scheduler.
 #[derive(Debug, Clone)]
 pub struct MountScheduler {
+    pub payload: Option<Arc<crate::payload::PayloadGuard>>,
     peer_scatter_limit: scatter::Limit,
     pair_scatter_frames: bool,
     #[cfg(target_os = "linux")]
@@ -4284,6 +4285,7 @@ impl MountScheduler {
         MountScheduler {
             pair_scatter_frames: std::env::var("TNG_STORAGE_SCATTER_FRAMES").as_deref()
                 == Ok("pair"),
+            payload: None,
             peer_scatter_limit: scatter::limit(
                 &profile,
                 topology.as_ref(),
@@ -4362,6 +4364,24 @@ impl MountScheduler {
         self.storage_root
     }
 
+    pub fn payload_writable(&self) -> bool {
+        self.payload.as_ref().is_none_or(|p| p.writable())
+    }
+    pub fn payload_trusted(&self) -> bool {
+        self.payload.as_ref().is_some_and(|p| p.trusted())
+    }
+    pub fn checkpoint_payload(&self, complete: bool) -> std::io::Result<()> {
+        if let Some(p) = &self.payload {
+            p.checkpoint(complete)?;
+        }
+        Ok(())
+    }
+    fn check_peer_payload(&self, path: &Path) -> Result<(), StorageError> {
+        if let Some(p) = &self.payload {
+            p.check_read(path)?;
+        }
+        Ok(())
+    }
     pub fn io_config(&self) -> &StorageIoConfig {
         &self.io_config
     }
@@ -5062,7 +5082,10 @@ impl MountScheduler {
         len: usize,
         priority: IoRequestPriority,
     ) -> Result<Option<crate::mapped_upload::MappedUploadRead>, StorageError> {
-        if !crate::mapped_upload::enabled() || !self.disk_backend.uses_pread_workers() {
+        if self.payload.is_some()
+            || !crate::mapped_upload::enabled()
+            || !self.disk_backend.uses_pread_workers()
+        {
             return Ok(None);
         }
         checked_file_range_end(path, offset, len as u64)?;
@@ -5136,6 +5159,26 @@ impl MountScheduler {
     }
 
     pub async fn read_owned_at_with_priority(
+        &self,
+        class: IoClass,
+        path: &Path,
+        offset: u64,
+        len: usize,
+        priority: IoRequestPriority,
+    ) -> Result<StorageRead, StorageError> {
+        if class == IoClass::PeerRead {
+            self.check_peer_payload(path)?;
+        }
+        let data = self
+            .read_owned_at_inner(class, path, offset, len, priority)
+            .await?;
+        if class == IoClass::PeerRead {
+            self.check_peer_payload(path)?;
+        }
+        Ok(data)
+    }
+
+    async fn read_owned_at_inner(
         &self,
         class: IoClass,
         path: &Path,
@@ -5605,7 +5648,7 @@ impl MountScheduler {
         let key = normalized_key(path);
         let strict = self.io_config.durability_mode == DurabilityMode::Strict;
         let file_sync_fence = self.file_sync_fences.for_path(&key);
-        let file_write_guard = if strict {
+        let file_write_guard = if strict || self.payload.is_some() {
             FileFenceGuard::Exclusive {
                 _guard: Arc::clone(&file_sync_fence.gate).write_owned().await,
             }
@@ -5632,13 +5675,14 @@ impl MountScheduler {
         // invalidation; the epoch check in `peer_read_cache_store` prevents it
         // from repopulating the cache after the second one.
         peer_read_cache_invalidate(&peer_read_cache, &peer_read_cache_epoch, &key);
+        let allow_create = create && self.payload.is_none();
         let (file, mut submission) = match self
             .io_pool
             .run({
                 let pool = pool.clone();
                 let key = key.clone();
                 move || {
-                    pool.get_or_open(&key, OpenMode::Write, create)
+                    pool.get_or_open(&key, OpenMode::Write, allow_create)
                         .map(|file| (file, submission))
                 }
             })
@@ -5653,6 +5697,10 @@ impl MountScheduler {
             }
         };
         let file_identity = current_file_identity(&key, file.as_ref(), "payload_write")?;
+        if let Some(p) = &self.payload {
+            p.check_writer(&key, &file, false)
+                .map_err(|e| StorageError::io(key.display().to_string(), e))?;
+        }
         let written = data.len();
         submission.retain_file(Arc::clone(&file));
         submission.retain_payload(data.clone());
@@ -5698,6 +5746,10 @@ impl MountScheduler {
             };
         current_file_identity(&key, file.as_ref(), "payload_write")?;
         submission.release_payload();
+        if let Some(p) = &self.payload {
+            p.check_writer(&key, &file, true)
+                .map_err(|e| StorageError::io(key.display().to_string(), e))?;
+        }
         let submission = if strict {
             let sync_started = Instant::now();
             let strict_sync_guard = match file_write_guard {
@@ -5751,6 +5803,15 @@ impl MountScheduler {
         len: u64,
         mode: PreallocationMode,
     ) -> Result<(), StorageError> {
+        let payload = self.payload.clone();
+        if !self.payload_writable() {
+            if len == 0 && crate::metadata_no_follow(path).is_ok_and(|m| m.len() == 0) {
+                return Ok(());
+            }
+            return Err(StorageError::PermissionDenied {
+                path: path.display().to_string(),
+            });
+        }
         let write_admission_guard = Arc::clone(&self.write_admission_gate).read_owned().await;
         let pool = self.file_pool.clone();
         let dirty_paths = self.dirty_paths.clone();
@@ -5770,8 +5831,15 @@ impl MountScheduler {
                 create_dir_all_no_follow(parent)
                     .map_err(|e| StorageError::io(parent.display().to_string(), e))?;
             }
-            let file = pool.get_or_open(&key, OpenMode::Write, true)?;
+            if let Some(p) = &payload {
+                p.claim(&key).map_err(|e| StorageError::io(&path_str, e))?;
+            }
+            let file = pool.get_or_open(&key, OpenMode::Write, payload.is_none())?;
             let identity = current_file_identity(&key, file.as_ref(), "prepare_file")?;
+            if let Some(p) = &payload {
+                p.check_writer(&key, &file, false)
+                    .map_err(|e| StorageError::io(&path_str, e))?;
+            }
             if mode != PreallocationMode::Off {
                 let file_sequence = fence_for_job.issue_write_sequence();
                 let _write_watermark = next_saturating_sequence(&write_sequence);
@@ -5840,6 +5908,10 @@ impl MountScheduler {
                 }
             }
             current_file_identity(&key, file.as_ref(), "prepare_file")?;
+            if let Some(p) = &payload {
+                p.check_writer(&key, &file, true)
+                    .map_err(|e| StorageError::io(&path_str, e))?;
+            }
             Ok(())
         })
         .await

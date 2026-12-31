@@ -214,6 +214,13 @@ impl Engine {
             .incomplete_path(save, &info_hash_hex, Some(meta.name()))
             .await?;
 
+        register_payload(
+            &self.config.daemon.session_dir,
+            &info_hash_hex,
+            &save,
+            &meta,
+        )
+        .await?;
         // Register in session
         {
             let mut reg = self.registry.write().await;
@@ -806,6 +813,7 @@ impl Engine {
             return Err(error);
         }
 
+        register_payload(&self.config.daemon.session_dir, info_hash_hex, &save, &meta).await?;
         let transition_error = {
             let mut reg = self.registry.write().await;
             let mut entry = reg
@@ -1038,6 +1046,7 @@ impl Engine {
             task.attach_hybrid_v2_metadata(hybrid_meta);
         }
         task.attach_torrent_metadata_memory_lease(torrent_metadata_memory_lease);
+        task.bind_payload(&self.config.daemon.session_dir);
         task.attach_crash_safety(Arc::clone(&self.services.crash_safety));
         let guard = self.runtime.task_exits.guard(&info_hash_hex);
         let handle = spawn_supervised(guard, task.run());
@@ -1342,6 +1351,7 @@ impl Engine {
             Some(torrent_metadata_memory_lease),
         )
         .await;
+        task.bind_payload(&self.config.daemon.session_dir);
         task.attach_crash_safety(Arc::clone(&self.services.crash_safety));
         let guard = self.runtime.task_exits.guard(&info_hash_hex);
         let handle = spawn_supervised(guard, task.run());
@@ -1410,6 +1420,7 @@ impl Engine {
             task.attach_hybrid_v2_metadata(hybrid_meta);
         }
         task.attach_torrent_metadata_memory_lease(torrent_metadata_memory_lease);
+        task.bind_payload(&self.config.daemon.session_dir);
         task.attach_crash_safety(Arc::clone(&self.services.crash_safety));
         self.install_torrent_actor(info_hash_hex, cmd_tx, initial_state, task.run())
     }
@@ -1451,6 +1462,7 @@ impl Engine {
             Some(torrent_metadata_memory_lease),
         )
         .await;
+        task.bind_payload(&self.config.daemon.session_dir);
         task.attach_crash_safety(Arc::clone(&self.services.crash_safety));
         self.install_torrent_actor(info_hash_hex, cmd_tx, initial_state, task.run())
     }
@@ -2139,6 +2151,17 @@ impl Engine {
                 .await?;
             let v2_only = info_hash.len() == 64;
             let file_entries = file_entries_from_rows(&file_rows)?;
+            if !file_entries.is_empty() {
+                rt_storage::payload::PayloadGuard::may_delete(
+                    &self.config.daemon.session_dir,
+                    info_hash,
+                    &save_path,
+                    file_entries
+                        .iter()
+                        .map(|(file, _)| file.resolve(&save_path)),
+                )
+                .map_err(|e| format!("protected payload: {e}"))?;
+            }
             if file_entries.is_empty()
                 && self
                     .metadata_placeholder_row_checked(info_hash)
@@ -3335,4 +3358,25 @@ impl Engine {
         let v2_matches = registry.find_v2_wire_hash_matches(&presented);
         resolve_incoming_peer_hash_candidates(&presented, exact_match, &v2_matches)
     }
+}
+
+async fn register_payload(
+    session: &Path,
+    hash: &str,
+    save: &Path,
+    meta: &TorrentMeta,
+) -> CmdResult<()> {
+    let paths = meta_file_rows(hash, meta)
+        .into_iter()
+        .map(|f| save.join(f.path))
+        .collect::<Vec<_>>();
+    let session = session.to_owned();
+    let hash = hash.to_owned();
+    let root = save.to_owned();
+    tokio::task::spawn_blocking(move || {
+        rt_storage::payload::PayloadGuard::register(&session, &hash, &root, paths.into_iter())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("cannot establish payload ownership: {e}"))
 }

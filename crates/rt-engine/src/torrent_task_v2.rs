@@ -2237,6 +2237,22 @@ impl V2TorrentTask {
     }
 
     /// Share the engine's crash-safety runtime with this task.
+    pub(crate) fn bind_payload(&mut self, session: &std::path::Path) {
+        use rt_storage::payload::PayloadGuard;
+        let files = self
+            .meta
+            .files
+            .iter()
+            .filter(|f| !f.pad)
+            .map(|f| f.path.resolve(&self.save_root));
+        let guard = PayloadGuard::open(session, &self.info_hash_hex, &self.save_root, files)
+            .unwrap_or_else(|error| {
+                warn!(torrent=%self.info_hash_hex,%error,"blocking changed or unavailable payload");
+                PayloadGuard::blocked(session, &self.info_hash_hex)
+            });
+        self.storage.payload = Some(Arc::new(guard));
+    }
+
     pub(crate) fn attach_crash_safety(&mut self, runtime: Arc<CrashSafetyRuntime>) {
         self.crash_safety = runtime;
     }
@@ -2616,7 +2632,20 @@ impl V2TorrentTask {
         *self.local_have.write().await = Arc::new(new_have);
         self.notify_local_have_changed();
 
-        let startup_state = if self.paused {
+        let hold = if self.is_complete().await {
+            self.storage.checkpoint_payload(true).is_err()
+        } else {
+            !self.storage.payload_writable()
+        };
+        let startup_state = if hold {
+            self.paused = true;
+            if let Some(mut entry) = self.registry.write().await.get_mut(&self.info_hash_hex) {
+                entry.error_message = Some(
+                    "Existing payload failed verification. Automatic repair is disabled.".into(),
+                );
+            }
+            TorrentState::Error
+        } else if self.paused {
             match self.initial_state {
                 TorrentState::Error => TorrentState::Error,
                 TorrentState::Queued => TorrentState::Queued,
@@ -3464,6 +3493,15 @@ impl V2TorrentTask {
                     );
                 }
                 if storage_failed {
+                    self.paused = true;
+                    if let Some(mut entry) =
+                        self.registry.write().await.get_mut(&self.info_hash_hex)
+                    {
+                        entry.error_message = Some(
+                            "Storage write failed. Check the destination before resuming.".into(),
+                        );
+                    }
+                    let _ = self.persist_runtime(Some(TorrentState::Error)).await;
                     webseed.piece_seed_indexes.remove(&piece);
                 }
                 fail_v2_discarded_piece_if_idle(
@@ -3631,6 +3669,7 @@ impl V2TorrentTask {
                         prepared.clear();
                     }
                     self.prepared_file_locks.lock().await.clear();
+                    let session = self.storage.payload.as_ref().map(|p| p.session());
                     self.storage = MountScheduler::new_for_path(
                         StorageRootId::new(),
                         &new_root,
@@ -3641,6 +3680,9 @@ impl V2TorrentTask {
                             ..Default::default()
                         },
                     );
+                    if let Some(dir) = session {
+                        self.bind_payload(&dir);
+                    }
                 }
                 if resume_paused {
                     let _ = reply.send(Ok(()));
@@ -4557,7 +4599,20 @@ impl V2TorrentTask {
         self.sync_v2_candidate_availability(&new_have);
         *self.local_have.write().await = Arc::new(new_have);
         self.notify_local_have_changed();
-        let target = if self.paused {
+        let hold = if self.is_complete().await {
+            self.storage.checkpoint_payload(true).is_err()
+        } else {
+            !self.storage.payload_writable()
+        };
+        let target = if hold {
+            self.paused = true;
+            if let Some(mut entry) = self.registry.write().await.get_mut(&self.info_hash_hex) {
+                entry.error_message = Some(
+                    "Existing payload failed verification. Automatic repair is disabled.".into(),
+                );
+            }
+            TorrentState::Error
+        } else if self.paused {
             TorrentState::Paused
         } else if self.is_complete().await {
             TorrentState::Seeding
