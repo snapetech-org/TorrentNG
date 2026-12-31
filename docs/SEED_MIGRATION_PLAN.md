@@ -278,3 +278,33 @@ Both clients must respect the ownership record on restart.
 Budget two full reads per swarm plus extra engine checks. Estimate each
 pass from logical bytes divided by the sustained verification rate. The old
 owner can seed during preflight. Only the current handoff needs downtime.
+
+## Protected batch registrations
+
+On Linux the local supervisor in `scripts/seed_control/batch.py` accepts
+explicit per-hash orders from a private directory. Each order binds the
+payload parent, metainfo digest, verification time and operation ID. The
+host supplies the source adapter, tracker allowlist and network profile.
+It runs one handoff at a time, with a shared TCP listener for the workers.
+No worker can serve a peer without a live source check, tracker acceptance
+and a current file generation. Only committed operations resume on startup.
+A brief loss of the native database revokes the lease while the controller
+retries the read. Persistent failures require operator review.
+
+The Linux worker can reconcile a frozen registration only if it was committed
+immediately before the freeze. The operator must first check actual ownership
+and authorize that exact operation with a file named `reconcile-OPERATION`
+in the private state directory. On supervisor startup the marker is consumed.
+The worker checks both clients and the target, validates the registration
+receipt and rehashes the full payload before accepting the old proof. A
+mid-transfer freeze or changed data cannot use this path.
+
+For native API and WebUI reporting, mount a trusted, read-only copy of the
+committed registration catalog. Set `TNG_SEED_STAGE` to its directory and
+`TNG_SEED_STATUS` to the supervisor's read-only active.json path. Keep the
+ownership journal and actual payload outside the WebUI container. The daemon
+loads index.json and digest-checked original torrent files at startup.
+Registrations without fresh upload authority display as paused. These entries
+have no download scheduler and the regular transfer controls reject changes.
+Their source registrations must remain stopped. The supervisor retains
+control of tracker renewal and payload service independently of the UI.

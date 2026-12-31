@@ -157,6 +157,7 @@ fn interrupted_handoff_keeps_reservations_and_rolls_back_only_owned_metadata() {
         .unwrap();
     let frozen = j.advance(&e, O::Unknown).unwrap();
     assert_eq!(frozen.phase, Phase::Frozen);
+    assert!(j.advance(&frozen, O::Reconciled(&proof)).is_err());
     assert!(j.reserve("third".into(), proof, vec![owner], true).is_err());
 }
 

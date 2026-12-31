@@ -122,18 +122,28 @@ impl SeedOnly {
     pub fn restore_committed(mut journal: Journal, operation: &str) -> Result<Self> {
         let entry = journal.load(operation).map_err(journal_error)?;
         ensure!(
-            entry.phase == Phase::Committed,
+            matches!(entry.phase, Phase::Committed | Phase::Frozen),
             "operation needs reconciliation"
         );
         let (meta, root) = journal.registration(&entry).map_err(journal_error)?;
         let geometry = Geometry::new(&meta)?;
-        if !verify(&meta, &root).is_ok_and(|proof| proof == entry.proof) {
-            journal
-                .advance(&entry, Observation::Failed)
-                .map_err(journal_error)?;
+        let proof = verify(&meta, &root);
+        let Some(proof) = proof.ok().filter(|p| *p == entry.proof) else {
+            if entry.phase == Phase::Committed {
+                journal
+                    .advance(&entry, Observation::Failed)
+                    .map_err(journal_error)?;
+            }
             return Err(anyhow!("restart verification failed"));
-        }
-        Ok(Self::verified(journal, entry, geometry, root))
+        };
+        let restored = if entry.phase == Phase::Frozen {
+            journal
+                .advance(&entry, Observation::Reconciled(&proof))
+                .map_err(journal_error)?
+        } else {
+            entry
+        };
+        Ok(Self::verified(journal, restored, geometry, root))
     }
 
     pub fn check_payload(&mut self) -> Result<()> {

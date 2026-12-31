@@ -114,7 +114,14 @@ fn immutable_upload_and_late_corruption() {
             .unwrap();
         assert_eq!(complete.phase, Phase::Committed);
         assert!(SeedOnly::recheck(Journal::open(&db).unwrap(), kind).is_err());
-        active.push((kind, j, actor));
+        let frozen = j.advance(&complete, O::Unknown).unwrap();
+        assert_eq!(frozen.phase, Phase::Frozen);
+        assert!(actor.respond(&request).is_err());
+        drop(actor);
+        let mut recovered = SeedOnly::restore_committed(Journal::open(&db).unwrap(), kind).unwrap();
+        assert_eq!(j.load(kind).unwrap().phase, Phase::Committed);
+        assert!(recovered.respond(&request).is_ok());
+        active.push((kind, j, recovered));
     }
     fs::write("/control/ready", b"ready").unwrap();
     for _ in 0..300 {

@@ -50,6 +50,7 @@ pub struct Entry {
 }
 
 pub enum Observation<'a> {
+    Reconciled(&'a Proof),
     ExclusiveSource,
     AllStoppedAndDrained,
     TargetAbsent,
@@ -116,6 +117,11 @@ impl Entry {
                 Restore
             }
             (Restore, Observation::OriginalRestored) => Restored,
+            (Frozen, Observation::Reconciled(proof))
+                if self.receipt.is_some() && proof == &self.proof =>
+            {
+                Committed
+            }
             (Frozen | Restored, _) => return Err(invalid("terminal state")),
             (_, Observation::Unknown) => Frozen,
             _ => return Err(invalid("invalid transition or ownership evidence")),
@@ -347,6 +353,16 @@ impl Journal {
         let persisted: Entry = serde_json::from_str(&current)?;
         if *entry != persisted {
             return Err(invalid("stale worker").into());
+        }
+        if matches!(event, Observation::Reconciled(_)) {
+            let prior: String = tx.query_row(
+                "SELECT phase FROM history WHERE operation=?1 AND revision=?2",
+                params![entry.operation, entry.revision - 1],
+                |r| r.get(0),
+            )?;
+            if prior != "Committed" {
+                return Err(invalid("interrupted handoff needs manual review").into());
+            }
         }
         let next = persisted.next(event)?;
         change(&tx)?;

@@ -85,6 +85,8 @@ mod lifecycle;
 mod read_model;
 #[path = "engine/restore.rs"]
 mod restore;
+#[path = "engine/seed_stage.rs"]
+mod seed_stage;
 #[path = "engine/staging.rs"]
 mod staging;
 #[path = "engine/storage.rs"]
@@ -1685,6 +1687,7 @@ pub struct Engine {
     /// another storage command could otherwise resume or re-quiesce the same
     /// torrent against a plan that is still being prepared.
     pending_storage_moves: HashMap<String, PendingStorageMove>,
+    seed_stage: seed_stage::SeedStage,
     swarm_switches: HashMap<String, rt_db::swarm_switch_row::SwarmSwitchRow>,
     shutdown_reply: Option<oneshot::Sender<()>>,
     #[cfg(not(test))]
@@ -2135,6 +2138,7 @@ impl Engine {
                 storage_jobs,
             ),
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
             #[cfg(not(test))]
@@ -2310,6 +2314,7 @@ impl Engine {
             .map_err(anyhow::Error::msg)
             .context("recovering temporary file priorities"));
         startup_try!(engine.load_persisted_torrents().await);
+        startup_try!(engine.restore_seed_stage().await);
         startup_try!(engine.resume_recovered_recheck_jobs().await);
         startup_try!(engine.resume_recovered_storage_jobs().await);
 
@@ -2493,6 +2498,7 @@ impl Engine {
                     }
                 }
                 _ = task_health_tick.tick() => {
+                    self.refresh_seed_status().await;
                     // Low-frequency reconciliation scan; the command path only
                     // looks at supervised exit notifications.
                     self.reap_finished_torrent_tasks().await;
@@ -2572,6 +2578,9 @@ impl Engine {
 
     /// Returns false if the engine should stop.
     async fn handle_cmd(&mut self, cmd: EngineCmd) -> bool {
+        let Some(cmd) = self.seed_stage.filter(cmd) else {
+            return true;
+        };
         match cmd {
             EngineCmd::Shutdown { reply } => {
                 self.fail_all_pending_torrent_promotions().await;
@@ -13267,6 +13276,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -13342,6 +13352,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -13525,6 +13536,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -13662,6 +13674,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -13750,6 +13763,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -13915,6 +13929,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
                 stats_cache: None,
             },
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             pending_storage_moves: HashMap::from([(
                 info_hash,
@@ -14079,6 +14094,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -14237,6 +14253,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -14322,6 +14339,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -14408,6 +14426,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -14549,6 +14568,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -14651,6 +14671,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -15155,6 +15176,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -15263,6 +15285,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -15723,6 +15746,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -15802,6 +15826,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -15899,6 +15924,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -15963,6 +15989,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -16155,6 +16182,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -16391,6 +16419,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -16480,6 +16509,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -16560,6 +16590,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -16759,6 +16790,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -16922,6 +16954,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17168,6 +17201,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17218,6 +17252,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17274,6 +17309,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17416,6 +17452,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17479,6 +17516,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17558,6 +17596,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17660,6 +17699,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17705,6 +17745,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17762,6 +17803,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17807,6 +17849,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17859,6 +17902,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -17918,6 +17962,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18002,6 +18047,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18102,6 +18148,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18199,6 +18246,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18284,6 +18332,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18374,6 +18423,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18448,6 +18498,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18524,6 +18575,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18587,6 +18639,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18661,6 +18714,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18738,6 +18792,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -18883,6 +18938,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -19061,6 +19117,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -19111,6 +19168,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -19451,6 +19509,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -19681,6 +19740,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -19824,6 +19884,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -19918,6 +19979,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -19968,6 +20030,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -20110,6 +20173,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -20241,6 +20305,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -20366,6 +20431,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -20477,6 +20543,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -20634,6 +20701,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -20742,6 +20810,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -20827,6 +20896,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -20978,6 +21048,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -21120,6 +21191,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -21358,6 +21430,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -21502,6 +21575,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -21671,6 +21745,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -21791,6 +21866,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -21881,6 +21957,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -22031,6 +22108,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -22133,6 +22211,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -22237,6 +22316,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -22392,6 +22472,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -22543,6 +22624,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -22648,6 +22730,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -22749,6 +22832,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };
@@ -22831,6 +22915,7 @@ mod tests {
                 crash_safety: crate::crash_safety::CrashSafetyRuntime::inert(),
             },
             pending_storage_moves: HashMap::new(),
+            seed_stage: Default::default(),
             swarm_switches: HashMap::new(),
             shutdown_reply: None,
         };

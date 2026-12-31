@@ -94,5 +94,33 @@ class Controls(unittest.TestCase):
         self.assertEqual(listener.uploaded, 1)
 
 
+    def test_shared_listener_routes_only_live_swarm(self):
+        from transport import Hub
+        hub = Hub(("127.0.0.1", 0))
+        self.addCleanup(hub.close)
+        thread = threading.Thread(target=hub.run, daemon=True)
+        thread.start()
+        listener = Listener(dict(self.cfg, hub=hub), 1, b"s" * 20, lambda _: None)
+        self.addCleanup(listener.close)
+        listener.arm()
+        header = PROTOCOL + bytes(8) + bytes.fromhex(self.key)
+        for expected in (False, True, False):
+            if expected:
+                listener.renew()
+            with socket.create_connection(hub.sock.getsockname(), timeout=2) as peer:
+                peer.sendall(header + b"p" * 20)
+                with peer.makefile("rb") as stream:
+                    self.assertEqual(stream.read(68), header + b"s" * 20 if expected else b"")
+            if expected:
+                listener.close()
+
+    def test_batch_no_implicit_order(self):
+        from batch import phase, publish
+        import json
+        path = self.root / "status.json"
+        publish(path, dict(active={}))
+        self.assertEqual(json.loads(path.read_bytes()), {"active": {}})
+        self.assertIsNone(phase(self.root / "absent.sqlite", "test"))
+
 if __name__ == "__main__":
     unittest.main()

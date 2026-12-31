@@ -2108,6 +2108,7 @@ impl Engine {
         info_hash: &str,
         delete_files: bool,
     ) -> CmdResult<Option<String>> {
+        self.seed_stage.allow_transfer(info_hash)?;
         if let Some(pair) = self.swarm_pair(info_hash).cloned() {
             if pair.original_hash == info_hash && !delete_files {
                 return self.discard_private_copy(pair).await;

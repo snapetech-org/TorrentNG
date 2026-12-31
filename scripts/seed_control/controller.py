@@ -86,7 +86,8 @@ class Session:
         self.client = Clients(cfg, cfg["hash"])
         self.raw, self.layout, url, pieces = prepare(cfg)
         self.trackers = [url]
-        peer = b"-TN0100-" + secrets.token_bytes(12)
+        peer = cfg.get("peer_id") or b"-TN0100-" + secrets.token_bytes(12)
+        require(len(peer) == 20, "invalid peer identity")
         self.tracker = Tracker(url, cfg, peer)
         self.listener = Listener(cfg, pieces, peer, self.exchange) if mode in ("handoff", "resume") else None
         self.lock = threading.Lock()
@@ -202,6 +203,7 @@ class Session:
                     self.confirm(False)
                     require(self.exchange("check") == "ok", "payload verification lost")
                     self.listener.renew()
+                    self.heartbeat()
                     check = now + 2
                 if now >= renew:
                     require(self.tracker.announce("", self.listener.uploaded), "tracker rejected")
@@ -214,6 +216,9 @@ class Session:
             raise
         self.listener.close()
         self.write("quit")
+
+    def heartbeat(self):
+        """Optional supervisor hook after checking every lease condition."""
 
     def withdraw(self):
         if self.announced:

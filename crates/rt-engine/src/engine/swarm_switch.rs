@@ -224,6 +224,7 @@ impl Engine {
     }
 
     pub(super) fn ensure_swarm_active(&self, hash: &str) -> CmdResult<()> {
+        self.seed_stage.allow_transfer(hash)?;
         if let Some(pair) = self.swarm_pair(hash) {
             if pair.phase != "public" || pair.original_hash == hash {
                 return Err(
@@ -235,6 +236,7 @@ impl Engine {
     }
 
     pub(super) fn ensure_swarm_unlinked(&self, hash: &str) -> CmdResult<()> {
+        self.seed_stage.allow_transfer(hash)?;
         if self.swarm_pair(hash).is_some() {
             return Err("Restore the private swarm before changing shared files, trackers, or removing payload data".into());
         }

@@ -21,6 +21,7 @@ class Tracker:
         self.key = bytes.fromhex(cfg["hash"])
         self.port = cfg["port"]
         self.host = self.url.hostname
+        self.user_agent = cfg.get("user_agent", "TorrentNG/0.1.0")
         self.fixture = cfg.get("fixture", False)
         require(self.host == cfg["tracker_host"] and not self.url.username and
                 not self.url.password and not self.url.fragment, "unapproved tracker")
@@ -47,7 +48,7 @@ class Tracker:
                 fields["event"] = event
             path = self.url.path or "/"
             path += "?" + (self.url.query + "&" if self.url.query else "") + urlencode(fields)
-            conn.request("GET", path, headers={"User-Agent": "TorrentNG/0.1.0"})
+            conn.request("GET", path, headers={"User-Agent": self.user_agent})
             with conn.getresponse() as response:
                 require(response.status == 200, "tracker did not confirm announce")
                 data = response.read(1048577)
@@ -73,10 +74,12 @@ def receive(stream, length):
 
 class Listener:
     def __init__(self, cfg, pieces, peer, exchange):
-        self.sock = socket.socket()
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind((cfg["listen"], cfg["port"]))
-        self.sock.settimeout(.4)
+        self.hub = cfg.get("hub")
+        if not self.hub:
+            self.sock = socket.socket()
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind((cfg["listen"], cfg["port"]))
+            self.sock.settimeout(.4)
         self.key = bytes.fromhex(cfg["hash"])
         self.peer = peer
         self.exchange = exchange
@@ -88,7 +91,10 @@ class Listener:
         self.closed = False
 
     def arm(self):
-        self.sock.listen(16)
+        if self.hub:
+            self.hub.register(self)
+        else:
+            self.sock.listen(16)
 
     def renew(self):
         self.allowed_until = time.monotonic() + 5
@@ -96,9 +102,15 @@ class Listener:
     def close(self):
         self.closed = True
         self.allowed_until = 0
-        self.sock.close()
+        if self.hub:
+            self.hub.unregister(self)
+        else:
+            self.sock.close()
 
     def tick(self):
+        if self.hub:
+            time.sleep(.4)
+            return
         try:
             client, _ = self.sock.accept()
         except TimeoutError:
@@ -108,11 +120,11 @@ class Listener:
             return
         threading.Thread(target=self.serve, args=(client,), daemon=True).start()
 
-    def serve(self, client):
+    def serve(self, client, hello=None):
         try:
             client.settimeout(12)
             with client, client.makefile("rb") as stream:
-                hello = receive(stream, 68)
+                hello = hello or receive(stream, 68)
                 require(hello[:20] == PROTOCOL and hello[28:48] == self.key and
                         hello[48:] != self.peer, "wrong swarm")
                 client.sendall(PROTOCOL + bytes(8) + self.key + self.peer +
@@ -142,3 +154,64 @@ class Listener:
             pass
         finally:
             self.slots.release()
+
+
+class Hub:
+    """One bounded inbound TCP port for all committed workers on a host."""
+    def __init__(self, address):
+        self.sock = socket.create_server(address, backlog=64)
+        self.sock.settimeout(.5)
+        self.routes = {}
+        self.lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(48)
+        self.closed = False
+
+    def register(self, listener):
+        with self.lock:
+            require(listener.key not in self.routes and not self.closed, "listener unavailable")
+            self.routes[listener.key] = listener
+
+    def unregister(self, listener):
+        with self.lock:
+            if self.routes.get(listener.key) is listener:
+                del self.routes[listener.key]
+
+    def run(self):
+        while not self.closed:
+            try:
+                client, _ = self.sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                self.closed = True
+                return
+            if self.slots.acquire(blocking=False):
+                threading.Thread(target=self.route, args=(client,), daemon=True).start()
+            else:
+                client.close()
+
+    def route(self, client):
+        try:
+            with client:
+                client.settimeout(5)
+                with client.makefile("rb", buffering=0) as stream:
+                    hello = bytearray()
+                    while len(hello) < 68:
+                        data = stream.read(68 - len(hello))
+                        if not data:
+                            return
+                        hello.extend(data)
+                if hello[:20] != PROTOCOL:
+                    return
+                with self.lock:
+                    target = self.routes.get(bytes(hello[28:48]))
+                if target and time.monotonic() < target.allowed_until and target.slots.acquire(False):
+                    target.serve(client, bytes(hello))
+        except OSError:
+            pass
+        finally:
+            self.slots.release()
+
+    def close(self):
+        self.closed = True
+        self.sock.close()

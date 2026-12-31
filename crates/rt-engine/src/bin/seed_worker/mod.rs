@@ -114,7 +114,7 @@ pub fn run() -> Result<()> {
         let journal = Journal::open(db).map_err(|e| anyhow!("{e}"))?;
         let entry = journal.load(&start.operation).map_err(|e| anyhow!("{e}"))?;
         ensure!(
-            entry.phase == Phase::Committed
+            matches!(entry.phase, Phase::Committed | Phase::Frozen)
                 && entry.owners == start.owners
                 && entry.proof.identity == id
                 && entry.proof.metainfo_digest == rt_migrate::coordinator::metainfo_digest(&meta),
