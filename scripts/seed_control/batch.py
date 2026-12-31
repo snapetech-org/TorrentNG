@@ -63,9 +63,10 @@ class Managed(Session):
             try:
                 self.check_owners(active)
                 return
-            except sqlite3.OperationalError:
+            except (sqlite3.OperationalError, TimeoutError, ConnectionError):
                 self.listener.allowed_until = 0
-                if not self.ready.is_set() or self.stopping or time.monotonic() >= deadline:
+                self.next_full = 0
+                if self.stopping or time.monotonic() >= deadline:
                     raise
                 time.sleep(1)
 
@@ -105,7 +106,13 @@ def phase(db, operation):
         return row[0] if row else None
 
 
-def run(base, scgi, address, user_agent, prefix, hosts, config_for):
+def check_capacity(limit, occupied):
+    require(type(limit) is int and 1 <= limit <= 256 and occupied < limit,
+            "seed session limit reached or invalid")
+
+
+def run(base, scgi, address, user_agent, prefix, hosts, config_for, *, limit=30):
+    check_capacity(limit, 0)
     os.umask(0o077)
     state = base / "seed-state"
     status = base / "seed-status"
@@ -137,7 +144,8 @@ def run(base, scgi, address, user_agent, prefix, hosts, config_for):
     def start(order, mode):
         key, operation = order["hash"], order["operation"]
         require(re.fullmatch("[0-9a-f]{40}", key) and re.fullmatch("[0-9a-f]{32}", operation)
-                and key not in sessions and len(sessions) < 30, "invalid or duplicate order")
+                and key not in sessions, "invalid or duplicate order")
+        check_capacity(limit, len(sessions))
         cfg = config_for(key, scgi)
         require(cfg["tracker_host"] in hosts and cfg["source"] == "qb", "unapproved tracker or owner")
         cfg.update(hub=hub, listen=address[0], port=address[1], user_agent=user_agent, peer_id=peer)

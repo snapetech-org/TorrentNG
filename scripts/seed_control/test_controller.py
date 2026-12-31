@@ -114,6 +114,13 @@ class Controls(unittest.TestCase):
             if expected:
                 listener.close()
 
+    def test_batch_capacity(self):
+        from batch import check_capacity
+        check_capacity(90, 89)
+        for limit, used in [(30, 30), (90, 90), (257, 0), (0, 0), (True, 0)]:
+            with self.assertRaises(RuntimeError):
+                check_capacity(limit, used)
+
     def test_batch_no_implicit_order(self):
         from batch import phase, publish
         import json
