@@ -1,0 +1,99 @@
+"""Run python3 -B scripts/seed_control/test_controller.py with python-libtorrent."""
+import hashlib
+from pathlib import Path
+import socket
+import sqlite3
+import struct
+import tempfile
+import threading
+import unittest
+
+import libtorrent as lt
+from controller import absent, prepare, source_view
+from sources import Clients
+from transport import Listener, PROTOCOL, Tracker
+
+
+class Controls(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.file = self.root / "test.torrent"
+        self.info = {b"name": b"x", b"length": 1, b"piece length": 16384,
+                     b"pieces": hashlib.sha1(b"x").digest()}
+        self.file.write_bytes(lt.bencode({b"info": self.info}))
+        self.url = b"https://tracker.invalid/announce"
+        self.file.with_suffix(".fastresume").write_bytes(lt.bencode({b"trackers": [[self.url]]}))
+        self.key = hashlib.sha1(lt.bencode(self.info)).hexdigest()
+        self.cfg = dict(source="qb", hash=self.key, torrent=str(self.file),
+                        payload=str(self.root), client_path=str(self.root),
+                        target=str(self.root / "target.db"), port=0, listen="127.0.0.1",
+                        tracker_host="tracker.invalid")
+
+    def test_backup_sidecar_and_identity(self):
+        raw, layout, url, pieces = prepare(self.cfg)
+        self.assertEqual((layout, url, pieces), ([("x", 1)], self.url.decode(), 1))
+        self.assertEqual(lt.bdecode(raw)[b"info"], self.info)
+        with self.assertRaises(RuntimeError):
+            prepare(dict(self.cfg, hash="a" * 40))
+        self.file.with_suffix(".fastresume").write_bytes(lt.bencode({b"trackers": [[self.url] * 2]}))
+        with self.assertRaises(RuntimeError):
+            prepare(self.cfg)
+
+    def test_existing_target(self):
+        db = sqlite3.connect(self.cfg["target"])
+        db.execute("create table torrents(info_hash text)")
+        db.execute("insert into torrents values (?)", (self.key.upper(),))
+        db.commit()
+        db.close()
+        with self.assertRaisesRegex(RuntimeError, "protected"):
+            absent(self.cfg)
+
+    def test_rollback_requires_original_mount(self):
+        (self.root / "x").write_bytes(b"x")
+        with self.assertRaisesRegex(RuntimeError, "mount view"):
+            source_view(self.cfg, [("x", 1)], restore=True)
+
+    def test_tracker_policy(self):
+        for url in ("http://tracker.invalid", "https://another.invalid", "https://tracker.invalid:123"):
+            with self.assertRaises(RuntimeError):
+                Tracker(url, self.cfg, bytes(20))
+
+    def test_closed_rtorrent(self):
+        c = Clients(dict(self.cfg, source="rt"), self.key)
+        c.state = lambda: False
+        values = {"d.base_path": "", "d.directory": str(self.root), "d.is_open": 0,
+                  "f.multicall": [["x", 1, 1]], "d.is_multi_file": 0, "t.multicall": [["url"]]}
+        c.rt = lambda method, *_: values[method]
+        (self.root / "x").write_bytes(b"x")
+        c.validate(False, [("x", 1)], ["url"])
+        values["d.directory"] = "/elsewhere"
+        with self.assertRaises(RuntimeError):
+            c.validate(False, [("x", 1)], ["url"])
+
+    def test_peer_only_gets_verified_response(self):
+        request = struct.pack(">BIII", 6, 0, 0, 1)
+        reply = struct.pack(">IBII", 10, 7, 0, 0) + b"x"
+        seen = []
+        listener = Listener(self.cfg, 1, b"t" * 20, lambda s: seen.append(s) or reply.hex())
+        self.addCleanup(listener.close)
+        listener.renew()
+        client, server = socket.socketpair()
+        client.settimeout(2)
+        listener.slots.acquire()
+        thread = threading.Thread(target=listener.serve, args=(server,))
+        thread.start()
+        with client, client.makefile("rb") as stream:
+            header = PROTOCOL + bytes(8) + bytes.fromhex(self.key)
+            client.sendall(header + b"p" * 20)
+            self.assertEqual(stream.read(74), header + b"t" * 20 + struct.pack(">IBB", 2, 5, 128))
+            client.sendall(struct.pack(">IBI", 1, 2, 13) + request)
+            self.assertEqual(stream.read(19), struct.pack(">IB", 1, 1) + reply)
+        thread.join(2)
+        self.assertEqual(seen, [request.hex()])
+        self.assertEqual(listener.uploaded, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,7 +17,10 @@ const labels = {
   overlap: 'Overlapping registrations',
 } as const
 type Decision = keyof typeof labels
+const checks = { verified: 'Last hash check passed', held: 'Verification hold' } as const
 type Row = {
+  check?: keyof typeof checks
+  checked?: number
   identity: { v1: string | null; v2: string | null }
   sources: string[]
   decision: Decision
@@ -32,7 +35,7 @@ type Report = {
   live?: { qb: number; rt: number; at: number; unmatched_qb: number; unmatched_rt: number }
 }
 
-function validCount(n: unknown) {
+function validCount(n: unknown): n is number {
   return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 }
 
@@ -46,6 +49,7 @@ export function parseReport(input: unknown): Report {
     const { v1, v2 } = row.identity
     if ((!v1 && !v2) || (v1 !== null && (typeof v1 !== 'string' || !/^[a-f0-9]{40}$/.test(v1))) ||
         (v2 !== null && (typeof v2 !== 'string' || !/^[a-f0-9]{64}$/.test(v2))) ||
+        (row.check !== undefined && (!Object.hasOwn(checks, row.check) || !validCount(row.checked) || row.checked > 8640000000000)) ||
         !Object.hasOwn(labels, row.decision) ||
         (row.session_decision !== undefined && !Object.hasOwn(labels, row.session_decision)) ||
         !validCount(row.bytes) || typeof row.shares_files !== 'boolean' ||
@@ -76,7 +80,7 @@ export default function MigrationPanel() {
   }
   const rows = report?.items ?? []
   const matches = rows.filter(row =>
-    (!filter || row.decision === filter || row.session_decision === filter) &&
+    (!filter || row.check === filter || row.decision === filter || row.session_decision === filter) &&
     Object.values(row.identity).some(hash => hash?.includes(query.trim().toLowerCase())))
   const live = report?.live
   const size = 25
@@ -105,6 +109,7 @@ export default function MigrationPanel() {
       <div style={controls}>
         <select aria-label={t('Review reason')} value={filter} onChange={e => { setFilter(e.target.value); setPage(0) }}>
           <option value="">{t('All reasons')}</option>
+          {Object.entries(checks).map(([key, title]) => <option value={key} key={key}>{t(title)} ({count(rows.filter(r => r.check === key).length)})</option>)}
           {Object.entries(labels).map(([key, title]) => <option value={key} key={key}>{t(title)} ({count(rows.filter(r => r.decision === key || r.session_decision === key).length)})</option>)}
         </select>
         <input type="search" aria-label={t('Find infohash')} placeholder={t('Find infohash')} value={query}
@@ -119,7 +124,10 @@ export default function MigrationPanel() {
                 {Object.values(r.identity).map(h => h && <code key={h} style={{ display: 'block' }}>{h}</code>)}
               </td>
               <td>{r.sources.map(s => s === 'QBittorrent' ? 'qBittorrent' : 'rTorrent').join(' + ')}</td>
-              <td>{t(labels[r.decision])}
+              <td>{r.check && r.checked !== undefined && <div>
+                <strong>{t(checks[r.check])}</strong> · <time>{new Date(r.checked * 1000).toLocaleString()}</time>
+              </div>}
+                {t(labels[r.decision])}
                 {r.session_decision && r.session_decision !== r.decision && <div>{t(labels[r.session_decision])}</div>}
                 {r.shares_files && <div>{t('Shared files')}</div>}
               </td>

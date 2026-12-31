@@ -1,6 +1,6 @@
 # Moving existing seeds from qBittorrent and rTorrent to TorrentNG
 
-**Status — read-only inventory and isolated seed engine tests. Production cutover disabled.** The goal is to hand over
+**Status — read-only inventory and verification, experimental single-swarm worker. No automatic production cutover.** The goal is to hand over
 seeding one swarm at a time, keeping the existing files in place and the
 original registrations available for rollback. No production cutover is
 authorized by a successful inventory comparison.
@@ -49,8 +49,7 @@ evidence. It cannot authorize a later source stop on its own.
 
 The SQLite journal reserves aliases and physical file groups and checks
 generation-bound transitions, including failed announces and conditional
-rollback. It is a library under test. There is no production command
-dispatcher. An ambiguous result freezes ownership for reconciliation.
+rollback. Only the isolated worker can run these handoffs. An ambiguous result freezes ownership for reconciliation.
 
 ## Exercise the isolated seed engine
 
@@ -84,6 +83,49 @@ All readers must then refuse further requests. This tests peer messages
 in process. Production peer routing, tracker announces, source fencing
 and automatic live restart reconciliation remain unqualified. Ordinary
 daemon adds and bulk imports do not acquire these protections.
+
+## Operate one isolated Linux worker
+
+Build with `cargo build --locked -p rt-engine --bin tng-seed-worker`.
+Install the executable alongside controller.py, sources.py and transport.py
+from scripts/seed_control. Use bubblewrap, merged /usr, Python 3.11 or later,
+libtorrent Python bindings and defusedxml. Run the controller unprivileged
+under an operator launcher. Keep the controller configuration private and
+outside the payload. Run `python3 -B scripts/seed_control/test_controller.py`
+for the adapter tests.
+
+The JSON config names source (`qb` or `rt`), hash (full lowercase v1),
+torrent (absolute session file), qb_port, scgi (Unix socket), payload
+(absolute read-only parent), client_path (original parent), state (private
+journal directory), target (native SQLite database), tracker_host, listen
+and port. Verify the source mount independently. Never set fixture outside
+a disposable network namespace. Only provision a client_view for automatic
+rollback when it shows the original client's actual read-only mount.
+Never use a read-only copy of a writable client's view as evidence.
+
+`python3 controller.py CONFIG` checks identity, selection, tracker list,
+owner and destination. Add `--mode verify` for an offline full hash pass.
+The control path accepts canonical v1, one explicitly approved HTTPS
+tracker, one fully selected active owner and no web seeds. The standalone
+verifier also supports hybrid and v2. Leave other layouts for review.
+
+On isolated clients use `--mode handoff --confirm-hash HASH` to start a
+foreground upload-only listener. Preserve the printed operation ID.
+A committed operation requires explicit `--mode resume --operation ID
+--confirm-hash HASH`, unchanged inputs, stopped originals and a fresh
+full check. Stop the controller to withdraw the listener. The source stays
+stopped. A rejected initial announce can restore only a verified source
+with proven read-only access. A timeout, changed payload or interrupted
+transition needs operator reconciliation. Never delete the journal to
+resolve a conflict.
+
+The listener accepts inbound TCP only. It does not configure NAT or
+firewalls. Periodic source checks cannot prevent external clients or
+automation from starting a second owner between polls. Keep external
+ownership controls in place and qualify private tracker acceptance,
+reachability and recovery before production transfer. The WebUI shows
+optional historical `check` and `checked` (Unix seconds) fields separately
+from ownership. A passed check grants no permissions.
 
 ## Why the existing importer is insufficient
 

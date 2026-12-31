@@ -32,3 +32,15 @@ it('loads on demand, pages and searches without issuing transfer commands', asyn
   expect(screen.getAllByText('Tracker differences')).toHaveLength(1)
   expect(load).toHaveBeenCalledTimes(1)
 })
+
+it('filters historical verification outcomes independently of live ownership', async () => {
+  const items = report.items.map((r, i) => ({ ...r, check: i ? 'verified' : 'held', checked: 1700000000 }))
+  expect(() => parseReport({ ...report, items: [{ ...items[0], check: 'start' }] })).toThrow()
+  vi.spyOn(api, 'migrationInventory').mockResolvedValue({ ...report, items })
+  render(<MigrationPanel />)
+  fireEvent.click(screen.getByText('Load server inventory'))
+  await screen.findByText('Verification hold')
+  fireEvent.change(screen.getByLabelText('Review reason'), { target: { value: 'held' } })
+  expect(screen.getByText('Multiple active owners')).toBeTruthy()
+  expect(screen.queryByText('Last hash check passed')).toBeNull()
+})

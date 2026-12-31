@@ -1,0 +1,272 @@
+"""One explicitly selected swarm per worker. No directory or batch apply."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import libtorrent as lt
+from sources import Clients, require
+from transport import Listener, Tracker
+
+
+def component(raw):
+    s = raw.decode("utf-8")
+    require(s not in ("", ".", "..") and "/" not in s and "\\" not in s, "invalid component")
+    return s
+
+
+def prepare(cfg):
+    path = Path(cfg["torrent"])
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 67108864,
+            "unavailable metainfo")
+    data = path.read_bytes()
+    torrent = lt.bdecode(data)
+    info = torrent[b"info"]
+    key = hashlib.sha1(lt.bencode(info)).hexdigest()
+    require(key == cfg["hash"] and b"meta version" not in info and
+            lt.bencode(torrent) == data, "require canonical v1 metainfo with matching full identity")
+    require(not any(k in torrent for k in (b"url-list", b"httpseeds")), "web seeds require review")
+    name = component(info[b"name"])
+    layout = [(name, info[b"length"])] if b"length" in info else [
+        ("/".join([name] + [component(p) for p in file[b"path"]]), file[b"length"])
+        for file in info[b"files"]]
+    tiers = torrent.get(b"announce-list") or ([[torrent[b"announce"]]] if torrent.get(b"announce") else [])
+    if cfg["source"] == "qb" and not tiers:
+        resume = path.with_suffix(".fastresume")
+        require(resume.is_file() and not resume.is_symlink() and resume.stat().st_size <= 67108864,
+                "missing tracker sidecar")
+        tiers = lt.bdecode(resume.read_bytes())[b"trackers"]
+        torrent[b"announce"] = tiers[0][0]
+        torrent[b"announce-list"] = tiers
+    require(len(tiers) == len(tiers[0]) == 1 and torrent.get(b"announce") == tiers[0][0],
+            "multiple or ambiguous trackers require review")
+    return lt.bencode(torrent), layout, tiers[0][0].decode(), len(info[b"pieces"]) // 20
+
+
+def absent(cfg):
+    if cfg.get("fixture") and "target" not in cfg:
+        return
+    target = Path(cfg["target"]).resolve(strict=True)
+    with contextlib.closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
+        found = db.execute("SELECT 1 FROM torrents WHERE info_hash=? COLLATE NOCASE LIMIT 1",
+                           (cfg["hash"],)).fetchone()
+        require(not found, "protected destination registration")
+    require(not (target.parent / "torrents" / (cfg["hash"] + ".torrent")).exists(),
+            "protected destination metadata")
+
+
+def source_view(cfg, layout, restore=False):
+    # Resolve both views independently. Rollback is automatic only if the
+    # original client also cannot write any of the files.
+    for name, _ in layout:
+        source = Path(cfg.get("mapped_source", cfg["client_path"])) / name
+        if cfg.get("client_view"):
+            source = Path(cfg["client_view"]) / source.relative_to("/")
+        require(source.samefile(Path(cfg["payload"]) / name), "different physical source file")
+        if restore:
+            require(cfg.get("fixture") or (cfg.get("client_view") and not cfg.get("mapped_source")), "missing client mount view")
+            require(os.statvfs(source).f_flag & os.ST_RDONLY, "source can repair payload")
+
+
+class Session:
+    def __init__(self, cfg, mode, operation):
+        self.cfg = cfg
+        self.mode = mode
+        self.operation = operation
+        self.client = Clients(cfg, cfg["hash"])
+        self.raw, self.layout, url, pieces = prepare(cfg)
+        self.trackers = [url]
+        peer = b"-TN0100-" + secrets.token_bytes(12)
+        self.tracker = Tracker(url, cfg, peer)
+        self.listener = Listener(cfg, pieces, peer, self.exchange) if mode in ("handoff", "resume") else None
+        self.lock = threading.Lock()
+        self.announced = False
+        self.proc = None
+        self.stopping = False
+
+    def confirm(self, active):
+        absent(self.cfg)
+        source_view(self.cfg, self.layout)
+        self.client.validate(active, self.layout, self.trackers)
+
+    def exchange(self, text):
+        with self.lock:
+            self.write(text)
+            return self.read()
+
+    def write(self, text):
+        self.proc.stdin.write(text + "\n")
+        self.proc.stdin.flush()
+
+    def read(self):
+        value = self.proc.stdout.readline(65536)
+        require(value.endswith("\n"), "worker stopped")
+        return value.strip()
+
+    def start(self):
+        cfg = self.cfg
+        state = Path(cfg["state"]).resolve(strict=True)
+        require(not state.is_relative_to(self.client.path) and not self.client.path.is_relative_to(state),
+                "journal and payload must be separate")
+        require(state.stat().st_mode & 0o077 == 0, "private journal directory required")
+        source = state / (self.operation + ".torrent")
+        if self.mode == "resume":
+            require(source.read_bytes() == self.raw, "original metainfo changed")
+        else:
+            with source.open("xb") as f:
+                f.write(self.raw)
+                f.flush()
+                os.fsync(f.fileno())
+        exe = Path(__file__).resolve().with_name("tng-seed-worker")
+        args = ["bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid",
+                "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
+                "--symlink", "usr/lib", "/lib64", "--dev", "/dev", "--proc", "/proc",
+                "--ro-bind", str(exe), "/worker", "--ro-bind", str(source), "/source.torrent",
+                "--ro-bind", str(self.client.path), "/seed", "--bind", str(state), "/journal",
+                "--cap-drop", "ALL", "--", "/worker"]
+        self.proc = subprocess.Popen(args, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        owner = dict(client="QBittorrent" if self.client.qb else "RTorrent", id=cfg["hash"],
+                     was_active=True, forced=False, automatic=False)
+        self.write(json.dumps(dict(operation=self.operation, owners=[owner], hash=cfg["hash"],
+                                   resume=self.mode == "resume", verify_only=self.mode == "verify")))
+
+    def run(self):
+        self.confirm(self.mode != "resume")
+        if self.mode == "inspect":
+            print("source and target inspection passed; no handoff")
+            return
+        if self.mode == "verify":
+            with tempfile.TemporaryDirectory(dir=self.cfg["state"]) as work:
+                self.cfg["state"] = work
+                self.start()
+                require(self.read() == "verified" and self.proc.wait(5) == 0, "verification failed")
+                self.confirm(True)
+                print("verified without changing client state")
+            return
+        self.start()
+        while True:
+            action = self.read()
+            reply = "ok"
+            print(action, flush=True)
+            if action == "exclusive":
+                self.confirm(True)
+            elif action == "stop":
+                self.confirm(True)
+                require(not self.stopping, "cancelled before stop")
+                self.client.change(False)
+            elif action in ("absent", "inactive"):
+                self.confirm(False)
+            elif action == "announce":
+                self.confirm(False)
+                require(not self.stopping, "cancelled before announce")
+                self.listener.arm()
+                self.announced = self.tracker.announce("started", 0)
+                if not self.announced:
+                    reply = "rejected"
+            elif action == "drain":
+                self.listener.close()
+                self.withdraw()
+            elif action == "restore_safe":
+                self.confirm(False)
+                source_view(self.cfg, self.layout, restore=True)
+            elif action == "restore":
+                self.confirm(False)
+                source_view(self.cfg, self.layout, restore=True)
+                self.client.change(True)
+                self.confirm(True)
+            elif action == "restored":
+                return
+            elif action == "ready":
+                return self.serve()
+            else:
+                raise RuntimeError("unknown worker request")
+            self.write(reply)
+
+    def serve(self):
+        renew = time.monotonic() + self.tracker.interval
+        check = 0
+        try:
+            while not self.stopping:
+                now = time.monotonic()
+                if now >= check:
+                    self.confirm(False)
+                    require(self.exchange("check") == "ok", "payload verification lost")
+                    self.listener.renew()
+                    check = now + 2
+                if now >= renew:
+                    require(self.tracker.announce("", self.listener.uploaded), "tracker rejected")
+                    renew = now + self.tracker.interval
+                self.listener.tick()
+        except Exception:
+            self.listener.close()
+            if self.proc.poll() is None:
+                self.exchange("freeze")
+            raise
+        self.listener.close()
+        self.write("quit")
+
+    def withdraw(self):
+        if self.announced:
+            self.announced = False
+            self.tracker.announce("stopped", self.listener.uploaded)
+
+    def close(self):
+        if self.listener:
+            self.listener.close()
+        if self.proc:
+            with contextlib.suppress(BrokenPipeError):
+                self.proc.stdin.close()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()
+                self.proc.wait()
+        self.withdraw()
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("config", type=Path)
+    p.add_argument("--mode", choices=("inspect", "verify", "handoff", "resume"), default="inspect")
+    p.add_argument("--operation")
+    p.add_argument("--confirm-hash")
+    args = p.parse_args()
+    cfg = json.loads(args.config.read_bytes())
+    require(cfg["source"] in ("qb", "rt"), "invalid source")
+    require(len(cfg["hash"]) == 40 and all(c in "0123456789abcdef" for c in cfg["hash"]), "invalid hash")
+    require(args.mode in ("inspect", "verify") or args.confirm_hash == cfg["hash"], "confirm exact swarm")
+    require(args.mode != "resume" or args.operation, "missing operation ID")
+    operation = args.operation or secrets.token_hex(16)
+    require(len(operation) == 32 and all(c in "0123456789abcdef" for c in operation), "bad operation ID")
+    print("operation", operation, flush=True)
+    with (Path(cfg["state"]) / (cfg["hash"] + ".controller")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        session = Session(cfg, args.mode, operation)
+        def stop(*_):
+            session.stopping = True
+        signal.signal(signal.SIGTERM, stop)
+        try:
+            session.run()
+        finally:
+            session.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        # Diagnostics must never print private tracker paths, passkeys or credentials.
+        print("held:", str(exc) if type(exc) is RuntimeError else type(exc).__name__, file=sys.stderr)
+        sys.exit(1)

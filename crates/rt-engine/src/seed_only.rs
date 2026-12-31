@@ -114,19 +114,57 @@ impl SeedOnly {
             checked.phase == Phase::Checked,
             "payload generation changed"
         );
-        let files = proof
+        Ok(Self::verified(journal, checked, geometry, root))
+    }
+
+    /// Call only after reacquiring the source fence. A stale resume file
+    /// or a committed row alone cannot stand in for a fresh full read.
+    pub fn restore_committed(mut journal: Journal, operation: &str) -> Result<Self> {
+        let entry = journal.load(operation).map_err(journal_error)?;
+        ensure!(
+            entry.phase == Phase::Committed,
+            "operation needs reconciliation"
+        );
+        let (meta, root) = journal.registration(&entry).map_err(journal_error)?;
+        let geometry = Geometry::new(&meta)?;
+        if !verify(&meta, &root).is_ok_and(|proof| proof == entry.proof) {
+            journal
+                .advance(&entry, Observation::Failed)
+                .map_err(journal_error)?;
+            return Err(anyhow!("restart verification failed"));
+        }
+        Ok(Self::verified(journal, entry, geometry, root))
+    }
+
+    pub fn check_payload(&mut self) -> Result<()> {
+        ensure!(!self.stopped, "stopped seed");
+        let before = self.authority()?;
+        if let Err(error) = before.proof.check_generation() {
+            self.stopped = true;
+            self.journal
+                .advance(&before, Observation::Failed)
+                .map_err(journal_error)?;
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    fn verified(journal: Journal, checked: Entry, geometry: Geometry, root: PathBuf) -> Self {
+        let files = checked
+            .proof
             .files
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|file| (file.path().to_owned(), file))
             .collect();
-        Ok(Self {
+        Self {
             journal,
             checked,
             geometry,
             root,
             files,
             stopped: false,
-        })
+        }
     }
 
     /// No message variant except a valid block request can obtain bytes.
