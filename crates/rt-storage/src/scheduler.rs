@@ -2645,6 +2645,7 @@ impl PreparedPread {
         self.counters.backend_read_ops_by_class[class_index(class)].fetch_add(1, Ordering::Relaxed);
         self.counters.backend_bytes_read_by_class[class_index(class)]
             .fetch_add(read_len as u64, Ordering::Relaxed);
+        record_lifetime_reads(class_index(class), 1, read_len as u64);
         advise_after_read_class(file.as_ref(), class, offset, read_len, &self.counters);
         let latency_ns = latency_ns_since(started);
         self.counters.read_latency_ns_by_class[class_index(class)]
@@ -4056,6 +4057,7 @@ async fn dispatch_peer_read_batch(
                 .fetch_add(1, Ordering::Relaxed);
             counters.backend_bytes_read_by_class[class_index(IoClass::PeerRead)]
                 .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            record_lifetime_reads(class_index(IoClass::PeerRead), 1, bytes.len() as u64);
             batch
                 .requests
                 .into_iter()
@@ -5064,6 +5066,7 @@ impl MountScheduler {
             .fetch_add(1, Ordering::Relaxed);
         self.counters.backend_bytes_read_by_class[class_index(IoClass::PeerRead)]
             .fetch_add(len as u64, Ordering::Relaxed);
+        record_lifetime_reads(class_index(IoClass::PeerRead), 1, len as u64);
         let latency_ns = latency_ns_since(started);
         self.counters.read_latency_ns_by_class[class_index(IoClass::PeerRead)]
             .fetch_add(latency_ns, Ordering::Relaxed);
@@ -5559,6 +5562,7 @@ impl MountScheduler {
                     .fetch_add(1, Ordering::Relaxed);
                 counters.backend_bytes_read_by_class[class_index(class)]
                     .fetch_add(read_len as u64, Ordering::Relaxed);
+                record_lifetime_reads(class_index(class), 1, read_len as u64);
                 advise_after_read_class(&file, class, offset, read_len, &counters);
                 let latency_ns = latency_ns_since(started);
                 counters.read_latency_ns_by_class[class_index(class)]
@@ -5804,10 +5808,13 @@ impl MountScheduler {
         mode: PreallocationMode,
     ) -> Result<(), StorageError> {
         let payload = self.payload.clone();
+        if self.payload.is_some()
+            && len == 0
+            && crate::metadata_no_follow(path).is_ok_and(|m| m.is_file() && m.len() == 0)
+        {
+            return self.check_peer_payload(path);
+        }
         if !self.payload_writable() {
-            if len == 0 && crate::metadata_no_follow(path).is_ok_and(|m| m.len() == 0) {
-                return Ok(());
-            }
             return Err(StorageError::PermissionDenied {
                 path: path.display().to_string(),
             });
@@ -6860,6 +6867,21 @@ pub async fn scheduled_write_with_shared_payload_lease(
 
 fn normalized_key(path: &Path) -> PathBuf {
     normalized_storage_path(path).unwrap_or_else(|_| PathBuf::from(".").join(path))
+}
+
+// Process counters outlive all mount schedulers. Live per-scheduler
+// counters still describe the active cohort for queue and cache analysis.
+static BACKEND_OPS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static BACKEND_BYTES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+pub fn lifetime_backend_reads() -> ([u64; 6], [u64; 6]) {
+    (
+        load_atomic_array(&BACKEND_OPS),
+        load_atomic_array(&BACKEND_BYTES),
+    )
+}
+fn record_lifetime_reads(index: usize, ops: u64, bytes: u64) {
+    BACKEND_OPS[index].fetch_add(ops, Ordering::Relaxed);
+    BACKEND_BYTES[index].fetch_add(bytes, Ordering::Relaxed);
 }
 
 fn class_index(class: IoClass) -> usize {

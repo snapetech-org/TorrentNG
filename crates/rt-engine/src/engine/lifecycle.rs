@@ -159,12 +159,14 @@ impl Engine {
         let info_hash_hex = meta_info_hash_hex(&meta);
         self.save_torrent_blob(&info_hash_hex, meta_raw(&meta))
             .map_err(|error| error.to_string())?;
-        self.add_torrent_after_blob(meta, save_path, paused, category, tags, None)
+        self.add_torrent_after_blob(false, meta, save_path, paused, category, tags, None)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn add_torrent_after_blob(
         &mut self,
+        recover_missing: bool,
         meta: TorrentMeta,
         save_path: Option<std::path::PathBuf>,
         paused: bool,
@@ -218,6 +220,8 @@ impl Engine {
             .await?;
 
         register_payload(
+            recover_missing,
+            self.config.storage.verify_only,
             &self.config.daemon.session_dir,
             &info_hash_hex,
             &save,
@@ -366,7 +370,7 @@ impl Engine {
         let mode = mode.into();
         let paused = mode != MagnetStart::Download;
         let wait_for_user = mode == MagnetStart::Paused;
-        if self.config.network.private_only {
+        if self.config.network.private_only || self.config.storage.verify_only {
             return Err("private-only policy requires the original private .torrent file".into());
         }
         validate_magnet_input(&magnet)?;
@@ -819,7 +823,15 @@ impl Engine {
             return Err(error);
         }
 
-        register_payload(&self.config.daemon.session_dir, info_hash_hex, &save, &meta).await?;
+        register_payload(
+            false,
+            self.config.storage.verify_only,
+            &self.config.daemon.session_dir,
+            info_hash_hex,
+            &save,
+            &meta,
+        )
+        .await?;
         let transition_error = {
             let mut reg = self.registry.write().await;
             let mut entry = reg
@@ -1053,6 +1065,9 @@ impl Engine {
         }
         task.attach_torrent_metadata_memory_lease(torrent_metadata_memory_lease);
         task.bind_payload(&self.config.daemon.session_dir);
+        if self.config.storage.verify_only {
+            task.restrict_payload();
+        }
         task.attach_crash_safety(Arc::clone(&self.services.crash_safety));
         let guard = self.runtime.task_exits.guard(&info_hash_hex);
         let handle = spawn_supervised(guard, task.run());
@@ -1358,6 +1373,9 @@ impl Engine {
         )
         .await;
         task.bind_payload(&self.config.daemon.session_dir);
+        if self.config.storage.verify_only {
+            task.restrict_payload();
+        }
         task.attach_crash_safety(Arc::clone(&self.services.crash_safety));
         let guard = self.runtime.task_exits.guard(&info_hash_hex);
         let handle = spawn_supervised(guard, task.run());
@@ -1427,6 +1445,9 @@ impl Engine {
         }
         task.attach_torrent_metadata_memory_lease(torrent_metadata_memory_lease);
         task.bind_payload(&self.config.daemon.session_dir);
+        if self.config.storage.verify_only {
+            task.restrict_payload();
+        }
         task.attach_crash_safety(Arc::clone(&self.services.crash_safety));
         self.install_torrent_actor(info_hash_hex, cmd_tx, initial_state, task.run())
     }
@@ -1469,6 +1490,9 @@ impl Engine {
         )
         .await;
         task.bind_payload(&self.config.daemon.session_dir);
+        if self.config.storage.verify_only {
+            task.restrict_payload();
+        }
         task.attach_crash_safety(Arc::clone(&self.services.crash_safety));
         self.install_torrent_actor(info_hash_hex, cmd_tx, initial_state, task.run())
     }
@@ -2126,6 +2150,9 @@ impl Engine {
         info_hash: &str,
         delete_files: bool,
     ) -> CmdResult<Option<String>> {
+        if self.config.storage.verify_only && delete_files {
+            return Err("verify-only session blocks file deletion".into());
+        }
         self.seed_stage.allow_transfer(info_hash)?;
         if let Some(pair) = self.swarm_pair(info_hash).cloned() {
             if pair.original_hash == info_hash && !delete_files {
@@ -3395,6 +3422,8 @@ impl Engine {
 }
 
 async fn register_payload(
+    recover_missing: bool,
+    verify_only: bool,
     session: &Path,
     hash: &str,
     save: &Path,
@@ -3402,13 +3431,20 @@ async fn register_payload(
 ) -> CmdResult<()> {
     let paths = meta_file_rows(hash, meta)
         .into_iter()
-        .map(|f| save.join(f.path))
+        .map(|f| (save.join(f.path), Some(f.length as u64)))
         .collect::<Vec<_>>();
     let session = session.to_owned();
     let hash = hash.to_owned();
     let root = save.to_owned();
     tokio::task::spawn_blocking(move || {
-        rt_storage::payload::PayloadGuard::register(&session, &hash, &root, paths.into_iter())
+        rt_storage::payload::PayloadGuard::register_declared(
+            &session,
+            &hash,
+            &root,
+            paths.into_iter(),
+            verify_only,
+            recover_missing,
+        )
     })
     .await
     .map_err(|e| e.to_string())?

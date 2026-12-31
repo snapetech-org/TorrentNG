@@ -1066,6 +1066,11 @@ impl V2TorrentTask {
     }
 
     /// Share the engine's crash-safety runtime with this task.
+    pub(crate) fn restrict_payload(&self) {
+        if let Some(g) = &self.storage.payload {
+            g.restrict();
+        }
+    }
     pub(crate) fn bind_payload(&mut self, session: &std::path::Path) {
         use rt_storage::payload::PayloadGuard;
         let files = self
@@ -1444,7 +1449,7 @@ impl V2TorrentTask {
         } else {
             !self.storage.payload_writable()
         };
-        let startup_state = if hold {
+        let startup_state = if hold && !self.paused {
             self.paused = true;
             if let Some(mut entry) = self.registry.write().await.get_mut(&self.info_hash_hex) {
                 entry.error_message = Some(
@@ -1593,7 +1598,7 @@ impl V2TorrentTask {
                         prepared.clear();
                     }
                     self.prepared_file_locks.lock().await.clear();
-                    let session = self.storage.payload.as_ref().map(|p| p.session());
+                    let previous_payload = self.storage.payload.clone();
                     self.storage = MountScheduler::new_for_path(
                         StorageRootId::new(),
                         &new_root,
@@ -1604,8 +1609,13 @@ impl V2TorrentTask {
                             ..Default::default()
                         },
                     );
-                    if let Some(dir) = session {
-                        self.bind_payload(&dir);
+                    if let Some(previous) = previous_payload {
+                        self.bind_payload(&previous.session());
+                        if let Some(g) = self.storage.payload.as_ref() {
+                            if let Err(error) = g.transfer_empty_grant(&previous) {
+                                warn!(%error,"preserving read-only access after move");
+                            }
+                        }
                     }
                 }
                 if resume_paused {
@@ -2481,6 +2491,11 @@ impl V2TorrentTask {
     }
 
     async fn recheck_files(&self) -> Result<V2Bitmap, rt_storage::StorageError> {
+        if let Some(g) = &self.storage.payload {
+            if let Err(error) = g.begin_verify() {
+                warn!(%error,"payload generation unavailable");
+            }
+        }
         let preallocation_mode = self.storage.io_config().preallocation_mode;
         for file in self
             .meta
@@ -2489,6 +2504,11 @@ impl V2TorrentTask {
             .filter(|file| !file.pad && file.length == 0)
         {
             let path = file.path.resolve(&self.save_root);
+            if !self.storage.payload_writable() {
+                // Missing empty files are a failed check, never permission
+                // to create files on a missing/replaced mount.
+                continue;
+            }
             self.storage
                 .prepare_file(&path, 0, preallocation_mode)
                 .await?;
@@ -2571,6 +2591,18 @@ impl V2TorrentTask {
     ) -> Result<(), String> {
         let have = self.local_have.read().await.clone();
         let mut amount_left = self.bytes_left(have.as_ref());
+        if target_state == Some(TorrentState::Seeding) {
+            self.storage
+                .checkpoint_payload(true)
+                .map_err(|e| format!("v2 generation unverified: {e}"))?;
+        } else if amount_left > 0
+            && self.storage.payload_writable()
+            && target_state == Some(TorrentState::Paused)
+        {
+            self.storage
+                .checkpoint_payload(false)
+                .map_err(|e| e.to_string())?;
+        }
         let held = self
             .completion_held
             .load(std::sync::atomic::Ordering::Relaxed)

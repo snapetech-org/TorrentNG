@@ -231,8 +231,12 @@ impl MigrationPlan {
         options: &ImportOptions,
         policy: ImportPolicy,
     ) -> Result<NativeImportSummary, MigrationError> {
-        let db = self.apply_to_db(conn, options)?;
+        // Publish the registration last. Import owns the session lock.
+        // An interrupted cache write leaves no visible torrent and can
+        // be repeated after verifying the source metainfo.
+        require_fresh_hashes(conn, self.torrents.iter().map(|t| t.info_hash.as_str()))?;
         let fastresume = self.apply_fastresume(fastresume_dir, policy)?;
+        let db = self.apply_to_db(conn, options)?;
         Ok(NativeImportSummary { db, fastresume })
     }
 }

@@ -57,6 +57,8 @@ struct Receipt {
     anchor: PathBuf,
     directory: (u64, u64),
     files: BTreeMap<PathBuf, Option<Generation>>,
+    #[serde(default)]
+    immutable: std::collections::BTreeSet<PathBuf>,
     writable: bool,
     verified: bool,
 }
@@ -116,6 +118,7 @@ impl Receipt {
             anchor: anchor.to_owned(),
             directory: stamp(&m)?.id,
             files: entries,
+            immutable: Default::default(),
             writable: false,
             verified: false,
         })
@@ -152,9 +155,128 @@ impl PayloadGuard {
         root: &Path,
         files: impl Iterator<Item = PathBuf>,
     ) -> io::Result<()> {
-        let mut r = Receipt::capture(root, files)?;
-        r.writable = r.files.values().all(Option::is_none);
-        persist(&receipt(dir, hash), &r)
+        Self::register_with_policy(dir, hash, root, files, false)
+    }
+    pub fn register_with_policy(
+        dir: &Path,
+        hash: &str,
+        root: &Path,
+        files: impl Iterator<Item = PathBuf>,
+        verify_only: bool,
+    ) -> io::Result<()> {
+        Self::register_declared(
+            dir,
+            hash,
+            root,
+            files.map(|p| (p, None)),
+            verify_only,
+            false,
+        )
+    }
+    pub fn register_declared(
+        dir: &Path,
+        hash: &str,
+        root: &Path,
+        files: impl Iterator<Item = (PathBuf, Option<u64>)>,
+        verify_only: bool,
+        recover_missing: bool,
+    ) -> io::Result<()> {
+        let mut empty = std::collections::BTreeSet::new();
+        let mut r = Receipt::capture(
+            root,
+            files.map(|(p, len)| {
+                if len == Some(0) {
+                    empty.insert(p.clone());
+                }
+                p
+            }),
+        )?;
+        if verify_only && r.files.values().any(Option::is_none) {
+            return Err(invalid(
+                "verify-only session requires all payload files to exist",
+            ));
+        }
+        // A declared empty file receives no piece writes. Leave it
+        // unopened while exclusively creating its missing siblings.
+        r.writable = !verify_only
+            && r.files.iter().all(|(p, g)| {
+                g.as_ref()
+                    .is_none_or(|s| s.length == 0 && empty.contains(p))
+            });
+        if recover_missing && !verify_only && r.files.values().any(Option::is_none) {
+            r.writable = true;
+        }
+        r.immutable = r
+            .files
+            .iter()
+            .filter_map(|(p, v)| v.as_ref().map(|_| p.clone()))
+            .collect();
+        let path = receipt(dir, hash);
+        // Missing proof always means read-only. Do not spend two syncs
+        // recording that default on each existing seed in a bulk add.
+        if !r.writable && !path.try_exists()? {
+            return Ok(());
+        }
+        persist(&path, &r)
+    }
+    // Only still-absent names can retain permission after an authorized
+    // move. All present destination files become immutable.
+    pub fn transfer_empty_grant(&self, previous: &Self) -> io::Result<()> {
+        let old = previous
+            .state
+            .lock()
+            .map_err(|_| invalid("prior mapping unavailable"))?;
+        let mut r = self
+            .state
+            .lock()
+            .map_err(|_| invalid("new mapping unavailable"))?;
+        if old.writable
+            && !old.files.is_empty()
+            && old.files.len() == r.files.len()
+            && old.files.values().any(Option::is_none)
+            && old.files.iter().all(|(p, g)| {
+                p.strip_prefix(&old.root).ok().is_some_and(|suffix| {
+                    r.files
+                        .get(&r.root.join(suffix))
+                        .is_some_and(|target| g.is_some() == target.is_some())
+                })
+            })
+        {
+            old.check_root()?;
+            r.check_all()?;
+            let mut fresh = r.clone();
+            fresh.immutable = fresh
+                .files
+                .iter()
+                .filter_map(|(p, v)| v.as_ref().map(|_| p.clone()))
+                .collect();
+            fresh.writable = true;
+            persist(&self.path, &fresh)?;
+            *r = fresh;
+        }
+        Ok(())
+    }
+
+    /// Start a *full* hash pass over the current names. A changed
+    /// generation discards every grant. It cannot authorize a repair.
+    pub fn begin_verify(&self) -> io::Result<()> {
+        let mut r = self
+            .state
+            .lock()
+            .map_err(|_| invalid("mapping unavailable"))?;
+        r.check_root()?;
+        if r.check_all().is_err() {
+            r.writable = false;
+            r.verified = false;
+            let fresh = Receipt::capture(&r.root, r.files.keys().cloned())?;
+            *r = fresh;
+        }
+        Ok(())
+    }
+    pub fn restrict(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.writable = false;
+        }
     }
     pub fn open(
         dir: &Path,
@@ -168,6 +290,7 @@ impl PayloadGuard {
             if old.root == r.root {
                 old.check_root()?;
                 if old.files == r.files {
+                    r.immutable = old.immutable;
                     r.writable = old.writable;
                     r.verified = old.verified;
                 }
@@ -193,6 +316,7 @@ impl PayloadGuard {
                 anchor: PathBuf::new(),
                 directory: (0, 0),
                 files: BTreeMap::new(),
+                immutable: Default::default(),
                 writable: false,
                 verified: false,
             }),
@@ -216,13 +340,22 @@ impl PayloadGuard {
         r.check_all()?;
         if complete {
             if r.files.values().any(Option::is_none) {
+                // A selection can finish while skipped siblings are missing.
+                // Keep creation rights for those names only and no delete proof.
+                if r.writable {
+                    return persist(&self.path, &r);
+                }
                 return Err(invalid("payload incomplete"));
             }
             if r.verified {
                 return Ok(());
             }
-            r.verified = true;
-            r.writable = false;
+            let mut sealed = r.clone();
+            sealed.verified = true;
+            sealed.writable = false;
+            persist(&self.path, &sealed)?;
+            *r = sealed;
+            return Ok(());
         } else if !r.writable {
             return Ok(());
         }
@@ -259,7 +392,7 @@ impl PayloadGuard {
             return Ok(None);
         };
         Ok(Some(
-            r.verified
+            (r.verified || (r.writable && r.files.values().any(Option::is_none)))
                 && r.root == root
                 && r.files.keys().all(|p| p.starts_with(root))
                 && r.check_all().is_ok(),
@@ -292,7 +425,7 @@ impl PayloadGuard {
             .lock()
             .map_err(|_| invalid("authority unavailable"))?;
         r.check_root()?;
-        if !r.writable {
+        if !r.writable || r.immutable.contains(path) {
             return Err(invalid("existing payload is verify-only"));
         }
         let entry = r
@@ -312,7 +445,7 @@ impl PayloadGuard {
             .lock()
             .map_err(|_| invalid("authority unavailable"))?;
         r.check_root()?;
-        if !r.writable {
+        if !r.writable || r.immutable.contains(path) {
             return Err(invalid("existing payload is verify-only"));
         }
         let expected = r
@@ -369,6 +502,21 @@ mod tests {
         assert!(guard.check_read(&p).is_err());
         assert!(!guard.trusted());
         assert!(PayloadGuard::may_delete(root, "a", root, std::iter::once(p.clone())).is_err());
+    }
+    #[test]
+    fn verify_only_rejects_missing_and_suppresses_prior_grants() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let p = root.join("new");
+        let files = || std::iter::once(p.clone());
+        assert!(PayloadGuard::register_with_policy(root, "a", root, files(), true).is_err());
+        PayloadGuard::register(root, "a", root, files()).unwrap();
+        let g = PayloadGuard::open(root, "a", root, files()).unwrap();
+        assert!(g.writable());
+        g.restrict();
+        assert!(!g.writable());
+        assert!(g.claim(&p).is_err());
+        assert!(!p.exists());
     }
     #[test]
     fn exclusive_creation_rejects_late_races_and_new_links() {

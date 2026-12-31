@@ -334,7 +334,7 @@ def adopt_copies(api, raw, key, stage, expected, report, timeout=86400):
                 and e['kind'] == 'check_requested' and e.get('payload', {}).get('job_id')}
 
     created = api('/api/v1/torrents', 'POST',
-                  {'save_path': str(stage), 'start': False, 'torrent_b64': base64.b64encode(raw).decode()})
+                  {'save_path': str(stage), 'start': False, 'recover_missing': True, 'torrent_b64': base64.b64encode(raw).decode()})
     if created['info_hash'] != key or inspect()[0]['state'] != 'paused':
         raise ValueError('Unexpected response. Check the library.')
     prior = receipts()
@@ -553,6 +553,8 @@ def seed_existing(api, metafile, root, confirm=None, timeout=24 * 3600):
         state, complete = readback()
         if state == 'paused' and complete:
             break
+        if state == 'error':
+            raise ValueError('Incomplete verification. Inspect the protected transfer.')
         if state not in ('checking', 'checking_resume_data', 'queued_checking', 'paused'):
             raise ValueError('Recheck interrupted. Inspect the transfer.')
         # A successful request can return before the cached paused row

@@ -73,6 +73,9 @@ pub struct FileInfo {
 /// JSON request body for `POST /api/v1/torrents`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddTorrentRequest {
+    /// Paused, reviewed recovery copies. Can create missing siblings only.
+    #[serde(default)]
+    pub recover_missing: bool,
     /// Base64-encoded .torrent file content.
     pub torrent_b64: Option<String>,
     /// Magnet link (alternative to torrent_b64).

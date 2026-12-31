@@ -384,7 +384,7 @@ struct JsonMigrationTorrent<'a> {
 }
 
 impl<'a> JsonMigrationTorrent<'a> {
-    fn project(torrent: &'a MigrationTorrent, options: &ImportOptions, stage: bool) -> Self {
+    fn project(torrent: &'a MigrationTorrent, options: &ImportOptions, _stage: bool) -> Self {
         let target = torrent.to_db_rows(options).torrent;
         Self {
             info_hash: &torrent.info_hash,
@@ -405,11 +405,7 @@ impl<'a> JsonMigrationTorrent<'a> {
             policy: &torrent.policy,
             files: &torrent.files,
             target_path: target.save_path,
-            target_state: if stage {
-                "stopped".into()
-            } else {
-                target.state
-            },
+            target_state: "stopped".into(),
         }
     }
 }
@@ -494,6 +490,12 @@ fn persist_torrent_blobs(plan: &MigrationPlan, blob_dir: &Path) -> anyhow::Resul
             bail!("source torrent changed after scanning, re-run migration");
         }
         let destination = blob_dir.join(format!("{}.torrent", torrent.info_hash));
+        // Never replace another registration. An identical orphan can
+        // be reused after a failed pre-commit import.
+        if destination.try_exists()? && read_torrent_blob(&destination)? == raw {
+            blobs += 1;
+            continue;
+        }
         rt_storage::create_new_file_no_follow(&destination)
             .and_then(|mut file| {
                 file.write_all(&raw)?;
@@ -746,6 +748,17 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // successful DB/fast-resume import while silently dropping the blob is
     // worse than failing the apply operation.
     let blob_dir = config.daemon.session_dir.join("torrents");
+    for torrent in &plan.torrents {
+        let old = config
+            .daemon
+            .session_dir
+            .join("payload-ownership")
+            .join(format!("{}.json", torrent.info_hash));
+        if old.try_exists()? {
+            rt_storage::remove_file_no_follow(&old)?;
+            rt_storage::sync_dir_no_follow(old.parent().context("invalid authority path")?)?;
+        }
+    }
     let blobs = persist_torrent_blobs(&plan, &blob_dir)?;
 
     let result = plan
@@ -776,7 +789,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 p.to_str().context("stage paths must be UTF-8")?,
             )?)
         };
-        let text=format!("[daemon]\nsession_dir={}\napi_bind=\"127.0.0.1:8080\"\n[storage]\ndownload_dir={}\n[db]\npath=\"state.db\"\n[dht]\nenabled=false\n[auth]\napi_tokens=[\"{}{}\"]\n",path(&config.daemon.session_dir)?,path(&root.join("downloads"))?,uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple());
+        let text=format!("[daemon]\nsession_dir={}\napi_bind=\"127.0.0.1:8080\"\n[storage]\nverify_only=true\ndownload_dir={}\n[db]\npath=\"state.db\"\n[dht]\nenabled=false\n[auth]\napi_tokens=[\"{}{}\"]\n",path(&config.daemon.session_dir)?,path(&root.join("downloads"))?,uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple());
         let tmp = root.join("config.pending");
         let ready = root.join("torrentng.toml");
         rt_storage::write_file_no_follow_sync(&tmp, text.as_bytes())?;

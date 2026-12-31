@@ -16,6 +16,9 @@ impl Engine {
         hash: &str,
         existing: Option<&str>,
     ) -> CmdResult<PathBuf> {
+        if self.config.storage.verify_only {
+            return Ok(destination);
+        }
         let Some(root) = self.config.storage.incomplete_dir.as_ref() else {
             return Ok(destination);
         };

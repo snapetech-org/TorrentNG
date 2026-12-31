@@ -482,6 +482,7 @@ impl Engine {
         .await
         .map_err(|e| crate::task_join_error_summary("public metainfo save", &e))??;
         self.add_torrent_after_blob(
+            false,
             prepared.public,
             Some(PathBuf::from(&entry.save_path)),
             true,

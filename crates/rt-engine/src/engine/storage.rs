@@ -17,6 +17,10 @@ impl Engine {
         save_path: Option<PathBuf>,
         reply: oneshot::Sender<CmdResult<Option<String>>>,
     ) {
+        if self.config.storage.verify_only && save_path.is_some() {
+            let _ = reply.send(Err("verify-only session blocks moves".into()));
+            return;
+        }
         if let Err(error) = self.ensure_swarm_unlinked(&info_hash) {
             let _ = reply.send(Err(error));
             return;
@@ -377,6 +381,9 @@ impl Engine {
     ) -> CmdResult<Option<String>> {
         if let Some(name) = name.as_deref() {
             validate_text_bytes(name, MAX_ENGINE_NAME_BYTES, "torrent name")?;
+        }
+        if self.config.storage.verify_only && save_path.is_some() {
+            return Err("verify-only session blocks moves".into());
         }
         validate_save_path_value(save_path.as_deref())?;
         self.ensure_torrent_jobs_idle(info_hash).await?;

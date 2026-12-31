@@ -494,6 +494,7 @@ impl Read {
     fn record_backend(&self, blocks: usize) {
         let counters = &self.submission._queued_bytes.counters;
         let index = class_index(IoClass::PeerRead);
+        record_lifetime_reads(index, blocks as u64, (blocks * self.block_len) as u64);
         counters.backend_read_ops_by_class[index].fetch_add(blocks as u64, Ordering::Relaxed);
         counters.backend_bytes_read_by_class[index]
             .fetch_add((blocks * self.block_len) as u64, Ordering::Relaxed);

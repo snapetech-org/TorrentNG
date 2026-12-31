@@ -2680,6 +2680,7 @@ impl Engine {
                             Err(error)
                         } else {
                             self.add_torrent_after_blob(
+                                _add_guard.recover_missing,
                                 *meta,
                                 save_path,
                                 paused,
@@ -3289,6 +3290,20 @@ impl Engine {
             }
 
             EngineCmd::ResumeTorrent { info_hash, reply } => {
+                // A dormant seed is already enabled. Inbound demand and
+                // tracker deadlines wake it independently. Recheck remains explicit.
+                if self
+                    .registry
+                    .read()
+                    .await
+                    .get(&info_hash)
+                    .is_some_and(|row| row.state == TorrentState::Seeding && row.amount_left == 0)
+                    && self.seed_stage.allow_transfer(&info_hash).is_ok()
+                    && self.ensure_swarm_active(&info_hash).is_ok()
+                {
+                    let _ = reply.send(Ok(()));
+                    return true;
+                }
                 if let Err(error) = self.ensure_torrent_storage_idle(&info_hash).await {
                     let _ = reply.send(Err(error));
                     return true;
@@ -4022,6 +4037,10 @@ impl Engine {
                 completed_steps,
                 reply,
             } => {
+                if self.config.storage.verify_only {
+                    let _ = reply.send(Err("verify-only session blocks storage plans".into()));
+                    return true;
+                }
                 return storage_control::execute_storage_plan(
                     self,
                     operation,
@@ -4030,7 +4049,7 @@ impl Engine {
                     completed_steps,
                     reply,
                 )
-                .await
+                .await;
             }
             EngineCmd::StoragePlanFinished {
                 job_id,
@@ -14103,6 +14122,15 @@ mod tests {
         let info_hash = meta_info_hash_hex(&meta);
         std::fs::create_dir_all(&save_root).unwrap();
         std::fs::write(save_root.join("restore.bin"), content).unwrap();
+        rt_storage::payload::PayloadGuard::open(
+            &config.daemon.session_dir,
+            &info_hash,
+            &save_root,
+            std::iter::once(save_root.join("restore.bin")),
+        )
+        .unwrap()
+        .checkpoint(true)
+        .unwrap();
         std::fs::write(torrent_blob_path(&config, &info_hash), &raw).unwrap();
 
         let mut conn = Connection::open_in_memory().unwrap();
@@ -14203,6 +14231,15 @@ mod tests {
         let info_hash = meta_info_hash_hex(&meta);
         let payload = save_root.join("restore.bin");
         std::fs::write(&payload, content).unwrap();
+        rt_storage::payload::PayloadGuard::open(
+            &config.daemon.session_dir,
+            &info_hash,
+            &save_root,
+            std::iter::once(save_root.join("restore.bin")),
+        )
+        .unwrap()
+        .checkpoint(true)
+        .unwrap();
         std::fs::write(torrent_blob_path(&config, &info_hash), &raw).unwrap();
 
         let conn = Connection::open_in_memory().unwrap();
@@ -14263,6 +14300,7 @@ mod tests {
             storage_plan_payload(STORAGE_JOB_OPERATION_PAYLOAD_DELETE, &plan, &[]);
         queued_payload["context"] = serde_json::json!({
             "info_hash": info_hash,
+            "authority_session": config.daemon.session_dir,
             "save_path_cleanup": true,
         });
         rt_db::append_job_event(

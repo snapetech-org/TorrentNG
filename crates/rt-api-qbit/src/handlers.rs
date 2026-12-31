@@ -1988,6 +1988,16 @@ pub async fn torrents_add(
                     "qBit torrent add failed"
                 );
                 rollback_qbit_added_torrents(engine, &added_hashes).await;
+                if e.contains("capacity exhausted")
+                    || (e.contains("allocation of") && e.contains("bytes denied"))
+                {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "5")],
+                        "Torrent admission busy. Retry after capacity is available.",
+                    )
+                        .into_response();
+                }
                 return (StatusCode::BAD_REQUEST, "Fails.").into_response();
             }
         };

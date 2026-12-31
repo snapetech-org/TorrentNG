@@ -579,7 +579,15 @@ impl Runner {
         if saved.is_none() && target.is_none() {
             return Ok(());
         }
-        let current = self.api.call("GET", "transfer/limits", Value::Null).await?;
+        // Derived ceiling fields are not operator edits or writable settings.
+        let writable = |value: &mut Value| {
+            if let Some(map) = value.as_object_mut() {
+                map.remove("effective_download_limit");
+                map.remove("effective_upload_limit");
+            }
+        };
+        let mut current = self.api.call("GET", "transfer/limits", Value::Null).await?;
+        writable(&mut current);
         let store = |record: &Override| -> Result<()> {
             self.db.execute(
                 "INSERT OR REPLACE INTO quiet VALUES (1,?1)",
@@ -589,6 +597,8 @@ impl Runner {
         };
         if let Some(saved) = saved {
             let mut record: Override = serde_json::from_str(&saved)?;
+            writable(&mut record.before);
+            writable(&mut record.target);
             if current != record.target && !record.manual {
                 record.manual = true;
                 store(&record)?;

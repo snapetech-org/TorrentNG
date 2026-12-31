@@ -3423,6 +3423,11 @@ impl TorrentTask {
     }
 
     /// Share the engine's crash-safety runtime with this task.
+    pub(crate) fn restrict_payload(&self) {
+        if let Some(g) = &self.storage.payload {
+            g.restrict();
+        }
+    }
     pub(crate) fn bind_payload(&mut self, session: &std::path::Path) {
         use rt_storage::payload::PayloadGuard;
         let files = self
@@ -4093,7 +4098,7 @@ impl TorrentTask {
                         } => {
                             if let Some(new_root) = new_save_root {
                                 self.save_root = new_root.clone();
-                                let session = self.storage.payload.as_ref().map(|p|p.session());
+                                let previous_payload = self.storage.payload.clone();
                                 self.storage = MountScheduler::new_for_path(
                                     StorageRootId::new(),
                                     &new_root,
@@ -4104,7 +4109,14 @@ impl TorrentTask {
                                         ..Default::default()
                                     },
                                 );
-                                if let Some(dir)=session {self.bind_payload(&dir);}
+                                if let Some(previous)=previous_payload {
+                                    self.bind_payload(&previous.session());
+                                    if let Some(g)=self.storage.payload.as_ref() {
+                                        if let Err(error)=g.transfer_empty_grant(&previous) {
+                                            warn!(%error,"preserving read-only access after move");
+                                        }
+                                    }
+                                }
                                 // Any file-prepared bookkeeping refers to
                                 // handles/allocations at the old path; the
                                 // files now live at a verified-identical
@@ -5583,6 +5595,11 @@ impl TorrentTask {
         // progress. Publish each piece below only after its current bytes
         // have been hashed, so a crash cannot restore stale-valid pieces.
         if subset.is_none() {
+            if let Some(g) = &self.storage.payload {
+                if let Err(error) = g.begin_verify() {
+                    warn!(%error,"payload generation unavailable");
+                }
+            }
             for piece in 0..self.piece_map.piece_count {
                 self.picker.reject_piece(piece as usize);
                 let (_, actions) = self.transfer_ledger.piece_failed_with_actions(piece);
@@ -6134,7 +6151,7 @@ impl TorrentTask {
                 }) => {
                     if let Some(new_root) = new_save_root {
                         self.save_root = new_root.clone();
-                        let session = self.storage.payload.as_ref().map(|p| p.session());
+                        let previous_payload = self.storage.payload.clone();
                         self.storage = MountScheduler::new_for_path(
                             StorageRootId::new(),
                             &new_root,
@@ -6145,8 +6162,13 @@ impl TorrentTask {
                                 ..Default::default()
                             },
                         );
-                        if let Some(dir) = session {
-                            self.bind_payload(&dir);
+                        if let Some(previous) = previous_payload {
+                            self.bind_payload(&previous.session());
+                            if let Some(g) = self.storage.payload.as_ref() {
+                                if let Err(error) = g.transfer_empty_grant(&previous) {
+                                    warn!(%error,"preserving read-only access after move");
+                                }
+                            }
                         }
                         lock_prepared_files(&self.prepared_files).clear();
                     }

@@ -53,7 +53,9 @@ const MAX_ENGINE_STORAGE_PLAN_TASKS: usize = 4;
 static ENGINE_STORAGE_PLAN_TASKS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug)]
-pub(crate) struct EngineAddTaskGuard;
+pub(crate) struct EngineAddTaskGuard {
+    pub(crate) recover_missing: bool,
+}
 
 impl Drop for EngineAddTaskGuard {
     fn drop(&mut self) {
@@ -73,7 +75,11 @@ pub(crate) fn try_acquire_engine_add_task() -> Option<EngineAddTaskGuard> {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
-            Ok(_) => return Some(EngineAddTaskGuard),
+            Ok(_) => {
+                return Some(EngineAddTaskGuard {
+                    recover_missing: false,
+                })
+            }
             Err(observed) => current = observed,
         }
     }

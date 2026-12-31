@@ -116,6 +116,18 @@ impl EngineHandle {
         category: Option<String>,
         tags: Vec<String>,
     ) -> CmdResult<String> {
+        self.add_torrent_raw_with_recovery(false, raw, save_path, paused, category, tags)
+            .await
+    }
+    pub async fn add_torrent_raw_with_recovery(
+        &self,
+        recover_missing: bool,
+        raw: Vec<u8>,
+        save_path: Option<std::path::PathBuf>,
+        paused: bool,
+        category: Option<String>,
+        tags: Vec<String>,
+    ) -> CmdResult<String> {
         if raw.len() > MAX_TORRENT_BYTES {
             return Err(format!(
                 "torrent metainfo contains {} bytes; maximum is {MAX_TORRENT_BYTES}",
@@ -132,6 +144,8 @@ impl EngineHandle {
         let parse_memory_lease =
             reserve_torrent_parse_memory(&self.resources, raw.capacity(), "torrent add command")?;
         let (reply, rx) = tokio::sync::oneshot::channel();
+        let mut add_guard = add_guard;
+        add_guard.recover_missing = recover_missing;
         self.send_command(EngineCmd::AddTorrentRaw {
             add_guard,
             raw,
@@ -481,10 +495,16 @@ impl EngineHandle {
     pub async fn stats(&self) -> CmdResult<EngineStats> {
         let (reply, rx) = tokio::sync::oneshot::channel();
         self.send_command(EngineCmd::GetStats { reply }).await?;
-        timeout(ENGINE_COMMAND_REPLY_TIMEOUT, rx)
+        let mut stats = timeout(ENGINE_COMMAND_REPLY_TIMEOUT, rx)
             .await
             .map_err(|_| "engine stats command timed out".to_owned())?
-            .map_err(|_| "engine dropped reply".to_owned())?
+            .map_err(|_| "engine dropped reply".to_owned())??;
+        let (ops, bytes) = rt_storage::scheduler::lifetime_backend_reads();
+        stats.storage_backend_read_ops_by_class = ops;
+        stats.storage_backend_bytes_read_by_class = bytes;
+        stats.storage_backend_read_ops = ops.into_iter().sum();
+        stats.storage_backend_bytes_read = bytes.into_iter().sum();
+        Ok(stats)
     }
 
     pub async fn subsystem_health(&self) -> CmdResult<EngineSubsystemHealth> {

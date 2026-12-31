@@ -696,6 +696,8 @@ async fn storage_peer_read_readahead_reduces_backend_reads_for_adjacent_blocks()
     );
 
     let mut max_cached_entries = 0usize;
+    let mut trace = Vec::new();
+    let started = std::time::Instant::now();
     for block in 0..32 {
         let offset = block * 16 * 1024;
         let data = scheduler
@@ -703,7 +705,17 @@ async fn storage_peer_read_readahead_reduces_backend_reads_for_adjacent_blocks()
             .await
             .unwrap();
         assert_eq!(&data[..], &payload[offset..offset + 16 * 1024]);
-        max_cached_entries = max_cached_entries.max(scheduler.stats().peer_read_cache_entries);
+        let stats = scheduler.stats();
+        trace.push((
+            offset,
+            started.elapsed(),
+            stats.peer_read_cache_entries,
+            stats.peer_read_cache_hits,
+            stats.peer_read_cache_evictions,
+            stats.backend_bytes_read_by_class[IoClass::PeerRead as usize],
+            stats.peer_read_cache_global_backing_bytes,
+        ));
+        max_cached_entries = max_cached_entries.max(stats.peer_read_cache_entries);
     }
 
     let stats = scheduler.stats();
@@ -731,7 +743,7 @@ async fn storage_peer_read_readahead_reduces_backend_reads_for_adjacent_blocks()
     assert!(backend_bytes >= payload.len() as u64);
     assert!(
         backend_bytes <= payload.len() as u64 + 16 * 1024,
-        "sequential readahead should stay within one block of useful bytes: {backend_bytes}"
+        "sequential readahead should stay within one block of useful bytes: {backend_bytes}. Per-block offset, elapsed, entries, hits, evictions, backend bytes, global backing {trace:?}"
     );
 }
 

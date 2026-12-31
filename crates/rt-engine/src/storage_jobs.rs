@@ -1548,9 +1548,12 @@ fn execute_storage_job(request: StorageJobExecution) -> StorageJobCompletion {
                 let session = data["context"]["authority_session"]
                     .as_str()
                     .ok_or("legacy delete needs ownership review")?;
-                let [hash] = job.affected_torrents.as_slice() else {
+                let hash = data["context"]["info_hash"]
+                    .as_str()
+                    .ok_or("missing delete owner")?;
+                if job.affected_torrents.iter().any(|owner| owner != hash) {
                     return Err("ambiguous delete owner".into());
-                };
+                }
                 rt_storage::payload::PayloadGuard::check_queued_delete(
                     std::path::Path::new(session),
                     hash,

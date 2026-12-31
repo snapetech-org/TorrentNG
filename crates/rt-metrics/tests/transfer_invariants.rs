@@ -510,8 +510,47 @@ async fn persisted_v2_completion_is_rechecked_after_restart() {
                 &receive_engine,
                 &receive_registry,
                 &case.info_hash,
+                TorrentState::Error,
+                "removed completed data must not start a repair",
+            )
+            .await;
+            assert!(!payload_root(&case.save_path, &case.fixture).exists());
+            // Only a deliberate new registration on an empty mapping can download.
+            receive_engine
+                .remove_torrent(case.info_hash.clone(), false)
+                .await
+                .unwrap();
+            receive_engine
+                .add_torrent_raw_with_labels(
+                    case.fixture.torrent.clone(),
+                    Some(case.save_path.clone()),
+                    true,
+                    None,
+                    Vec::new(),
+                )
+                .await
+                .unwrap();
+            receive_engine
+                .update_torrent_trackers(case.info_hash.clone(), Vec::new())
+                .await
+                .unwrap();
+            receive_engine
+                .set_transfer_owner(
+                    case.info_hash.clone(),
+                    rt_engine::TransferActorOwner::Reference,
+                )
+                .await
+                .unwrap();
+            receive_engine
+                .resume_torrent(case.info_hash.clone())
+                .await
+                .unwrap();
+            wait_for_state(
+                &receive_engine,
+                &receive_registry,
+                &case.info_hash,
                 TorrentState::Downloading,
-                "reference pure-v2 receiver after payload removal",
+                "fresh explicit registration",
             )
             .await;
             receive_engine
@@ -709,7 +748,7 @@ async fn persisted_v2_completion_is_rechecked_after_restart() {
                 )
             });
         let expected = if case.protocol == TransferProtocol::V2 {
-            TorrentState::Downloading
+            TorrentState::Error
         } else {
             TorrentState::Seeding
         };

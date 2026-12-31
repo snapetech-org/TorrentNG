@@ -788,6 +788,9 @@ impl Engine {
             })
             .await
             .map_err(anyhow::Error::msg)?;
+        if self.config.storage.verify_only && jobs.iter().any(|j| j.kind == JOB_KIND_STORAGE_PLAN) {
+            anyhow::bail!("pending storage job requires reconciliation before verify-only startup");
+        }
         for job in jobs.into_iter().filter(|job| {
             job.kind == JOB_KIND_STORAGE_PLAN
                 && matches!(

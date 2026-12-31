@@ -118,6 +118,8 @@ pub struct NetworkConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageConfig {
+    /// Existing-file migration session. Refuse download, move and deletion authority.
+    pub verify_only: bool,
     /// Default directory for downloaded content.
     pub download_dir: PathBuf,
     /// Optional existing root for unfinished payloads. Disabled by default.
@@ -582,6 +584,7 @@ impl Default for NetworkConfig {
 impl Default for StorageConfig {
     fn default() -> Self {
         StorageConfig {
+            verify_only: false,
             download_dir: dirs_default_download(),
             incomplete_dir: None,
             playback_marker: None,

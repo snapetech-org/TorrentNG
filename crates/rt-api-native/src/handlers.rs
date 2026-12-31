@@ -1077,6 +1077,7 @@ enum NativeTorrentAddSource {
 }
 
 struct NativeTorrentAddInput {
+    recover_missing: bool,
     metadata_only: bool,
     source: NativeTorrentAddSource,
     save_path: Option<PathBuf>,
@@ -1186,6 +1187,7 @@ fn native_torrent_add_input_from_json(
         source,
         save_path: normalize_optional_text(Some(request.save_path)).map(PathBuf::from),
         paused: !request.start.unwrap_or(true),
+        recover_missing: request.recover_missing,
         metadata_only: false,
         category: normalize_optional_text(request.category),
         tags: request.tags.unwrap_or_default(),
@@ -1314,6 +1316,7 @@ async fn native_torrent_add_input_from_multipart(
     Ok(NativeTorrentAddInput {
         source,
         save_path: normalize_optional_text(save_path).map(PathBuf::from),
+        recover_missing: false,
         paused: !start || metadata_only,
         metadata_only,
         category: normalize_optional_text(category),
@@ -1366,7 +1369,8 @@ pub async fn add_torrent(
             let Some(root) = grant.destination.as_ref() else {
                 return StatusCode::FORBIDDEN.into_response();
             };
-            if request.save_path.as_ref().is_some_and(|p| p != root)
+            if request.recover_missing
+                || request.save_path.as_ref().is_some_and(|p| p != root)
                 || request.category.is_some()
                 || !request.tags.is_empty()
                 || matches!(&request.source, NativeTorrentAddSource::Magnet(link) if !link.starts_with("magnet:?"))
@@ -1395,6 +1399,15 @@ pub async fn add_torrent(
             .into_response();
     };
 
+    if request.recover_missing
+        && (!request.paused
+            || request.save_path.is_none()
+            || !matches!(request.source, NativeTorrentAddSource::Torrent(_)))
+    {
+        return api_bad_request(
+            "Recovery requires paused local metainfo and an explicit save directory",
+        );
+    }
     let source = match request.source {
         NativeTorrentAddSource::Magnet(value)
             if value
@@ -1433,7 +1446,8 @@ pub async fn add_torrent(
         }
         NativeTorrentAddSource::Torrent(raw) => {
             engine
-                .add_torrent_raw_with_labels(
+                .add_torrent_raw_with_recovery(
+                    request.recover_missing,
                     raw,
                     request.save_path,
                     request.paused,
@@ -10971,6 +10985,7 @@ mod tests {
     #[test]
     fn native_add_and_rss_validators_bound_large_alternative_inputs() {
         let add = AddTorrentRequest {
+            recover_missing: false,
             torrent_b64: None,
             magnet: Some("m".repeat(MAX_MAGNET_BYTES + 1)),
             save_path: String::new(),
