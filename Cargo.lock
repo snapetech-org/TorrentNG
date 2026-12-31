@@ -1709,6 +1709,7 @@ dependencies = [
  "rt-hash",
  "rt-metainfo",
  "rt-metrics",
+ "rt-migrate",
  "rt-path",
  "rt-peer-manager",
  "rt-peer-wire",

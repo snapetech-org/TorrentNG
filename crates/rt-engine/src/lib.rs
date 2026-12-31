@@ -11,6 +11,8 @@ mod upload_probe;
 pub use outbound_resolver::configure_guarded_dns;
 mod ownership;
 mod seed_clock;
+#[cfg(target_os = "linux")]
+pub mod seed_only;
 pub use ownership::RemovalImpact;
 pub mod peer_id;
 pub mod peer_ingress;

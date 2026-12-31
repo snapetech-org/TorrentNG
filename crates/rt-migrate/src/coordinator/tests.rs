@@ -79,14 +79,6 @@ fn interrupted_handoff_keeps_reservations_and_rolls_back_only_owned_metadata() {
         forced: false,
         automatic: false,
     };
-    let receipt = Receipt {
-        creation: "first".into(),
-        generation: 7,
-    };
-    let stale = Receipt {
-        generation: 8,
-        ..receipt.clone()
-    };
     let mut journal = Journal::open(&db).unwrap();
     let mut e = journal
         .reserve("op".into(), proof.clone(), vec![owner.clone()], true)
@@ -100,11 +92,24 @@ fn interrupted_handoff_keeps_reservations_and_rolls_back_only_owned_metadata() {
         .reserve("cross".into(), shared, vec![owner.clone()], true)
         .is_err());
     drop(journal);
+    for command in [O::ExclusiveSource, O::AllStoppedAndDrained, O::TargetAbsent] {
+        let mut j = Journal::open(&db).unwrap();
+        e = j.advance(&e, command).unwrap();
+    }
+    let TorrentMeta::V1(meta) = fixture(b"hello") else {
+        panic!()
+    };
+    let mut j = Journal::open(&db).unwrap();
+    assert!(j.create_paused(&e, b"invalid", tmp.path()).is_err());
+    e = j.create_paused(&e, &meta.raw, tmp.path()).unwrap();
+    assert!(j.remove_owned_metadata(&e).is_err());
+    let receipt = e.receipt.clone().unwrap();
+    let stale = Receipt {
+        generation: receipt.generation + 1,
+        ..receipt.clone()
+    };
+    drop(j);
     for command in [
-        O::ExclusiveSource,
-        O::AllStoppedAndDrained,
-        O::TargetAbsent,
-        O::Created(&receipt),
         O::RecheckRequested(&receipt),
         O::Checked(&receipt, &proof),
         O::Ready(&receipt),
@@ -122,6 +127,10 @@ fn interrupted_handoff_keeps_reservations_and_rolls_back_only_owned_metadata() {
     ] {
         let mut j = Journal::open(&db).unwrap();
         assert_eq!(j.load("op").unwrap(), e);
+        assert_eq!(
+            j.reconciliation_queue().unwrap(),
+            vec![("op".into(), e.phase)]
+        );
         if e.phase == Phase::Inactive {
             assert!(j.advance(&e, O::RemoveOwned(&stale)).is_err());
         }
@@ -131,7 +140,14 @@ fn interrupted_handoff_keeps_reservations_and_rolls_back_only_owned_metadata() {
             assert!(j.advance(&e, O::SafeToRestore(&corrupt)).is_err());
         }
         let old = e.clone();
-        e = j.advance(&e, command).unwrap();
+        if e.phase == Phase::RemoveMetadata {
+            j.registration(&e).unwrap();
+            e = j.remove_owned_metadata(&e).unwrap();
+            assert!(j.registration(&e).is_err());
+            assert_eq!(fs::read(tmp.path().join("x")).unwrap(), b"hello");
+        } else {
+            e = j.advance(&e, command).unwrap();
+        }
         assert!(j.advance(&old, O::Unknown).is_err());
     }
     assert_eq!(e.phase, Phase::Restored);
@@ -157,4 +173,25 @@ fn qbit_resume_restores_private_tracker_tiers() {
     .unwrap();
     assert_eq!(config.0.as_deref(), Some("one"));
     assert_eq!(config.1, vec![vec!["one"], vec!["two"]]);
+}
+
+#[test]
+fn pieces_span_real_files_and_virtual_padding_but_empty_files_are_required() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("set");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("a"), b"abc").unwrap();
+    fs::write(root.join("b"), b"def").unwrap();
+    let mut raw=b"d4:infod5:filesld6:lengthi3e4:pathl1:aeed4:attr1:p6:lengthi2e4:pathl1:peed6:lengthi0e4:pathl1:zeed6:lengthi3e4:pathl1:beee4:name3:set12:piece lengthi16384e6:pieces20:".to_vec();
+    raw.extend(Sha1::digest(b"abc\0\0def"));
+    raw.extend(b"ee");
+    let meta = parse_torrent(&raw).unwrap();
+    assert!(verify_inner(&meta, dir.path(), |_| Ok(())).is_err());
+    assert!(!root.join("z").exists());
+    fs::write(root.join("z"), []).unwrap();
+    let proof = verify_inner(&meta, dir.path(), |_| Ok(())).unwrap();
+    assert_eq!(proof.files.len(), 3);
+    assert_eq!(proof.bytes, 6);
+    assert_eq!(proof.v1_pieces, 1);
+    assert!(!root.join("p").exists());
 }

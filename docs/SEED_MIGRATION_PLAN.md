@@ -1,6 +1,6 @@
 # Moving existing seeds from qBittorrent and rTorrent to TorrentNG
 
-**Status — read-only inventory, verification and journal tests. Cutover disabled.** The goal is to hand over
+**Status — read-only inventory and isolated seed engine tests. Production cutover disabled.** The goal is to hand over
 seeding one swarm at a time, keeping the existing files in place and the
 original registrations available for rollback. No production cutover is
 authorized by a successful inventory comparison.
@@ -51,6 +51,39 @@ The SQLite journal reserves aliases and physical file groups and checks
 generation-bound transitions, including failed announces and conditional
 rollback. It is a library under test. There is no production command
 dispatcher. An ambiguous result freezes ownership for reconciliation.
+
+## Exercise the isolated seed engine
+
+The Linux-only [seed reader](../crates/rt-engine/src/seed_only.rs) serves
+validated block requests from an explicitly verified registration. It has
+no write handle, picker, web-seed client, payload management or fallback
+path. On changed file identity it stops serving and requests isolation.
+The registration, metainfo and receipt live in the private migration
+journal, separate from the regular daemon's download tables. Use a private
+0700 directory, umask 077 and one journal per storage pool. The journal
+contains tracker secrets. Its worker lock serializes handoffs.
+
+The [handoff implementation](../crates/rt-engine/src/seed_only/handoff.rs)
+takes an adapter responsible for externally enforced ownership. The test
+adapter simulates source control, tracker acknowledgements and a lost stop
+reply. The engine performs both full reads on the real read-only fixture.
+Reopening a journal does not resume a swarm. Inspect the reconciliation
+queue and establish actual ownership before any further action.
+
+```sh
+cargo test --locked -p rt-migrate
+cargo test --locked -p rt-engine --test seed_only
+# Pass the executable path reported on the Running tests/seed_only.rs line.
+bash scripts/test_seed_only.sh /absolute/path/to/seed_only-HASH
+```
+
+The Docker fixture requires a local Linux daemon and a compatible test
+binary. It has no external network. The host changes only an eight-byte
+temporary file after the v1, v2 and hybrid readers serve correct blocks.
+All readers must then refuse further requests. This tests peer messages
+in process. Production peer routing, tracker announces, source fencing
+and automatic live restart reconciliation remain unqualified. Ordinary
+daemon adds and bulk imports do not acquire these protections.
 
 ## Why the existing importer is insufficient
 

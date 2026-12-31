@@ -137,6 +137,11 @@ impl Journal {
  id TEXT PRIMARY KEY, revision INTEGER NOT NULL,
  seed_only INTEGER NOT NULL DEFAULT 1 CHECK(seed_only=1),
  body TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS seed_registrations(
+ operation TEXT PRIMARY KEY REFERENCES operations(id),
+ creation TEXT UNIQUE NOT NULL, generation INTEGER NOT NULL,
+ root TEXT NOT NULL, metainfo BLOB NOT NULL,
+ seed_only INTEGER NOT NULL DEFAULT 1 CHECK(seed_only=1));
  CREATE TABLE IF NOT EXISTS reservations(
  resource TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES operations(id));
  CREATE TABLE IF NOT EXISTS history(
@@ -206,6 +211,23 @@ impl Journal {
         Ok(e)
     }
 
+    /// Read-only restart queue. Includes committed owners because active
+    /// upload authority never survives process exit. No timed-out intent is
+    /// automatically replayed or treated as a completed command.
+    pub fn reconciliation_queue(&self) -> Result<Vec<(String, Phase)>> {
+        let mut statement = self
+            .0
+            .prepare("SELECT body FROM operations WHERE seed_only=1 ORDER BY id")?;
+        let mut pending = Vec::new();
+        for body in statement.query_map([], |r| r.get::<_, String>(0))? {
+            let entry: Entry = serde_json::from_str(&body?)?;
+            if entry.phase != Phase::Restored {
+                pending.push((entry.operation, entry.phase));
+            }
+        }
+        Ok(pending)
+    }
+
     pub fn load(&self, id: &str) -> Result<Entry> {
         let body: String = self.0.query_row(
             "SELECT body FROM operations WHERE id=?1 AND seed_only=1",
@@ -215,9 +237,105 @@ impl Journal {
         Ok(serde_json::from_str(&body)?)
     }
 
+    /// The registration is in a separate table from ordinary torrents. No
+    /// download actor, fast-resume file or file management job can own it.
+    pub fn create_paused(&mut self, entry: &Entry, raw: &[u8], root: &Path) -> Result<Entry> {
+        if entry.phase != Phase::CreatePaused || !root.is_absolute() {
+            return Err(invalid("paused create intent required").into());
+        }
+        let meta = parse_torrent(raw)?;
+        if metainfo_digest(&meta) != entry.proof.metainfo_digest
+            || Identity::from_meta(&meta) != entry.proof.identity
+        {
+            return Err(invalid("metainfo changed").into());
+        }
+        let root = root.to_str().ok_or_else(|| invalid("non-UTF8 root"))?;
+        let receipt = Receipt {
+            creation: self
+                .0
+                .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?,
+            generation: entry.revision.try_into()?,
+        };
+        self.transition(entry, Observation::Created(&receipt), |tx| {
+            tx.execute(
+                "INSERT INTO seed_registrations(operation,creation,generation,root,metainfo)
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![entry.operation, receipt.creation, entry.revision, root, raw],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn registration(&self, entry: &Entry) -> Result<(TorrentMeta, PathBuf)> {
+        let receipt = entry
+            .receipt
+            .as_ref()
+            .ok_or_else(|| invalid("missing receipt"))?;
+        let (raw,path):(Vec<u8>,String)=self.0.query_row(
+            "SELECT s.metainfo,s.root FROM seed_registrations s JOIN operations o ON s.operation=o.id
+             WHERE s.operation=?1 AND s.creation=?2 AND s.generation=?3 AND s.seed_only=1
+               AND o.revision=?4 AND o.seed_only=1 AND o.body=?5",
+            params![
+                entry.operation,
+                receipt.creation,
+                i64::try_from(receipt.generation)?,
+                entry.revision,
+                serde_json::to_string(entry)?
+            ],
+            |r|Ok((r.get(0)?,r.get(1)?)),
+        )?;
+        let meta = parse_torrent(&raw)?;
+        if metainfo_digest(&meta) != entry.proof.metainfo_digest
+            || Identity::from_meta(&meta) != entry.proof.identity
+        {
+            return Err(invalid("identity mismatch").into());
+        }
+        Ok((meta, path.into()))
+    }
+
+    pub fn remove_owned_metadata(&mut self, entry: &Entry) -> Result<Entry> {
+        if entry.phase != Phase::RemoveMetadata {
+            return Err(invalid("remove intent required").into());
+        }
+        let receipt = entry
+            .receipt
+            .as_ref()
+            .ok_or_else(|| invalid("missing receipt"))?;
+        self.transition(entry, Observation::ConfirmedAbsent, |tx| {
+            let rows = tx.execute(
+                "DELETE FROM seed_registrations WHERE operation=?1
+                 AND creation=?2 AND generation=?3 AND seed_only=1",
+                params![
+                    entry.operation,
+                    receipt.creation,
+                    i64::try_from(receipt.generation)?
+                ],
+            )?;
+            if rows != 1 {
+                return Err(invalid("ownership mismatch").into());
+            }
+            Ok(())
+        })
+    }
+
     /// Compare and swap against the entire saved entry. Only a successful return
     /// authorizes dispatch of the corresponding intent once by this worker.
     pub fn advance(&mut self, entry: &Entry, event: Observation<'_>) -> Result<Entry> {
+        if matches!(
+            event,
+            Observation::Created(_) | Observation::ConfirmedAbsent
+        ) {
+            return Err(invalid("use the atomic registration methods").into());
+        }
+        self.transition(entry, event, |_| Ok(()))
+    }
+
+    fn transition(
+        &mut self,
+        entry: &Entry,
+        event: Observation<'_>,
+        change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>,
+    ) -> Result<Entry> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -231,6 +349,7 @@ impl Journal {
             return Err(invalid("stale worker").into());
         }
         let next = persisted.next(event)?;
+        change(&tx)?;
         tx.execute(
             "UPDATE operations SET revision=?1,body=?2 WHERE id=?3",
             params![next.revision, serde_json::to_string(&next)?, next.operation],

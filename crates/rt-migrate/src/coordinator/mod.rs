@@ -43,6 +43,36 @@ pub struct FileStamp {
     ctime: (i64, i64),
 }
 impl FileStamp {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// No creating, preparing or extending. Validate generation on both
+    /// sides of the read, and reject a changed mount or replacement path.
+    pub fn read_block(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        if buf.is_empty()
+            || buf.len() > V2_BLOCK_SIZE
+            || offset
+                .checked_add(buf.len() as u64)
+                .is_none_or(|end| end > self.length)
+        {
+            return Err(invalid("invalid block bounds"));
+        }
+        self.open_current()?.read_exact_at(buf, offset)?;
+        self.open_current()?;
+        Ok(())
+    }
+
+    fn open_current(&self) -> io::Result<File> {
+        let file = open_file_read_no_follow(&self.path)?;
+        check_mount(&file)?;
+        if Self::inspect(&file, &self.path, self.length)? != *self {
+            return Err(invalid("payload changed"));
+        }
+        Ok(file)
+    }
+
     fn inspect(file: &File, path: &Path, length: u64) -> io::Result<Self> {
         let m = file.metadata()?;
         if !m.is_file() || m.len() != length {
@@ -85,11 +115,30 @@ pub fn metainfo(torrent: &MigrationTorrent) -> io::Result<TorrentMeta> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proof {
+    pub metainfo_digest: [u8; 32],
     pub identity: Identity,
     pub files: Vec<FileStamp>,
     pub bytes: u64,
     pub v1_pieces: usize,
     pub v2_files: usize,
+}
+
+impl Proof {
+    pub fn check_generation(&self) -> io::Result<()> {
+        for file in &self.files {
+            file.open_current()?;
+        }
+        Ok(())
+    }
+}
+
+pub fn metainfo_digest(meta: &TorrentMeta) -> [u8; 32] {
+    let raw = match meta {
+        TorrentMeta::V1(v) => &v.raw,
+        TorrentMeta::Hybrid(v, _) => &v.raw,
+        TorrentMeta::V2(v) => &v.raw,
+    };
+    BlockHash::of(raw).0
 }
 
 pub fn verify(meta: &TorrentMeta, root: &Path) -> io::Result<Proof> {
@@ -110,6 +159,7 @@ fn verify_inner(
         TorrentMeta::Hybrid(v, w) => (Some(v.as_ref()), Some(w)),
     };
     let mut proof = Proof {
+        metainfo_digest: metainfo_digest(meta),
         identity: Identity::from_meta(meta),
         files: vec![],
         bytes: 0,

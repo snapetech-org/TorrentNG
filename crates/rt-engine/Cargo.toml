@@ -51,3 +51,6 @@ rt-utp         = { path = "../rt-utp" }
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rt-migrate = { path = "../rt-migrate" }
