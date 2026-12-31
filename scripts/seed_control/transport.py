@@ -1,6 +1,7 @@
 """Bounded BEP 3 upload listener. No peer discovery, outgoing peers or web seeds."""
 import http.client
 import ipaddress
+import json
 import os
 import socket
 import ssl
@@ -13,6 +14,27 @@ import libtorrent as lt
 from sources import require
 
 PROTOCOL = b"\x13BitTorrent protocol"
+
+
+def bind_interface(sock, interface):
+    if interface is None:
+        return
+    require(interface and hasattr(socket, "SO_BINDTODEVICE") and "\x00" not in interface
+            and len(interface.encode()) < 16, "invalid or unsupported protected interface")
+    require(socket.if_nametoindex(interface) > 0, "protected interface unavailable")
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0")
+
+
+def listener_socket(address, interface):
+    sock = socket.socket(socket.AF_INET6 if ":" in address[0] else socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        bind_interface(sock, interface)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(address)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
 
 
 class Tracker:
@@ -31,16 +53,36 @@ class Tracker:
                     "fixture requires loopback tracker and listener")
         else:
             require(self.url.scheme == "https" and self.url.port in (None, 443), "HTTPS required")
+        self.interface = os.environ.get("TORRENTNG_SEED_INTERFACE")
+        self.pinned = None
+        if self.interface is not None:
+            # Never resolve a private tracker through the host resolver
+            # while interface routing is enforced. Preserve TLS SNI.
+            hosts = json.loads(os.environ.get("TORRENTNG_SEED_TRACKER_ADDRESSES", "{}"))
+            require(isinstance(hosts, dict) and self.host in hosts and isinstance(hosts[self.host], str),
+                    "protected tracker requires a pinned address")
+            self.pinned = ipaddress.ip_address(hosts[self.host])
+            require(self.pinned.is_global or self.fixture and self.pinned.is_loopback,
+                    "unapproved tracker address")
+            with socket.socket() as probe:
+                bind_interface(probe, self.interface)
         self.interval = 1800
 
     def announce(self, event, uploaded):
         port = self.url.port or (80 if self.fixture else 443)
-        addresses = socket.getaddrinfo(self.host, port, type=socket.SOCK_STREAM)
-        require(addresses and (self.fixture or all(ipaddress.ip_address(a[4][0]).is_global
-                                                  for a in addresses)), "unsafe tracker address")
+        if self.pinned is None:
+            addresses = socket.getaddrinfo(self.host, port, type=socket.SOCK_STREAM)
+            require(addresses and (self.fixture or all(ipaddress.ip_address(a[4][0]).is_global
+                                                       for a in addresses)), "unsafe tracker address")
         conn = http.client.HTTPConnection(self.host, port, timeout=12)
         try:
-            conn.sock = socket.create_connection(addresses[0][4][:2], 12)
+            if self.pinned is None:
+                conn.sock = socket.create_connection(addresses[0][4][:2], 12)
+            else:
+                conn.sock = socket.socket(socket.AF_INET6 if self.pinned.version == 6 else socket.AF_INET)
+                bind_interface(conn.sock, self.interface)
+                conn.sock.settimeout(12)
+                conn.sock.connect((str(self.pinned), port))
             if not self.fixture:
                 conn.sock = ssl.create_default_context().wrap_socket(conn.sock, server_hostname=self.host)
             fields = dict(info_hash=self.key, peer_id=self.peer, port=self.port, uploaded=uploaded,
@@ -101,9 +143,7 @@ class Listener:
         self.budget = self.hub.budget if self.hub else UploadBudget(cfg.get("upload_bytes_per_second"))
         self.count_lock = threading.Lock()
         if not self.hub:
-            self.sock = socket.socket()
-            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self.sock.bind((cfg["listen"], cfg["port"]))
+            self.sock = listener_socket((cfg["listen"], cfg["port"]), os.environ.get("TORRENTNG_SEED_INTERFACE"))
             self.sock.settimeout(.4)
         self.key = bytes.fromhex(cfg["hash"])
         self.peer = peer
@@ -190,7 +230,8 @@ class Hub:
     """One bounded inbound TCP port for all committed workers on a host."""
     def __init__(self, address, *, upload_bytes_per_second=None):
         self.budget = UploadBudget(upload_bytes_per_second)
-        self.sock = socket.create_server(address, backlog=64)
+        self.sock = listener_socket(address, os.environ.get("TORRENTNG_SEED_INTERFACE"))
+        self.sock.listen(64)
         self.sock.settimeout(.5)
         self.routes = {}
         self.lock = threading.Lock()

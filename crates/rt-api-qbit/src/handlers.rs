@@ -1349,6 +1349,20 @@ pub async fn torrents_info(
             break;
         }
     }
+    // Compatibility clients may depend on an unbounded listing. Only
+    // enforce a configured ceiling, and never present a truncated library.
+    if let Some(value) = std::env::var_os("TORRENTNG_QBIT_INFO_MAX_ROWS") {
+        let Some(max) = value.to_str().and_then(|s| s.parse::<usize>().ok()) else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Invalid TORRENTNG_QBIT_INFO_MAX_ROWS",
+            )
+                .into_response();
+        };
+        if max > 0 && selected.len() > max {
+            return (StatusCode::PAYLOAD_TOO_LARGE,format!("{} matching torrents exceed the configured maximum of {max}. Use limit and offset with a pinned snapshot, filter hashes, or retain the sync/maindata rid.",selected.len())).into_response();
+        }
+    }
     let include_live = selected.len() <= QBIT_LIVE_PROJECTION_MAX_ENTRIES;
     let estimate = estimate_qbit_torrent_info_page_bytes(
         selected.iter().map(|index| {

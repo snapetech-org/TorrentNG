@@ -129,6 +129,14 @@ class Session:
     def confirm(self, active):
         absent(self.cfg)
         source_view(self.cfg, self.layout)
+        if self.client.paired:
+            # Both path namespaces must identify precisely the reserved
+            # inodes. A matching filename and tracker are not enough.
+            for name, _ in self.layout:
+                path = Path(self.client.paired) / name
+                if self.cfg.get("paired_view"):
+                    path = Path(self.cfg["paired_view"]) / path.relative_to("/")
+                require(path.samefile(self.client.path / name), "different paired source file")
         self.client.validate(active, self.layout, self.trackers)
 
     def exchange(self, text):

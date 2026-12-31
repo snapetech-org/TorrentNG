@@ -274,7 +274,7 @@ class SeedExisting(unittest.TestCase):
                 library.seed_existing(client, meta, root, plan['review'], timeout=1.0)
             self.assertFalse(starts)
             uri = '/api/v1/torrents/' + plan['info_hash']
-            wait_for(lambda: client(uri)['state'] == 'paused', 'failed verification kept paused', 8)
+            wait_for(lambda: client(uri)['state'] == 'error', 'failed verification held in error', 8)
             self.assertGreater(client(uri)['amount_left'], 0)
             self.assertEqual(changed.read_bytes(), b'Z' * len(files[changed]))
 

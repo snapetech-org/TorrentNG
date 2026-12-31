@@ -355,6 +355,7 @@ impl Plan {
                         egress,
                         submission,
                         seen: HashMap::new(),
+                        processed: HashMap::new(),
                     };
                     tokio::select! {biased; _=rx=>{},_=runner.run(self)=>{}}
                 });
@@ -562,12 +563,30 @@ struct Override {
     target: Value,
     manual: bool,
 }
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct WatchSignature {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+fn watch_signature(m: &std::fs::Metadata) -> std::io::Result<WatchSignature> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(WatchSignature {
+        len: m.len(),
+        modified: m.modified()?,
+        #[cfg(unix)]
+        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+    })
+}
 struct Runner {
     api: Api,
     submission: PathBuf,
     db: Connection,
     egress: rt_engine::OutboundEgressPolicy,
-    seen: HashMap<String, HashMap<PathBuf, (u64, std::time::SystemTime)>>,
+    seen: HashMap<String, HashMap<PathBuf, WatchSignature>>,
+    processed: HashMap<String, HashMap<PathBuf, WatchSignature>>,
 }
 impl Runner {
     async fn quiet(&self, plan: &Plan, now: Timestamp) -> Result<()> {
@@ -644,6 +663,7 @@ impl Runner {
         self.api.workflow_ids = next.workflow_ids();
         // Never carry a watch-folder stability observation to a new plan.
         self.seen.clear();
+        self.processed.clear();
         *plan = next;
         *digest = Some(fingerprint);
         Ok(())
@@ -660,6 +680,7 @@ impl Runner {
                 let error = self.reload(path, &mut plan, &mut digest).is_err();
                 if error && !invalid {
                     self.seen.clear();
+                    self.processed.clear();
                     tracing::warn!(
                         "automation reload refused, jobs suspended until a valid file returns"
                     );
@@ -823,9 +844,13 @@ impl Runner {
                     tracing::warn!(job=%id,"skipping oversized watch input");
                     continue;
                 }
-                current.insert(path, (m.len(), m.modified()?));
+                current.insert(path, watch_signature(&m)?);
             }
         }
+        self.processed
+            .entry(id.into())
+            .or_default()
+            .retain(|path, sig| current.get(path) == Some(sig));
         let prior = self
             .seen
             .insert(id.into(), current.clone())
@@ -833,7 +858,9 @@ impl Runner {
         let mut count = 0;
         let mut review = false;
         for (path, sig) in current {
-            if prior.get(&path) != Some(&sig) {
+            if prior.get(&path) != Some(&sig)
+                || self.processed.get(id).and_then(|known| known.get(&path)) == Some(&sig)
+            {
                 continue;
             }
             let Ok(raw) = rt_storage::read_file_no_follow_limited(&path, 16 * 1024 * 1024) else {
@@ -841,17 +868,42 @@ impl Runner {
                 continue;
             };
             let meta = path.symlink_metadata()?;
-            if (meta.len(), meta.modified()?) != sig || !meta.is_file() {
+            if watch_signature(&meta)? != sig || !meta.is_file() {
                 continue;
             }
             if self.known(id, &raw)? {
+                // Cache only durable successes. Reviewed and unconfirmed
+                // actions can be explicitly released by the operator.
+                #[cfg(unix)]
+                if self
+                    .db
+                    .query_row(
+                        "SELECT status='applied' FROM receipts WHERE key=?1",
+                        [receipt_key(id, &raw)],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .optional()?
+                    .unwrap_or(false)
+                {
+                    self.processed
+                        .entry(id.into())
+                        .or_default()
+                        .insert(path, sig);
+                }
                 continue;
             }
             let body = json!({"save_path":dest,"category":category,"start":start,"torrent_b64":base64::engine::general_purpose::STANDARD.encode(&raw)});
-            review |= self
-                .apply(id, "watch", &raw, "torrents", body)
-                .await
-                .is_err();
+            match self.apply(id, "watch", &raw, "torrents", body).await {
+                Ok(true) => {
+                    #[cfg(unix)]
+                    self.processed
+                        .entry(id.into())
+                        .or_default()
+                        .insert(path, sig);
+                }
+                Ok(false) => (),
+                Err(_) => review = true,
+            }
             count += 1;
             if count >= 32 {
                 break;

@@ -171,6 +171,14 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "paired sources disagree"):
             client.state()
 
+    def test_interface_mode_never_falls_back_to_host_dns(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ", {"TORRENTNG_SEED_INTERFACE": "missing",
+                                       "TORRENTNG_SEED_TRACKER_ADDRESSES": "{}"}), patch("socket.getaddrinfo") as dns:
+            with self.assertRaisesRegex(RuntimeError, "pinned address"):
+                Tracker(self.url.decode(), self.cfg, b"p"*20)
+            dns.assert_not_called()
+
     def test_protected_rate_and_revocation(self):
         import time
         from transport import UploadBudget
