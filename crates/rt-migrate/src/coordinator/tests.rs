@@ -196,3 +196,35 @@ fn pieces_span_real_files_and_virtual_padding_but_empty_files_are_required() {
     assert_eq!(proof.v1_pieces, 1);
     assert!(!root.join("p").exists());
 }
+
+#[test]
+fn stopped_import_requires_exact_unique_sources() {
+    use journal::{Journal, Owner};
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("x"), b"hello").unwrap();
+    let proof = verify_inner(&fixture(b"hello"), tmp.path(), |_| Ok(())).unwrap();
+    let mut j = Journal::open(&tmp.path().join("db")).unwrap();
+    let owner = Owner {
+        client: crate::MigrationSource::RTorrent,
+        id: proof.identity.v1.clone().unwrap(),
+        was_active: false,
+        forced: false,
+        automatic: false,
+    };
+    for bad in [
+        vec![],
+        vec![owner.clone(), owner.clone()],
+        vec![Owner {
+            id: "wrong".into(),
+            ..owner.clone()
+        }],
+        vec![Owner {
+            automatic: true,
+            ..owner.clone()
+        }],
+    ] {
+        assert!(j.reserve("bad".into(), proof.clone(), bad, true).is_err());
+    }
+    j.reserve("stopped".into(), proof, vec![owner], true)
+        .unwrap();
+}

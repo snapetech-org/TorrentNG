@@ -164,10 +164,22 @@ impl Journal {
         owners: Vec<Owner>,
         tracker_required: bool,
     ) -> Result<Entry> {
+        // A stopped-session import has no owner to resume. Require the exact
+        // canonical v1 identity, at most one row per client, and no automatic
+        // management. The restore transition still requires one active owner.
+        let active = owners.iter().filter(|o| o.was_active).count();
+        let stopped = active == 0
+            && !owners.is_empty()
+            && owners.len() <= 2
+            && (owners.len() == 1 || owners[0].client != owners[1].client)
+            && proof.identity.v2.is_none()
+            && owners
+                .iter()
+                .all(|o| !o.forced && !o.automatic && proof.identity.v1.as_ref() == Some(&o.id));
         if operation.is_empty()
             || proof.identity.hashes().next().is_none()
             || proof.files.is_empty()
-            || owners.iter().filter(|o| o.was_active).count() != 1
+            || (active != 1 && !stopped)
             || owners.iter().any(|o| {
                 o.id.is_empty()
                     || !matches!(

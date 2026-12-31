@@ -141,6 +141,11 @@ class Session:
         owners = [owner]
         if self.client.paired and self.client.drained:
             owners.append(dict(owner, client="RTorrent", was_active=False))
+        if "stopped_sources" in cfg:
+            clients = cfg["stopped_sources"]
+            require(clients in (["RTorrent"], ["QBittorrent"], ["RTorrent", "QBittorrent"]),
+                    "invalid stopped owners")
+            owners = [dict(owner, client=client, was_active=False) for client in clients]
         self.write(json.dumps(dict(operation=self.operation, owners=owners, hash=cfg["hash"],
                                    resume=self.mode == "resume", verify_only=self.mode == "verify")))
 

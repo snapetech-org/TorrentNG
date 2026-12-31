@@ -6,7 +6,7 @@ use anyhow::ensure;
 
 const LOCKED: &str = "seed-only migration is protected; use the ownership coordinator";
 
-#[derive(serde::Deserialize, PartialEq)]
+#[derive(Clone, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
     hash: String,
@@ -17,12 +17,16 @@ struct Registration {
     sha256: String,
 }
 
-#[derive(Default)]
-pub(super) struct SeedStage(HashMap<String, TorrentMeta>, Vec<Registration>, Vec<u8>);
+#[derive(Clone, Default)]
+pub(super) struct SeedStage {
+    rows: Arc<HashMap<String, Registration>>,
+    index: Arc<Vec<u8>>,
+    dir: PathBuf,
+}
 
 impl SeedStage {
     fn contains(&self, hash: &str) -> bool {
-        !self.0.is_empty() && self.0.contains_key(&hash.to_ascii_lowercase())
+        !self.rows.is_empty() && self.rows.contains_key(&hash.to_ascii_lowercase())
     }
 
     pub(super) fn allow_transfer(&self, hash: &str) -> CmdResult<()> {
@@ -34,24 +38,28 @@ impl SeedStage {
     }
 
     fn extends(&self, previous: &Self) -> bool {
-        previous.1.iter().all(|old| self.1.contains(old))
+        previous
+            .rows
+            .iter()
+            .all(|(key, old)| self.rows.get(key) == Some(old))
     }
 
     #[cfg(test)]
     fn load(dir: &Path) -> anyhow::Result<(Self, Vec<TorrentEntry>)> {
-        Ok(Self::changed(dir, &[])?.unwrap())
+        Ok(Self::changed(dir, &Self::default())?.unwrap())
     }
 
-    fn changed(dir: &Path, previous: &[u8]) -> anyhow::Result<Option<(Self, Vec<TorrentEntry>)>> {
-        let index = rt_storage::read_file_no_follow_limited(&dir.join("index.json"), 1024 * 1024)?;
-        if !previous.is_empty() && index == previous {
+    fn changed(dir: &Path, previous: &Self) -> anyhow::Result<Option<(Self, Vec<TorrentEntry>)>> {
+        let index =
+            rt_storage::read_file_no_follow_limited(&dir.join("index.json"), 16 * 1024 * 1024)?;
+        if !previous.index.is_empty() && index == *previous.index {
             return Ok(None);
         }
         let records: Vec<Registration> = serde_json::from_slice(&index)?;
-        ensure!(records.len() <= 256, "oversized migration stage");
-        let mut catalog = Self::default();
+        ensure!(records.len() <= 16384, "oversized migration stage");
+        let mut rows = HashMap::new();
         let mut entries = Vec::new();
-        let mut budget = 32usize * 1024 * 1024;
+
         for r in &records {
             ensure!(
                 r.hash.len() == 40 && r.hash.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -69,24 +77,14 @@ impl SeedStage {
                 r.checked > 0 && r.bytes > 0 && !r.category.is_empty() && r.category.len() <= 64,
                 "invalid verification record"
             );
-            let raw = rt_storage::read_file_no_follow_limited(
-                &dir.join(format!("{}.torrent", r.hash)),
-                budget.min(MAX_TORRENT_BYTES),
-            )?;
-            budget = budget
-                .checked_sub(raw.len())
-                .context("migration stage budget")?;
             ensure!(
-                hex::encode(sha2::Sha256::digest(&raw)) == r.sha256,
-                "staged metainfo changed"
+                rows.insert(r.hash.clone(), r.clone()).is_none(),
+                "duplicate migration entry"
             );
-            let meta = rt_metainfo::parse_torrent(&raw)?;
-            ensure!(
-                matches!(&meta,TorrentMeta::V1(v) if v.webseeds.is_empty())
-                    && meta_info_hash_hex(&meta) == r.hash
-                    && meta_total_length(&meta) == r.bytes,
-                "stage identity or layout mismatch"
-            );
+            if previous.rows.get(&r.hash) == Some(r) {
+                continue;
+            }
+            let meta = Self::metainfo(dir, r)?;
             let mut entry = TorrentEntry::new(
                 r.hash.clone(),
                 meta.name().to_owned(),
@@ -98,28 +96,57 @@ impl SeedStage {
             entry.added_at = r.checked;
             entry.category = Some(r.category.clone());
             entry.tags = vec!["seed_only".into(), "staged".into()];
-            ensure!(
-                catalog.0.insert(r.hash.clone(), meta).is_none(),
-                "duplicate migration entry"
-            );
             entries.push(entry);
         }
-        catalog.1 = records;
-        catalog.2 = index;
-        Ok(Some((catalog, entries)))
+        Ok(Some((
+            Self {
+                rows: Arc::new(rows),
+                index: Arc::new(index),
+                dir: dir.to_owned(),
+            },
+            entries,
+        )))
+    }
+
+    fn metainfo(dir: &Path, r: &Registration) -> anyhow::Result<TorrentMeta> {
+        let raw = rt_storage::read_file_no_follow_limited(
+            &dir.join(format!("{}.torrent", r.hash)),
+            MAX_TORRENT_BYTES,
+        )?;
+        ensure!(
+            hex::encode(sha2::Sha256::digest(&raw)) == r.sha256,
+            "staged metainfo changed"
+        );
+        let meta = rt_metainfo::parse_torrent(&raw)?;
+        ensure!(
+            matches!(&meta,TorrentMeta::V1(v) if v.webseeds.is_empty())
+                && meta_info_hash_hex(&meta) == r.hash
+                && meta_total_length(&meta) == r.bytes,
+            "stage identity or layout mismatch"
+        );
+        Ok(meta)
     }
 
     // Reject before any task, storage plan, job or tracker request can start.
     pub(super) fn filter(&self, cmd: EngineCmd) -> Option<EngineCmd> {
-        if self.0.is_empty() {
+        if self.rows.is_empty() {
             return Some(cmd);
         }
         use EngineCmd::*;
         match cmd {
             GetTorrentMetadata { info_hash, reply } if self.contains(&info_hash) => {
-                let mut result = metadata_from_meta(&self.0[&info_hash.to_ascii_lowercase()]);
-                result.piece_states.fill(EnginePieceState::Complete);
-                let _ = reply.send(Ok(result));
+                let row = self.rows[&info_hash.to_ascii_lowercase()].clone();
+                let dir = self.dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = Self::metainfo(&dir, &row)
+                        .map(|meta| {
+                            let mut result = metadata_from_meta(&meta);
+                            result.piece_states.fill(EnginePieceState::Complete);
+                            result
+                        })
+                        .map_err(|error| error.to_string());
+                    let _ = reply.send(result);
+                });
             }
             IncomingPeer { info_hash, .. } | RegisterDhtTorrent { info_hash, .. }
                 if self.contains(&info_hash) => {}
@@ -209,7 +236,7 @@ impl Engine {
         let Some(dir) = std::env::var_os("TNG_SEED_STAGE") else {
             return Ok(());
         };
-        let previous = self.seed_stage.2.clone();
+        let previous = self.seed_stage.clone();
         let Some((stage, mut entries)) =
             tokio::task::spawn_blocking(move || SeedStage::changed(Path::new(&dir), &previous))
                 .await??
@@ -254,7 +281,7 @@ fn projected_state(hash: &str, lease: Option<&Lease>, checking: Option<&Lease>) 
 }
 
 fn read_lease(path: &Path, now: i64) -> Option<Lease> {
-    let bytes = rt_storage::read_file_no_follow_limited(path, 65536).ok()?;
+    let bytes = rt_storage::read_file_no_follow_limited(path, 1024 * 1024).ok()?;
     let lease: Lease = serde_json::from_slice(&bytes).ok()?;
     (lease.at <= now && lease.at >= now.saturating_sub(5)).then_some(lease)
 }
@@ -264,7 +291,7 @@ impl Engine {
         if let Err(error) = self.restore_seed_stage().await {
             warn!(%error, "Rejected seed catalog update");
         }
-        if self.seed_stage.0.is_empty() {
+        if self.seed_stage.rows.is_empty() {
             return;
         }
         let Some(path) = std::env::var_os("TNG_SEED_STATUS") else {
@@ -281,7 +308,7 @@ impl Engine {
         .await
         .unwrap_or_default();
         let mut registry = self.registry.write().await;
-        for hash in self.seed_stage.0.keys() {
+        for hash in self.seed_stage.rows.keys() {
             let uploaded = lease.as_ref().and_then(|l| l.active.get(hash)).copied();
             let state = projected_state(hash, lease.as_ref(), checking.as_ref());
             let Some(before) = registry.get(hash) else {
@@ -356,11 +383,11 @@ mod tests {
     fn catalog_is_append_only_and_checks_are_distinct_from_seeding() {
         let (dir, id) = fixture();
         let (stage, _) = SeedStage::load(dir.path()).unwrap();
-        assert!(SeedStage::changed(dir.path(), &stage.2).unwrap().is_none());
+        assert!(SeedStage::changed(dir.path(), &stage).unwrap().is_none());
         assert!(stage.extends(&SeedStage::default()));
         assert!(!SeedStage::default().extends(&stage));
         let (mut altered, _) = SeedStage::load(dir.path()).unwrap();
-        altered.1[0].bytes += 1;
+        Arc::make_mut(&mut altered.rows).get_mut(&id).unwrap().bytes += 1;
         assert!(!altered.extends(&stage));
         let idle = Lease {
             at: 0,

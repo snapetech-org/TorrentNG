@@ -129,7 +129,7 @@ def check_capacity(limit, occupied):
             "seed session limit reached or invalid")
 
 
-def run(base, scgi, address, user_agent, prefix, hosts, config_for, *, limit=30):
+def run(base, scgi, address, user_agent, prefix, hosts, config_for, *, limit=30, extension=None):
     check_capacity(limit, 0)
     os.umask(0o077)
     state = base / "seed-state"
@@ -144,6 +144,8 @@ def run(base, scgi, address, user_agent, prefix, hosts, config_for, *, limit=30)
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
+    if extension is not None:
+        extension.start(hub, peer, stop)
     orders = state / "orders"
     done = state / "accepted"
     db = state / "ownership.sqlite"
@@ -188,7 +190,7 @@ def run(base, scgi, address, user_agent, prefix, hosts, config_for, *, limit=30)
 
     try:
         while not stop.is_set():
-            active = {}
+            active = extension.active() if extension is not None else {}
             busy = False
             for key, session in sessions.items():
                 if session.finished.is_set():
@@ -218,6 +220,7 @@ def run(base, scgi, address, user_agent, prefix, hosts, config_for, *, limit=30)
                         break
             stop.wait(1)
     finally:
+        stop.set()
         hub.close()
         for session in sessions.values():
             session.stopping = True
