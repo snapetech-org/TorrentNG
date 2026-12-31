@@ -675,6 +675,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // The source may be complete, but an imported row has no local write grant.
     for torrent in &mut plan.torrents {
         torrent.paused = Some(true);
+        // Keep cumulative counters, selection and labels. Neither the source
+        // bitmap nor a partial block proves what is at the translated path.
+        torrent.completed = Some(false);
+        for file in &mut torrent.files {
+            file.completed_bytes = None;
+        }
+        if let Some(resume) = &mut torrent.fastresume {
+            resume.pieces.fill(rt_fastresume::PieceState::Unknown);
+            resume.partial_pieces.clear();
+        }
     }
     let db_path = config.db_path();
     let fastresume_dir = config.daemon.session_dir.join("fastresume");

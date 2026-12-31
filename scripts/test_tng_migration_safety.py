@@ -65,6 +65,23 @@ class MigrationSafety(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(), replacement)
             self.assertEqual(self.path.with_suffix(".saved").read_bytes(), self.contents)
 
+    def test_verify_only_upgrade_holds_legacy_seed_without_local_proof(self):
+        s = self.session
+        self.path.write_bytes(self.contents)
+        with s.run(self.binary):
+            key = s.add(metainfo(self.contents))
+            uri = "/api/v1/torrents/" + key
+            s.call(uri + "/start", "POST")
+            wait_for(lambda: s.call(uri)["state"] == "seeding", "verified seed")
+        (s.data.parent / "state" / "payload-ownership" / (key + ".json")).unlink()
+        s.config.write_text(s.config.read_text().replace("[storage]", "[storage]\nverify_only=true"))
+        with s.run(self.binary):
+            self.assertEqual(s.call(uri)["state"], "error")
+            self.assertEqual(s.call(uri)["amount_left"], len(self.contents))
+            s.call(uri + "/start", "POST")
+            wait_for(lambda: s.call(uri)["state"] == "seeding", "reverified seed")
+            self.assertEqual(self.path.read_bytes(), self.contents)
+
     def test_private_only_rejects_public_and_unresolved_adds(self):
         s = self.session
         s.config.write_text(s.config.read_text().replace("[network]", "[network]\nprivate_only=true"))

@@ -48,21 +48,38 @@ impl Engine {
             .map_err(anyhow::Error::msg)?;
         // Do this off the actor and never trust a changed generation on a cold row.
         let session = self.config.daemon.session_dir.clone();
-        let rows=tokio::task::spawn_blocking(move || {
+        let verify_only = self.config.storage.verify_only;
+        let rows = tokio::task::spawn_blocking(move || {
             for row in &mut rows {
-                if state_from_str(&row.state)==TorrentState::Seeding {
-                    match rt_storage::payload::PayloadGuard::cold_verified(&session,&row.info_hash,Path::new(&row.save_path)) {
-                        Ok(Some(true)) | Ok(None) => (),
-                        _ => {
-                            warn!(torrent=%row.info_hash,"payload missing or changed. Holding until explicit recheck");
-                            row.state="error".into();
-                            row.amount_left=row.total_length;
+                let state = state_from_str(&row.state);
+                let active = matches!(
+                    state,
+                    TorrentState::Downloading | TorrentState::Checking | TorrentState::Queued
+                        | TorrentState::MetadataPending | TorrentState::Seeding
+                );
+                if state != TorrentState::Seeding
+                    && !(verify_only && (active || row.amount_left == 0))
+                {
+                    continue;
+                }
+                match rt_storage::payload::PayloadGuard::cold_verified(
+                    &session, &row.info_hash, Path::new(&row.save_path),
+                ) {
+                    Ok(Some(true)) if !verify_only || !active || state == TorrentState::Seeding => (),
+                    Ok(None) if !verify_only => (),
+                    _ => {
+                        warn!(torrent = %row.info_hash, "unverified or changed payload held until explicit recheck");
+                        if active {
+                            row.state = "error".into();
                         }
+                        row.amount_left = row.total_length;
+                        row.completed_at = None;
                     }
                 }
             }
             rows
-        }).await?;
+        })
+        .await?;
         let restore_now = Instant::now();
         let restore_now_unix = unix_now_i64();
         // The rows stay alive for the entire restore. Borrow their save-path

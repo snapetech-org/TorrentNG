@@ -390,7 +390,7 @@ def main():
         "options": {
             k: os.environ[k]
             for k in ("TORRENTNG_AUTOMATION_FILE", "TORRENTNG_SCOPED_TOKENS_FILE", "TNG_STATIC_DIR",
-                      "TNG_SEED_STAGE", "TNG_SEED_STATUS")
+                      "TNG_SEED_STAGE", "TNG_SEED_STATUS", "TORRENTNG_QBIT_INFO_MAX_ROWS")
             if k in os.environ
         },
     }
