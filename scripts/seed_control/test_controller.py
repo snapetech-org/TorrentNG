@@ -114,6 +114,52 @@ class Controls(unittest.TestCase):
             if expected:
                 listener.close()
 
+    def test_paired_mapping_and_tracker(self):
+        client = Clients(dict(self.cfg, paired_path="/mapped"), self.key)
+        client.state = lambda: True
+        values = {"d.base_path": "/mapped/x", "d.is_multi_file": 0,
+                  "f.multicall": [["x", 1, 1]], "t.multicall": [["url"]]}
+        client.rt = lambda method, *_: values[method]
+        client.web = lambda route: ([dict(name="x", size=1, progress=1, priority=1)]
+                                    if "files" in route else [dict(url="url", tier=0)])
+        (self.root / "x").write_bytes(b"x")
+        client.validate(True, [("x", 1)], ["url"])
+        for field, bad in [("t.multicall", [["other"]]), ("d.base_path", "/elsewhere/x"),
+                           ("f.multicall", [["x", 1, 0]])]:
+            old = values[field]
+            values[field] = bad
+            with self.assertRaises(RuntimeError):
+                client.validate(True, [("x", 1)], ["url"])
+            values[field] = old
+
+    def test_paired_stop(self):
+        from unittest.mock import Mock, patch
+        client = Clients(dict(self.cfg, paired_path="/mapped"), self.key)
+        client.rt = Mock()
+        client.web = Mock()
+        client.rt_state = Mock(return_value=False)
+        client.state = Mock(side_effect=[True, True, True, False, False])
+        with self.assertRaises(RuntimeError):
+            client.change(False)
+        client.drain_duplicate()
+        with patch("sources.time.sleep"):
+            client.change(False)
+        client.rt.assert_called_once_with("d.stop", self.key.upper())
+        client.web.assert_called_once_with("torrents/stop", post=True)
+        client.state = Mock(return_value=False)
+        with self.assertRaises(RuntimeError):
+            client.change(True)
+
+    def test_paired_disagreement(self):
+        from unittest.mock import Mock
+        client = Clients(dict(self.cfg, paired_path="/mapped"), self.key)
+        client.web = Mock(return_value=[dict(hash=self.key, infohash_v1=self.key,
+            state="stoppedUP", progress=1, amount_left=0, auto_tmm=False,
+            force_start=False, save_path=str(self.root))])
+        client.rt_state = Mock(return_value=True)
+        with self.assertRaisesRegex(RuntimeError, "paired sources disagree"):
+            client.state()
+
     def test_batch_capacity(self):
         from batch import check_capacity
         check_capacity(90, 89)

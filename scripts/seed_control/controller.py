@@ -138,7 +138,10 @@ class Session:
         self.proc = subprocess.Popen(args, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         owner = dict(client="QBittorrent" if self.client.qb else "RTorrent", id=cfg["hash"],
                      was_active=True, forced=False, automatic=False)
-        self.write(json.dumps(dict(operation=self.operation, owners=[owner], hash=cfg["hash"],
+        owners = [owner]
+        if self.client.paired and self.client.drained:
+            owners.append(dict(owner, client="RTorrent", was_active=False))
+        self.write(json.dumps(dict(operation=self.operation, owners=owners, hash=cfg["hash"],
                                    resume=self.mode == "resume", verify_only=self.mode == "verify")))
 
     def run(self):

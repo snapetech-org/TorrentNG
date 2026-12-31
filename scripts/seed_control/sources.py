@@ -55,6 +55,9 @@ class Clients:
         self.cfg = config
         self.key = infohash
         self.qb = config["source"] == "qb"
+        self.drained = False
+        self.paired = config.get("paired_path")
+        require(not self.paired or self.qb and Path(self.paired).is_absolute(), "bad paired owner")
         self.path = Path(config["payload"]).resolve(strict=True)
         self.source_path = Path(config["client_path"])
         require(self.source_path.is_absolute(), "absolute source path required")
@@ -89,8 +92,14 @@ class Clients:
                     Path(row["save_path"]) == self.source_path, "qBittorrent ownership changed")
             require(row["state"] in ("uploading", "stalledUP", "stoppedUP", "pausedUP"),
                     "unsafe qBittorrent state")
-            return row["state"] in ("uploading", "stalledUP")
+            active = row["state"] in ("uploading", "stalledUP")
+            if self.paired:
+                require((active and not self.drained) == self.rt_state(), "paired sources disagree")
+            return active
         require(not rows, "qBittorrent also owns this swarm")
+        return self.rt_state()
+
+    def rt_state(self):
         key = self.key.upper()
         require(self.rt("d.hash", key).lower() == self.key and self.rt("d.complete", key) == 1
                 and self.rt("d.left_bytes", key) == 0 and not self.rt("d.hashing", key),
@@ -103,18 +112,23 @@ class Clients:
         require(self.state() == active, "source ownership changed")
         key = self.key.upper()
         if self.qb:
-            require(all(h.lower() != self.key for h in self.rt("download_list", "", "main")),
-                    "rTorrent also owns this swarm")
+            if self.paired:
+                require(len(layout) == 1 and "/" not in layout[0][0] and
+                        not self.rt("d.is_multi_file", key), "paired source must be a single file")
+            else:
+                require(all(h.lower() != self.key for h in self.rt("download_list", "", "main")),
+                        "rTorrent also owns this swarm")
             files = self.web("torrents/files?hash=" + self.key)
             require([(f["name"], f["size"]) for f in files] == layout and
                     all(f["progress"] == 1 and f["priority"] > 0 for f in files),
                     "qBittorrent file selection changed")
             current = [x["url"] for x in self.web("torrents/trackers?hash=" + self.key)
                        if x["tier"] >= 0]
-        else:
+            require(current == trackers, "tracker configuration changed")
+        if not self.qb or self.paired:
             base = Path(self.rt("d.base_path", key))
-            expected = self.source_path / Path(layout[0][0]).parts[0]
-            if base == Path(".") and not active and not self.rt("d.is_open", key):
+            expected = Path(self.paired or self.source_path) / Path(layout[0][0]).parts[0]
+            if base == Path(".") and (not active or self.drained) and not self.rt("d.is_open", key):
                 directory = Path(self.rt("d.directory", key))
                 base = directory if self.rt("d.is_multi_file", key) else directory / expected.name
             require(base == expected, "rTorrent base path changed")
@@ -129,7 +143,15 @@ class Clients:
             require(file.resolve(strict=True) == file and file.is_file() and
                     file.stat().st_size == length, "payload mapping mismatch")
 
+    def drain_duplicate(self):
+        require(self.paired and not self.drained and self.state(), "expected two active owners")
+        self.rt("d.stop", self.key.upper())
+        wait_for(lambda: not self.rt_state())
+        self.drained = True
+        require(self.state(), "primary source changed")
+
     def change(self, start):
+        require(not self.paired or (self.drained and not start), "paired stop needs confirmed drain")
         require(self.state() != start, "unexpected source state")
         if self.qb:
             self.web("torrents/" + ("start" if start else "stop"), post=True)

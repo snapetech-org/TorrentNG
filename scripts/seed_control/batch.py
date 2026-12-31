@@ -76,12 +76,30 @@ class Managed(Session):
             self.next_full = time.monotonic() + 60
         else:
             absent(self.cfg)
-            require(self.client.state() == active and self.client.key not in self.owners.list(),
+            require(self.client.state() == active and (self.client.paired or self.client.key not in self.owners.list()),
                     "ownership changed")
 
     def heartbeat(self):
         require(not self.cfg["hub"].closed and self.announced, "tracker or listener unavailable")
         self.ready.set()
+
+    def run(self):
+        if self.client.paired:
+            marker = Path(self.cfg["state"]) / (self.operation + ".pair")
+            record = dict(hash=self.client.key, operation=self.operation, path=self.client.paired,
+                          primary="QBittorrent", duplicate="RTorrent", originally_active=True)
+            if self.mode == "handoff":
+                self.confirm(True)
+                require(not marker.exists() and not self.stopping, "duplicate drain cancelled")
+                publish(marker, dict(record, phase="stop_duplicate"))
+                self.client.drain_duplicate()
+                self.confirm(True)
+                publish(marker, dict(record, phase="duplicate_stopped"))
+            else:
+                require(self.mode == "resume" and json.loads(marker.read_bytes()) ==
+                        dict(record, phase="duplicate_stopped"), "missing duplicate receipt")
+                self.client.drained = True
+        super().run()
 
     def execute(self):
         try:
@@ -150,6 +168,10 @@ def run(base, scgi, address, user_agent, prefix, hosts, config_for, *, limit=30)
         require(cfg["tracker_host"] in hosts and cfg["source"] == "qb", "unapproved tracker or owner")
         cfg.update(hub=hub, listen=address[0], port=address[1], user_agent=user_agent, peer_id=peer)
         raw, layout, _, _ = prepare(cfg)
+        if "paired_path" in order:
+            require(order["paired_path"] == cfg.get("approved_pair") and order["paired_path"],
+                    "unapproved paired mapping")
+            cfg["paired_path"] = order["paired_path"]
         require(hashlib.sha256(raw).hexdigest() == order["sha256"] and
                 cfg["payload"] == order["payload"], "changed swarm or mapping")
         require(all((Path(cfg["payload"]) / name).stat().st_ctime_ns <= order["checked_ns"]
