@@ -73,6 +73,7 @@ impl Geometry {
 pub struct SeedOnly {
     journal: Journal,
     checked: Entry,
+    authority_token: Option<(i64, u64)>,
     geometry: Geometry,
     root: PathBuf,
     files: HashMap<PathBuf, FileStamp>,
@@ -148,11 +149,11 @@ impl SeedOnly {
 
     pub fn check_payload(&mut self) -> Result<()> {
         ensure!(!self.stopped, "stopped seed");
-        let before = self.authority()?;
-        if let Err(error) = before.proof.check_generation() {
+        self.authority()?;
+        if let Err(error) = self.checked.proof.check_generation() {
             self.stopped = true;
             self.journal
-                .advance(&before, Observation::Failed)
+                .advance(&self.checked, Observation::Failed)
                 .map_err(journal_error)?;
             return Err(error.into());
         }
@@ -170,6 +171,7 @@ impl SeedOnly {
         Self {
             journal,
             checked,
+            authority_token: None,
             geometry,
             root,
             files,
@@ -190,7 +192,7 @@ impl SeedOnly {
             return Err(anyhow!("expected upload request"));
         };
         let regions = self.geometry.regions(piece, begin, length)?;
-        let before = self.authority()?;
+        self.authority()?;
         let mut data = vec![0; length as usize];
         let mut pos = 0;
         for r in regions {
@@ -204,7 +206,7 @@ impl SeedOnly {
                 if let Err(error) = read {
                     self.stopped = true;
                     self.journal
-                        .advance(&before, Observation::Failed)
+                        .advance(&self.checked, Observation::Failed)
                         .map_err(journal_error)?;
                     return Err(error);
                 }
@@ -220,7 +222,13 @@ impl SeedOnly {
         })
     }
 
-    fn authority(&mut self) -> Result<Entry> {
+    fn authority(&mut self) -> Result<()> {
+        // Only reuse a fully compared live entry on this same SQLite
+        // connection. Revocation between the two block checks invalidates it.
+        let token = self.journal.change_token().map_err(journal_error)?;
+        if self.authority_token == Some(token) {
+            return Ok(());
+        }
         let state = self
             .journal
             .load(&self.checked.operation)
@@ -233,7 +241,9 @@ impl SeedOnly {
                 && e.receipt == self.checked.receipt
                 && e.proof == self.checked.proof
             {
-                return state;
+                self.checked = state?;
+                self.authority_token = Some(token);
+                return Ok(());
             }
         }
         self.stopped = true;

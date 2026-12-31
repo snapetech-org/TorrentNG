@@ -91,6 +91,8 @@ pub struct DaemonConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkConfig {
+    /// Accept private metainfo only. Suppress metadata discovery and DHT.
+    pub private_only: bool,
     /// Opt-in native VPN adapter. Refuse startup without its matching firewall.
     pub vpn_interface: Option<String>,
     /// Literal-IP HTTPS resolver that supports DNS JSON.
@@ -562,6 +564,7 @@ impl Default for DaemonConfig {
 impl Default for NetworkConfig {
     fn default() -> Self {
         NetworkConfig {
+            private_only: false,
             vpn_interface: None,
             vpn_dns_https: None,
             listen_port: 6881,
@@ -610,7 +613,7 @@ impl Default for MemoryConfig {
             piece_assembly_cap_mb: 0,
             piece_index_cap_mb: 128,
             peer_buffer_cap_mb: 128,
-            metadata_cap_mb: 32,
+            metadata_cap_mb: 64,
             pressure_constrained_pct: 75,
             pressure_critical_pct: 90,
         }

@@ -3841,7 +3841,7 @@ pub async fn transfer_info(State(state): State<AppState>) -> impl IntoResponse {
             return qbit_backend_unavailable(&format!("engine stats unavailable: {error}"))
         }
     };
-    let limits = match global_limits_result(&state).await {
+    let limits = match engine.effective_limits().await {
         Ok(limits) => limits,
         Err(error) => return qbit_backend_unavailable(&error),
     };

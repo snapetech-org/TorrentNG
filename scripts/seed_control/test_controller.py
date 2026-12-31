@@ -171,6 +171,40 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "paired sources disagree"):
             client.state()
 
+    def test_protected_rate_and_revocation(self):
+        import time
+        from transport import UploadBudget
+        rate = UploadBudget(10000)
+        start = time.monotonic()
+        rate.wait(500, lambda: True)
+        rate.wait(500, lambda: True)
+        self.assertGreaterEqual(time.monotonic() - start, .095)
+        with self.assertRaises(RuntimeError):
+            rate.wait(500, lambda: False)
+        with self.assertRaises(RuntimeError):
+            rate.wait(16385, lambda: True)
+
+    def test_transient_publish_does_not_sync_durable_receipt_still_does(self):
+        from unittest.mock import patch
+        from batch import publish
+        with patch("batch.os.fsync") as sync:
+            publish(self.root / "active.json", {}, durable=False)
+            sync.assert_not_called()
+            publish(self.root / "receipt.json", {})
+            self.assertEqual(sync.call_count, 2)
+
+    def test_stopped_owner_never_restarted(self):
+        from controller import Session
+        from unittest.mock import Mock
+        session = Session(dict(self.cfg, stopped_sources=["QBittorrent"]), "inspect", "a"*32)
+        session.confirm = Mock()
+        session.client.change = Mock()
+        session.drain_sources()
+        session.client.change.assert_not_called()
+        session.confirm.assert_called_once_with(False)
+        with self.assertRaises(RuntimeError):
+            Session(dict(self.cfg, stopped_sources=["RTorrent"]), "inspect", "a"*32)
+
     def test_batch_capacity(self):
         from batch import check_capacity
         check_capacity(90, 89)

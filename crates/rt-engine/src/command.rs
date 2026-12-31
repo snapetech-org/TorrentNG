@@ -1898,6 +1898,7 @@ pub(crate) enum EngineCmd {
         reply: oneshot::Sender<CmdResult<Vec<EngineWebseedSnapshot>>>,
     },
     GetGlobalLimits {
+        effective: bool,
         reply: oneshot::Sender<CmdResult<EngineGlobalLimits>>,
     },
     UpdateGlobalLimits {

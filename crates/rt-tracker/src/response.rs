@@ -24,6 +24,12 @@ const MAX_TRACKER_TEXT_BYTES: usize = 16 * 1024;
 const MAX_TRACKER_ID_BYTES: usize = 16 * 1024;
 
 fn decode_tracker_response(bytes: &[u8]) -> Result<BValue<'_>, TrackerError> {
+    // Some HTTP trackers append a single line ending. Keep strict
+    // bencode decoding for everything else, including metainfo.
+    let bytes = bytes
+        .strip_suffix(b"\r\n")
+        .or_else(|| bytes.strip_suffix(b"\n"))
+        .unwrap_or(bytes);
     Decoder::new(bytes)
         .with_max_nodes(MAX_TRACKER_RESPONSE_NODES)
         .decode()
@@ -678,5 +684,15 @@ mod tests {
                 incomplete: 5
             }
         );
+    }
+}
+
+#[test]
+fn tolerate_only_one_tracker_line_ending() {
+    for good in [b"de".as_slice(), b"de\r\n", b"de\n"] {
+        assert!(decode_tracker_response(good).is_ok());
+    }
+    for bad in [b"d\r\n".as_slice(), b"de\n\n", b"dede", b"de\r\nx"] {
+        assert!(decode_tracker_response(bad).is_err());
     }
 }

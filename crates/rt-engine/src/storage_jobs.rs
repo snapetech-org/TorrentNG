@@ -1539,6 +1539,30 @@ fn execute_storage_job(request: StorageJobExecution) -> StorageJobCompletion {
     } else {
         lock_storage_job_db(&db).and_then(|conn| {
             let job = rt_db::get_job(&conn, &job_id).map_err(|e| e.to_string())?;
+            if operation == STORAGE_JOB_OPERATION_PAYLOAD_DELETE {
+                let evt = rt_db::first_job_event(&conn, &job_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("missing payload delete context")?;
+                let data: serde_json::Value =
+                    serde_json::from_str(&evt.payload).map_err(|e| e.to_string())?;
+                let session = data["context"]["authority_session"]
+                    .as_str()
+                    .ok_or("legacy delete needs ownership review")?;
+                let [hash] = job.affected_torrents.as_slice() else {
+                    return Err("ambiguous delete owner".into());
+                };
+                rt_storage::payload::PayloadGuard::check_queued_delete(
+                    std::path::Path::new(session),
+                    hash,
+                    plan.steps
+                        .iter()
+                        .filter(|s| {
+                            s.action == rt_storage::PlannedStorageAction::SafeDeleteIfPresent
+                        })
+                        .filter_map(|s| s.source.clone()),
+                )
+                .map_err(|e| e.to_string())?;
+            }
             crate::ownership::protect(&conn, &paths, &job.affected_torrents)
         })
     };

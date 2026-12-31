@@ -1,6 +1,7 @@
 """Bounded BEP 3 upload listener. No peer discovery, outgoing peers or web seeds."""
 import http.client
 import ipaddress
+import os
 import socket
 import ssl
 import struct
@@ -72,9 +73,33 @@ def receive(stream, length):
     return block
 
 
+class UploadBudget:
+    """Reserve payload time before a block read, shared by all hub routes."""
+    def __init__(self, rate=None):
+        self.rate = int(os.environ.get("TORRENTNG_SEED_UPLOAD_BPS", "0") if rate is None else rate)
+        require(0 <= self.rate < 2**63, "invalid protected upload rate")
+        self.lock = threading.Lock()
+        self.available = 0.0
+
+    def wait(self, size, allowed):
+        require(0 < size <= 16384 and allowed(), "invalid or expired request")
+        if not self.rate:
+            return
+        # Do not let cancelled peers reserve hours of future tokens.
+        with self.lock:
+            require(allowed(), "lease expired")
+            due = max(self.available, time.monotonic()) + size / self.rate
+            while time.monotonic() < due:
+                time.sleep(max(0, min(.1, due - time.monotonic())))
+                require(allowed(), "lease expired")
+            self.available = time.monotonic()
+
+
 class Listener:
     def __init__(self, cfg, pieces, peer, exchange):
         self.hub = cfg.get("hub")
+        self.budget = self.hub.budget if self.hub else UploadBudget(cfg.get("upload_bytes_per_second"))
+        self.count_lock = threading.Lock()
         if not self.hub:
             self.sock = socket.socket()
             self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -127,6 +152,7 @@ class Listener:
                 hello = hello or receive(stream, 68)
                 require(hello[:20] == PROTOCOL and hello[28:48] == self.key and
                         hello[48:] != self.peer, "wrong swarm")
+                require(not self.closed and time.monotonic() < self.allowed_until, "lease expired")
                 client.sendall(PROTOCOL + bytes(8) + self.key + self.peer +
                                struct.pack(">IB", len(self.bitfield) + 1, 5) + self.bitfield)
                 interested = False
@@ -142,12 +168,16 @@ class Listener:
                     elif frame == b"\x03":
                         return
                     elif frame[0] == 6 and size == 13 and interested:
-                        require(time.monotonic() < self.allowed_until, "lease expired")
+                        size, = struct.unpack(">I", frame[9:13])
+                        self.budget.wait(size, lambda: not self.closed and time.monotonic() < self.allowed_until)
                         reply = bytes.fromhex(self.exchange(frame.hex()))
-                        require(reply[4:13] == b"\7" + frame[1:9] and not self.closed and
+                        require(len(reply) == size + 13 and reply[4:13] == b"\7" + frame[1:9] and not self.closed and
                                 time.monotonic() < self.allowed_until, "upload no longer authorized")
+                        client.settimeout(max(.001, self.allowed_until - time.monotonic()))
                         client.sendall(reply)
-                        self.uploaded += len(reply) - 13
+                        client.settimeout(12)
+                        with self.count_lock:
+                            self.uploaded += size
                     elif frame[0] not in (0, 1, 4, 5, 8):
                         return
         except (OSError, ValueError, RuntimeError):
@@ -158,7 +188,8 @@ class Listener:
 
 class Hub:
     """One bounded inbound TCP port for all committed workers on a host."""
-    def __init__(self, address):
+    def __init__(self, address, *, upload_bytes_per_second=None):
+        self.budget = UploadBudget(upload_bytes_per_second)
         self.sock = socket.create_server(address, backlog=64)
         self.sock.settimeout(.5)
         self.routes = {}

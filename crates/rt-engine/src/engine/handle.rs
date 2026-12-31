@@ -980,8 +980,16 @@ impl EngineHandle {
     }
 
     pub async fn global_limits(&self) -> CmdResult<EngineGlobalLimits> {
+        self.read_global_limits(false).await
+    }
+
+    pub async fn effective_limits(&self) -> CmdResult<EngineGlobalLimits> {
+        self.read_global_limits(true).await
+    }
+
+    async fn read_global_limits(&self, effective: bool) -> CmdResult<EngineGlobalLimits> {
         let (reply, rx) = tokio::sync::oneshot::channel();
-        self.send_command(EngineCmd::GetGlobalLimits { reply })
+        self.send_command(EngineCmd::GetGlobalLimits { effective, reply })
             .await?;
         await_engine_reply(rx).await
     }

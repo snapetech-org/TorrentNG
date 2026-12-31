@@ -1,6 +1,7 @@
 """One explicitly selected swarm per worker. No directory or batch apply."""
 import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import os
@@ -104,6 +105,12 @@ class Session:
         self.mode = mode
         self.operation = operation
         self.client = Clients(cfg, cfg["hash"])
+        self.originally_active = "stopped_sources" not in cfg
+        if not self.originally_active:
+            actual = ["QBittorrent"] if self.client.qb else ["RTorrent"]
+            if self.client.paired:
+                actual.insert(0, "RTorrent")
+            require(cfg["stopped_sources"] == actual, "stopped owners do not match source configuration")
         self.raw, self.layout, url, pieces = prepare(cfg)
         self.trackers = [url]
         if cfg.get("mirror_hosts"):
@@ -163,8 +170,8 @@ class Session:
         owner = dict(client="QBittorrent" if self.client.qb else "RTorrent", id=cfg["hash"],
                      was_active=True, forced=False, automatic=False)
         owners = [owner]
-        if self.client.paired and self.client.drained:
-            owners.append(dict(owner, client="RTorrent", was_active=False))
+        if self.client.paired:
+            owners.append(dict(owner, client="RTorrent", was_active=not self.cfg.get("legacy_drain", False)))
         if "stopped_sources" in cfg:
             clients = cfg["stopped_sources"]
             require(clients in (["RTorrent"], ["QBittorrent"], ["RTorrent", "QBittorrent"]),
@@ -174,7 +181,7 @@ class Session:
                                    resume=self.mode == "resume", verify_only=self.mode == "verify")))
 
     def run(self):
-        self.confirm(self.mode != "resume")
+        self.confirm(self.originally_active and self.mode != "resume")
         if self.mode == "inspect":
             print("source and target inspection passed; no handoff")
             return
@@ -183,7 +190,7 @@ class Session:
                 self.cfg["state"] = work
                 self.start()
                 require(self.read() == "verified" and self.proc.wait(5) == 0, "verification failed")
-                self.confirm(True)
+                self.confirm(self.originally_active)
                 print("verified without changing client state")
             return
         self.start()
@@ -192,11 +199,13 @@ class Session:
             reply = "ok"
             print(action, flush=True)
             if action == "exclusive":
-                self.confirm(True)
+                self.confirm(self.originally_active)
             elif action == "stop":
-                self.confirm(True)
+                # The worker has fully verified the payload and reserved
+                # every inode and hash before requesting either stop.
+                self.confirm(self.originally_active)
                 require(not self.stopping, "cancelled before stop")
-                self.client.change(False)
+                self.drain_sources()
             elif action in ("absent", "inactive"):
                 self.confirm(False)
             elif action == "announce":
@@ -210,9 +219,11 @@ class Session:
                 self.listener.close()
                 self.withdraw()
             elif action == "restore_safe":
+                require(self.originally_active and not self.client.paired, "hold for owner reconciliation")
                 self.confirm(False)
                 source_view(self.cfg, self.layout, restore=True)
             elif action == "restore":
+                require(self.originally_active and not self.client.paired, "hold for owner reconciliation")
                 self.confirm(False)
                 source_view(self.cfg, self.layout, restore=True)
                 self.client.change(True)
@@ -225,7 +236,20 @@ class Session:
                 raise RuntimeError("unknown worker request")
             self.write(reply)
 
+    def drain_sources(self):
+        require(not self.client.paired or self.client.drained, "paired handoff requires supervisor")
+        if self.originally_active:
+            self.client.change(False)
+        self.confirm(False)
+
     def serve(self):
+        # Lease renewal stays on the controller thread. Join the bounded
+        # tracker task before withdrawal to prevent a late re-announce.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            self.serve_until_stop(pool)
+
+    def serve_until_stop(self, pool):
+        pending = None
         renew = time.monotonic() + self.tracker.interval
         check = 0
         try:
@@ -237,9 +261,14 @@ class Session:
                     self.listener.renew()
                     self.heartbeat()
                     check = now + 2
-                if now >= renew:
-                    require(self.tracker.announce("", self.listener.uploaded), "tracker rejected")
-                    renew = now + self.tracker.interval
+                if pending is not None and pending.done():
+                    require(pending.result(), "tracker rejected")
+                    pending = None
+                    renew = time.monotonic() + self.tracker.interval
+                if pending is None and now >= renew:
+                    pending = pool.submit(self.tracker.announce, "", self.listener.uploaded)
+                if pending is not None:
+                    require(now - renew < 30, "tracker renewal overdue")
                 self.listener.tick()
         except Exception:
             self.listener.close()

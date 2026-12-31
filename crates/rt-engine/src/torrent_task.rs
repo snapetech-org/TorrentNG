@@ -7670,8 +7670,14 @@ impl TorrentTask {
         BarrierOutcome,
         Option<rt_storage::DurabilityBarrierEvidence>,
     ) {
+        let unsupported =
+            if self.storage.io_config().durability_mode == rt_storage::DurabilityMode::Strict {
+                BarrierOutcome::Failed
+            } else {
+                BarrierOutcome::Unsupported
+            };
         if self.fsync_unsupported {
-            return (BarrierOutcome::Unsupported, None);
+            return (unsupported, None);
         }
         if !force && self.storage.io_config().durability_mode == rt_storage::DurabilityMode::Fast {
             return (BarrierOutcome::SkippedFast, None);
@@ -7693,7 +7699,7 @@ impl TorrentTask {
                     error = %e,
                     "this filesystem cannot fsync; durability is best effort and the mount is treated as weak"
                 );
-                (BarrierOutcome::Unsupported, None)
+                (unsupported, None)
             }
             Err(e) => {
                 warn!(

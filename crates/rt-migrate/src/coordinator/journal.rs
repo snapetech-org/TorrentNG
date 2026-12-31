@@ -176,10 +176,18 @@ impl Journal {
             && owners
                 .iter()
                 .all(|o| !o.forced && !o.automatic && proof.identity.v1.as_ref() == Some(&o.id));
+        let exact_pair = active == 2
+            && owners.len() == 2
+            && owners[0].client == MigrationSource::QBittorrent
+            && owners[1].client == MigrationSource::RTorrent
+            && proof.identity.v2.is_none()
+            && owners
+                .iter()
+                .all(|o| !o.automatic && !o.forced && proof.identity.v1.as_ref() == Some(&o.id));
         if operation.is_empty()
             || proof.identity.hashes().next().is_none()
             || proof.files.is_empty()
-            || (active != 1 && !stopped)
+            || (active != 1 && !stopped && !exact_pair)
             || owners.iter().any(|o| {
                 o.id.is_empty()
                     || !matches!(
@@ -244,6 +252,13 @@ impl Journal {
             }
         }
         Ok(pending)
+    }
+
+    /// Changes from other connections invalidate all cached permissions.
+    /// Include local changes too. Tokens are private to this open connection.
+    pub fn change_token(&self) -> Result<(i64, u64)> {
+        let version = self.0.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        Ok((version, self.0.total_changes()))
     }
 
     pub fn load(&self, id: &str) -> Result<Entry> {

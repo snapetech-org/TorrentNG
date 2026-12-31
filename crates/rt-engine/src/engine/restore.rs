@@ -17,6 +17,13 @@ impl Engine {
             })
             .await
             .map_err(anyhow::Error::msg)?;
+        if self.config.network.private_only
+            && rows
+                .iter()
+                .any(|r| !r.is_private || self.is_metadata_placeholder_row(r))
+        {
+            anyhow::bail!("private-only session contains public or unresolved entries. Use a separate private session");
+        }
         self.reconcile_registry_projection(&rows).await?;
         self.reconcile_persisted_projections(&mut rows).await?;
         // Resolve storage authority once for the entire restore. The old
@@ -39,6 +46,23 @@ impl Engine {
             })
             .await
             .map_err(anyhow::Error::msg)?;
+        // Do this off the actor and never trust a changed generation on a cold row.
+        let session = self.config.daemon.session_dir.clone();
+        let rows=tokio::task::spawn_blocking(move || {
+            for row in &mut rows {
+                if state_from_str(&row.state)==TorrentState::Seeding {
+                    match rt_storage::payload::PayloadGuard::cold_verified(&session,&row.info_hash,Path::new(&row.save_path)) {
+                        Ok(Some(true)) | Ok(None) => (),
+                        _ => {
+                            warn!(torrent=%row.info_hash,"payload missing or changed. Holding until explicit recheck");
+                            row.state="error".into();
+                            row.amount_left=row.total_length;
+                        }
+                    }
+                }
+            }
+            rows
+        }).await?;
         let restore_now = Instant::now();
         let restore_now_unix = unix_now_i64();
         // The rows stay alive for the entire restore. Borrow their save-path

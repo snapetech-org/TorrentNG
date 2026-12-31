@@ -2172,14 +2172,15 @@ impl Engine {
             .services
             .network_budget
             .set_listen_port(persisted_listen_port);
-        let dht_enabled = startup_try!(engine
-            .run_db("load_persisted_dht_setting", move |db| {
-                setting_bool_with_default_checked(db, SETTING_NETWORK_DHT, dht_default)
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(anyhow::Error::msg)
-            .context("loading persisted DHT setting"));
+        let dht_enabled = !config.network.private_only
+            && startup_try!(engine
+                .run_db("load_persisted_dht_setting", move |db| {
+                    setting_bool_with_default_checked(db, SETTING_NETWORK_DHT, dht_default)
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(anyhow::Error::msg)
+                .context("loading persisted DHT setting"));
         let incoming_utp = incoming_utp_enabled();
         if dht_enabled {
             let dht_port = startup_try!(resolve_dht_bind_port_for(
@@ -4477,17 +4478,23 @@ impl Engine {
                     });
                 }
             }
-            EngineCmd::GetGlobalLimits { reply } => {
+            EngineCmd::GetGlobalLimits { effective, reply } => {
+                let network = self.config.network.clone();
                 let db = self.db_executor();
                 spawn_engine_query(reply, async move {
                     db.run("get_global_limits", move |db| {
-                        Ok(EngineGlobalLimits {
+                        let saved = EngineGlobalLimits {
                             download_limit: setting_i64_checked(db, SETTING_GLOBAL_DOWNLOAD_LIMIT)?,
                             upload_limit: setting_i64_checked(db, SETTING_GLOBAL_UPLOAD_LIMIT)?,
                             speed_limits_mode: setting_bool_checked(
                                 db,
                                 SETTING_GLOBAL_SPEED_LIMITS_MODE,
                             )?,
+                        };
+                        Ok(if effective {
+                            Self::effective_limits(&network, &saved)
+                        } else {
+                            saved
                         })
                     })
                     .await
@@ -4510,6 +4517,7 @@ impl Engine {
                     .dht_tx
                     .as_ref()
                     .is_some_and(|tx| !tx.is_closed());
+                let private_only = self.config.network.private_only;
                 let dht_default = self.config.dht.enabled;
                 spawn_engine_query(reply, async move {
                     db.run("get_network_features", move |db| {
@@ -4522,7 +4530,7 @@ impl Engine {
                             setting_bool_with_default_checked(db, SETTING_NETWORK_PEX, true)?;
                         Ok(EngineNetworkFeatures {
                             dht: dht_runtime_enabled && dht_enabled,
-                            pex: pex_enabled,
+                            pex: pex_enabled && !private_only,
                         })
                     })
                     .await
@@ -5884,23 +5892,35 @@ impl Engine {
         Ok(())
     }
 
+    fn effective_limits(
+        network: &rt_config::NetworkConfig,
+        saved: &EngineGlobalLimits,
+    ) -> EngineGlobalLimits {
+        let ceiling = |base: u64, requested: i64| {
+            let base = base.min(i64::MAX as u64) as i64;
+            if !saved.speed_limits_mode || requested <= 0 {
+                base
+            } else if base == 0 {
+                requested
+            } else {
+                base.min(requested)
+            }
+        };
+        EngineGlobalLimits {
+            download_limit: ceiling(network.download_rate_limit, saved.download_limit),
+            upload_limit: ceiling(network.upload_rate_limit, saved.upload_limit),
+            speed_limits_mode: saved.speed_limits_mode,
+        }
+    }
+
     fn apply_shared_global_limits(&self, limits: &EngineGlobalLimits) {
-        let configured_download = (self.config.network.download_rate_limit > 0)
-            .then_some(self.config.network.download_rate_limit);
-        let configured_upload = (self.config.network.upload_rate_limit > 0)
-            .then_some(self.config.network.upload_rate_limit);
-        let download = if limits.speed_limits_mode && limits.download_limit > 0 {
-            Some(limits.download_limit as u64)
-        } else {
-            configured_download
-        };
-        let upload = if limits.speed_limits_mode && limits.upload_limit > 0 {
-            Some(limits.upload_limit as u64)
-        } else {
-            configured_upload
-        };
-        self.services.network_budget.set_download_limit(download);
-        self.services.network_budget.set_upload_limit(upload);
+        let effective = Self::effective_limits(&self.config.network, limits);
+        self.services.network_budget.set_download_limit(
+            (effective.download_limit > 0).then_some(effective.download_limit as u64),
+        );
+        self.services.network_budget.set_upload_limit(
+            (effective.upload_limit > 0).then_some(effective.upload_limit as u64),
+        );
     }
 
     async fn update_global_limits_inner(&self, limits: EngineGlobalLimits) -> CmdResult<()> {
@@ -6050,7 +6070,7 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|tx| !tx.is_closed())
                 && dht_enabled,
-            pex: pex_enabled,
+            pex: pex_enabled && !self.config.network.private_only,
         })
     }
 
@@ -6058,6 +6078,9 @@ impl Engine {
         &mut self,
         features: EngineNetworkFeatures,
     ) -> CmdResult<()> {
+        if self.config.network.private_only && (features.dht || features.pex) {
+            return Err("private-only policy disables public discovery".into());
+        }
         let dht_running = self
             .services
             .dht_tx
@@ -10577,6 +10600,38 @@ fn plan_torrent_payload_files_with_authority(
     if steps.is_empty() {
         return Ok(None);
     }
+    // Preserve all originals until all copy/verify/rename pairs have succeeded.
+    // Recovery relies on the copy and its publication remaining adjacent.
+    let mut space = HashMap::<String, (PathBuf, u64)>::new();
+    for step in &steps {
+        if step.action != PlannedStorageAction::CopyVerifyRename {
+            continue;
+        }
+        let destination = step
+            .destination
+            .as_ref()
+            .ok_or("move destination missing")?;
+        let parent = destination
+            .ancestors()
+            .skip(1)
+            .find(|p| p.is_dir())
+            .ok_or("target volume unavailable")?;
+        let entry = space
+            .entry(stable_mount_id(parent))
+            .or_insert((parent.to_owned(), 0));
+        entry.1 = entry
+            .1
+            .checked_add(step.bytes)
+            .ok_or("move byte count overflow")?;
+    }
+    for (path, needed) in space.into_values() {
+        let (total, available) = storage_capacity(&path)?;
+        let headroom = (needed / 100).clamp(4096, 64 * 1024 * 1024);
+        if total > 0 && available < needed.saturating_add(headroom) {
+            return Err(format!("insufficient destination space for entire move: {needed} bytes plus {headroom} reserve, {available} available"));
+        }
+    }
+    steps.sort_by_key(|s| s.action == PlannedStorageAction::SafeDelete);
     Ok(Some(StoragePlan {
         dry_run: false,
         can_apply: issues.is_empty(),

@@ -2138,7 +2138,14 @@ pub async fn transfer_limits(State(state): State<AppState>) -> impl IntoResponse
             .into_response();
     };
     match engine.global_limits().await {
-        Ok(limits) => (StatusCode::OK, Json(TransferLimitsResponse::from(limits))).into_response(),
+        Ok(limits) => {
+            let mut body = serde_json::json!(TransferLimitsResponse::from(limits));
+            if let Ok(active) = engine.effective_limits().await {
+                body["effective_upload_limit"] = serde_json::json!(active.upload_limit);
+                body["effective_download_limit"] = serde_json::json!(active.download_limit);
+            }
+            (StatusCode::OK, Json(body)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::to_value(ApiError::bad_request(e)).unwrap()),
@@ -2173,7 +2180,7 @@ pub async fn transfer_info(State(state): State<AppState>) -> impl IntoResponse {
                     .into_response();
             }
         };
-        let limits = match engine.global_limits().await {
+        let limits = match engine.effective_limits().await {
             Ok(limits) => limits,
             Err(error) => {
                 return (

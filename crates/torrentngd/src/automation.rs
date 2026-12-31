@@ -800,7 +800,7 @@ impl Runner {
         );
         let mut current = HashMap::new();
         for (i, entry) in directory.read_dir()?.enumerate() {
-            ensure!(i < 4096, "watch folder exceeds the supported entry count");
+            ensure!(i < 65536, "watch folder contains at least {} entries, maximum 65536. Archive processed inputs", i+1);
             let entry = entry?;
             let path = entry.path();
             if entry.file_type()?.is_file()

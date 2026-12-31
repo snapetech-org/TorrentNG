@@ -2274,6 +2274,9 @@ impl V2TorrentTask {
             return true;
         }
         let barrier_ok = if self.fsync_unsupported.load(Ordering::Relaxed) {
+            if self.storage.io_config().durability_mode == rt_storage::DurabilityMode::Strict {
+                return false;
+            }
             if self.completion_held.swap(false, Ordering::Relaxed) {
                 self.crash_safety.record_gate_released();
             }
@@ -2579,6 +2582,12 @@ impl V2TorrentTask {
             Err(error) if error.is_operation_unsupported() => {
                 self.fsync_unsupported.store(true, Ordering::Relaxed);
                 self.crash_safety.note_fsync_unsupported(&self.save_root);
+                if self.storage.io_config().durability_mode == rt_storage::DurabilityMode::Strict {
+                    if !self.completion_held.swap(true, Ordering::Relaxed) {
+                        self.crash_safety.record_gate_started();
+                    }
+                    return false;
+                }
                 warn!(
                     component = "torrent_v2",
                     operation = "completion_gate",

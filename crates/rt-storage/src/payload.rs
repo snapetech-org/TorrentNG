@@ -228,6 +228,43 @@ impl PayloadGuard {
         }
         persist(&self.path, &r)
     }
+    /// The queued job may run in a later process. Verify each remaining
+    /// object and permit already-retired names to stay absent.
+    pub fn check_queued_delete(
+        dir: &Path,
+        hash: &str,
+        paths: impl Iterator<Item = PathBuf>,
+    ) -> io::Result<()> {
+        if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid("invalid owner"));
+        }
+        let r = load(&receipt(dir, hash))?
+            .ok_or_else(|| invalid("registration lacks an ownership receipt"))?;
+        r.check_root()?;
+        if !r.verified {
+            return Err(invalid("unverified payload"));
+        }
+        for file in paths {
+            if let Some(value) = current(&file)? {
+                if r.files.get(&file).and_then(Option::as_ref) != Some(&value) {
+                    return Err(invalid("delete target changed after admission"));
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Check the last successful verification before projecting a cold seed.
+    pub fn cold_verified(dir: &Path, hash: &str, root: &Path) -> io::Result<Option<bool>> {
+        let Some(r) = load(&receipt(dir, hash))? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            r.verified
+                && r.root == root
+                && r.files.keys().all(|p| p.starts_with(root))
+                && r.check_all().is_ok(),
+        ))
+    }
     pub fn may_delete(
         dir: &Path,
         hash: &str,

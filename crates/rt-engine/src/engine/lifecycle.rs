@@ -172,6 +172,9 @@ impl Engine {
         tags: Vec<String>,
         _parse_memory_lease: Option<MemoryLease>,
     ) -> CmdResult<String> {
+        if self.config.network.private_only && !meta.is_private() {
+            return Err("private-only policy requires private metainfo".into());
+        }
         validate_torrent_meta(&meta)?;
         validate_category_value(category.as_deref())?;
         validate_save_path_value(save_path.as_deref())?;
@@ -363,6 +366,9 @@ impl Engine {
         let mode = mode.into();
         let paused = mode != MagnetStart::Download;
         let wait_for_user = mode == MagnetStart::Paused;
+        if self.config.network.private_only {
+            return Err("private-only policy requires the original private .torrent file".into());
+        }
         validate_magnet_input(&magnet)?;
         validate_category_value(category.as_deref())?;
         validate_save_path_value(save_path.as_deref())?;
@@ -2369,6 +2375,7 @@ impl Engine {
                     let mut context = serde_json::json!({
                         "info_hash": info_hash,
                         "save_path_cleanup": true,
+                        "authority_session": self.config.daemon.session_dir,
                     });
                     context["quiesced"] = storage_quiesced_context(&quiesced);
                     context
@@ -2953,7 +2960,34 @@ impl Engine {
             if decision.tier == crate::tier::TorrentActivityTier::Dormant
                 && state == TorrentState::Seeding
             {
-                demote.push(info_hash);
+                // A normal task shutdown announces stopped. Keep the tracker
+                // session alive while the seed is still advertised.
+                let hash = info_hash.clone();
+                let tracked = self
+                    .run_db("tier_tracker_ownership", move |db| {
+                        rt_db::torrent_tracker_snapshot_size(db, &hash)
+                            .map(|(count, _)| count > 0)
+                            .map_err(|e| e.to_string())
+                    })
+                    .await
+                    .unwrap_or(true);
+                if tracked {
+                    self.runtime.tier_last_active.insert(&info_hash, now);
+                    self.runtime.tier_controller.apply_input(
+                        info_hash.clone(),
+                        TierInput {
+                            state,
+                            connected_peers: connected,
+                            outstanding_requests: outstanding,
+                            inbound_peer: false,
+                            tracker_due: false,
+                            last_active: Some(now),
+                            now,
+                        },
+                    );
+                } else {
+                    demote.push(info_hash);
+                }
             }
         }
         self.demote_torrent_tasks(demote).await;
