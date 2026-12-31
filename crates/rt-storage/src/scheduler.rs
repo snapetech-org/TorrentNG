@@ -943,6 +943,9 @@ struct PeerReadStreams {
 struct PeerReadStream {
     next_offset: u64,
     sequential_reads: u8,
+    // An early miss inside a prior read means that continuing to grow
+    // speculative reads would amplify cache or descriptor churn.
+    prefetch_end: u64,
     recommended_bytes: usize,
     last_used: u64,
 }
@@ -968,6 +971,8 @@ impl PeerReadStreams {
             if sequential {
                 let next = if stream.sequential_reads == 0 {
                     len.saturating_mul(2)
+                } else if !cache_hit && end <= stream.prefetch_end {
+                    len.saturating_mul(2)
                 } else if cache_hit {
                     stream
                         .recommended_bytes
@@ -981,9 +986,15 @@ impl PeerReadStreams {
                 stream.sequential_reads = 0;
                 stream.recommended_bytes = len;
             }
+            // Never speculatively read a fraction of the next request.
+            // A partial tail cannot serve that request and would be read twice.
+            let range = stream.recommended_bytes - stream.recommended_bytes % len.max(1);
+            if !cache_hit || !sequential {
+                stream.prefetch_end = offset.saturating_add(range as u64);
+            }
             stream.next_offset = end;
             stream.last_used = last_used;
-            return (sequential, stream.recommended_bytes);
+            return (sequential, range);
         }
         if self.files.len() >= Self::MAX_TRACKED_FILES {
             if let Some(oldest) = self
@@ -1000,6 +1011,7 @@ impl PeerReadStreams {
             PeerReadStream {
                 next_offset: end,
                 sequential_reads: 0,
+                prefetch_end: end,
                 recommended_bytes: len,
                 last_used,
             },
@@ -14154,6 +14166,27 @@ mod tests {
             (true, 49_152),
             "a later cache hit resumes bounded growth"
         );
+    }
+
+    #[test]
+    fn readahead_aligns_ranges_and_backs_off_after_early_eviction() {
+        let mut streams = PeerReadStreams::default();
+        let path = Path::new("/payload/hot.bin");
+        let block = 16 * 1024;
+        let mut end = 0;
+        for i in 0..=11 {
+            let start = i * block;
+            let hit = start < end;
+            let (_, range) = streams.observe(path, start as u64, block, 512 * 1024, hit);
+            assert_eq!(range % block, 0);
+            if !hit {
+                end = start + range;
+            }
+        }
+        assert!(end > 16 * block);
+        let (_, after_eviction) =
+            streams.observe(path, (12 * block) as u64, block, 512 * 1024, false);
+        assert_eq!(after_eviction, 2 * block);
     }
 
     #[test]

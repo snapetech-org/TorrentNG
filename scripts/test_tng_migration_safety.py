@@ -1,6 +1,8 @@
 """Loopback integration tests. Use only a disposable session and local payloads."""
 import hashlib
 import os
+import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,6 +83,54 @@ class MigrationSafety(unittest.TestCase):
             s.call(uri + "/start", "POST")
             wait_for(lambda: s.call(uri)["state"] == "seeding", "reverified seed")
             self.assertEqual(self.path.read_bytes(), self.contents)
+
+    def test_cli_import_locks_live_target_and_stages_unverified(self):
+        s = self.session
+        self.path.write_bytes(self.contents)
+        source = s.data.parent / "source"
+        source.mkdir()
+        (source / "data.torrent").write_bytes(metainfo(self.contents))
+        args = [str(self.binary), "migrate", "--source", "generic", "--from", str(source),
+                "--apply", "--yes", "--default-save-path", str(s.data)]
+        with s.run(self.binary):
+            for _ in range(2):
+                result = subprocess.run(args + ["--config", str(s.config)], timeout=15,
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("another process owns this library", result.stderr)
+                self.assertEqual(s.call("/api/v1/torrents")["total"], 0)
+        stage = s.data.parent / "staged"
+        result = subprocess.run(args + ["--stage", str(stage), "--storage-root", str(s.data)],
+                                timeout=15, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any("verify_only=true" in f.read_text().replace(" ", "")
+                            for f in stage.glob("*.toml")))
+        with sqlite3.connect((stage / "session" / "state.db").as_uri() + "?mode=ro", uri=True) as db:
+            rows = db.execute("SELECT state,amount_left FROM torrents").fetchall()
+        self.assertEqual(rows, [("stopped", len(self.contents))])
+        self.assertEqual(self.path.read_bytes(), self.contents)
+
+    def test_overlapping_hash_cannot_repair_or_delete_a_shared_file(self):
+        s = self.session
+        self.path.write_bytes(self.contents)
+        link = self.path.with_suffix(".linked")
+        os.link(self.path, link)
+        with s.run(self.binary):
+            key = s.add(metainfo(self.contents))
+            uri = "/api/v1/torrents/" + key
+            s.call(uri + "/start", "POST")
+            wait_for(lambda: s.call(uri)["state"] == "seeding", "first seed")
+            other = s.add(metainfo(b"!" * len(self.contents)))
+            uri2 = "/api/v1/torrents/" + other
+            s.call(uri2 + "/start", "POST")
+            wait_for(lambda: s.call(uri2)["state"] == "error", "held overlap")
+            for route in (uri, uri2):
+                with self.assertRaises(HTTPError):
+                    s.call(route + "?delete_files=true", "DELETE")
+            self.assertEqual(self.path.read_bytes(), self.contents)
+            self.assertTrue(link.samefile(self.path))
+            wait_for(lambda: s.call(uri)["state"] == "seeding", "original seed after refused deletion", 8)
+            self.assertEqual(s.call(uri)["amount_left"], 0)
 
     def test_private_only_rejects_public_and_unresolved_adds(self):
         s = self.session

@@ -3197,6 +3197,20 @@ impl Engine {
                         return true;
                     }
                 };
+                // A failed transfer is already stopped. Preserve its diagnostic
+                // and avoid sending a pause to a terminated actor.
+                if active_recheck_job.is_none()
+                    && self
+                        .registry
+                        .read()
+                        .await
+                        .get(&info_hash)
+                        .is_some_and(|row| row.state == TorrentState::Error)
+                {
+                    self.unregister_dht_torrent(&info_hash).await;
+                    let _ = reply.send(Ok(()));
+                    return true;
+                }
                 let mut event_persisted_with_state = false;
                 let placeholder = match self.metadata_placeholder_row_checked(&info_hash).await {
                     Ok(row) => row,
