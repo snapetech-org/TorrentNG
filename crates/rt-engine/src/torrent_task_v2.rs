@@ -2742,6 +2742,19 @@ impl V2TorrentTask {
                     }
                 }
                 _ = tracker_tick.tick() => {
+                    if !self.paused && self.storage.payload.as_ref().is_some_and(|g| g.read_failed()) {
+                        self.paused = true;
+                        self.tracker_workers.cancel();
+                        self.shutdown_webseed().await;
+                        self.shutdown_peers().await;
+                        if let Some(mut entry) = self.registry.write().await.get_mut(&self.info_hash_hex) {
+                            entry.error_message = Some("Seed changed during upload. Check storage and reverify.".into());
+                            entry.completed_at = None;
+                        }
+                        let _ = self.persist_runtime(Some(TorrentState::Error)).await;
+                        self.announce_stopped_with_control_deadline().await;
+                        continue;
+                    }
                     if !self.paused {
                         self.start_due_tracker_announces().await;
                     }
@@ -4746,6 +4759,14 @@ impl V2TorrentTask {
     }
 
     fn bytes_left(&self, have: &V2Bitmap) -> u64 {
+        if self
+            .storage
+            .payload
+            .as_ref()
+            .is_some_and(|g| g.read_failed())
+        {
+            return self.meta.total_length();
+        }
         (0..self.piece_map.piece_count)
             .filter(|piece| self.piece_is_wanted(*piece) && !have.get(*piece as usize))
             .filter_map(|piece| self.piece_map.piece_len(piece))

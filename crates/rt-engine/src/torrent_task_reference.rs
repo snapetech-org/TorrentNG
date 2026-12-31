@@ -3300,6 +3300,19 @@ impl TorrentTask {
                 }
 
                 _ = tracker_tick.tick() => {
+                    if !self.paused && self.storage.payload.as_ref().is_some_and(|g| g.read_failed()) {
+                        self.paused = true;
+                        self.cancel_tracker_announces();
+                        self.shutdown_peers().await;
+                        self.recheck_restore_state = Some(TorrentState::Paused);
+                        if let Some(mut entry) = self.registry.write().await.get_mut(&self.info_hash_hex) {
+                            entry.error_message = Some("Seed changed during upload. Check storage and reverify.".into());
+                            entry.completed_at = None;
+                        }
+                        let _ = self.set_state_checked(TorrentState::Error).await;
+                        self.announce_stopped_with_control_deadline().await;
+                        continue;
+                    }
                     self.evict_banned_peers().await;
                     self.checkpoint_seed_clock(false).await;
                     self.enforce_seed_limits().await;
@@ -5801,6 +5814,14 @@ impl TorrentTask {
     /// still waiting for durability or read-back verification reports one byte,
     /// so nothing treats it as complete before its data is safe.
     fn reported_bytes_left(&self) -> u64 {
+        if self
+            .storage
+            .payload
+            .as_ref()
+            .is_some_and(|g| g.read_failed())
+        {
+            return self.meta.total_length();
+        }
         let pending_verification_bytes = self
             .pending_transfer_pieces
             .iter()

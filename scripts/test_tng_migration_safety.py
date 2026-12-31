@@ -1,4 +1,5 @@
 """Loopback integration tests. Use only a disposable session and local payloads."""
+import contextlib
 import hashlib
 import json
 import os
@@ -36,12 +37,18 @@ class MigrationSafety(unittest.TestCase):
         self.path = self.session.data / "data.bin"
         self.contents = b"verified" * 1024
 
+    @contextlib.contextmanager
+    def refusal(self):
+        with self.assertRaises(HTTPError) as rejected:
+            yield rejected
+        rejected.exception.close()
+
     def test_verify_only_rejects_absent_and_protects_verified_payload(self):
         s = self.session
         s.config.write_text(s.config.read_text().replace("[storage]", "[storage]\nverify_only=true"))
         raw = metainfo(self.contents)
         with s.run(self.binary):
-            with self.assertRaises(HTTPError):
+            with self.refusal():
                 s.add(raw)
             self.assertFalse(self.path.exists())
             self.path.write_bytes(self.contents)
@@ -49,7 +56,7 @@ class MigrationSafety(unittest.TestCase):
             uri = "/api/v1/torrents/" + key
             s.call(uri + "/start", "POST")
             wait_for(lambda: s.call(uri)["state"] == "seeding", "verified seed")
-            with self.assertRaises(HTTPError):
+            with self.refusal():
                 s.call(uri + "?delete_files=true", "DELETE")
             self.assertEqual(self.path.read_bytes(), self.contents)
             self.assertEqual(s.call(uri)["state"], "seeding")
@@ -70,7 +77,7 @@ class MigrationSafety(unittest.TestCase):
         with s.run(self.binary):
             self.assertEqual(s.call(uri)["state"], "error")
             self.assertEqual(s.call(uri)["amount_left"], len(replacement))
-            with self.assertRaises(HTTPError):
+            with self.refusal():
                 s.call(uri + "?delete_files=true", "DELETE")
             self.assertEqual(self.path.read_bytes(), replacement)
             self.assertEqual(self.path.with_suffix(".saved").read_bytes(), self.contents)
@@ -113,7 +120,8 @@ class MigrationSafety(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any("verify_only=true" in f.read_text().replace(" ", "")
                             for f in stage.glob("*.toml")))
-        with sqlite3.connect((stage / "session" / "state.db").as_uri() + "?mode=ro", uri=True) as db:
+        db_path = stage / "session" / "state.db"
+        with contextlib.closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
             rows = db.execute("SELECT state,amount_left FROM torrents").fetchall()
         self.assertEqual(rows, [("stopped", len(self.contents))])
         self.assertEqual(self.path.read_bytes(), self.contents)
@@ -133,7 +141,7 @@ class MigrationSafety(unittest.TestCase):
             s.call(uri2 + "/start", "POST")
             wait_for(lambda: s.call(uri2)["state"] == "error", "held overlap")
             for route in (uri, uri2):
-                with self.assertRaises(HTTPError):
+                with self.refusal():
                     s.call(route + "?delete_files=true", "DELETE")
             self.assertEqual(self.path.read_bytes(), self.contents)
             self.assertTrue(link.samefile(self.path))
@@ -176,7 +184,7 @@ class MigrationSafety(unittest.TestCase):
             # The native list can briefly serve its pre-mutation snapshot.
             wait_for(lambda: s.call("/api/v1/torrents")["total"] == 1, "refreshed catalog", 8)
             for removed in normal:
-                with self.assertRaises(HTTPError) as missing:
+                with self.refusal() as missing:
                     s.call("/api/v1/torrents/" + removed)
                 self.assertEqual(missing.exception.code, 404)
             self.assertIn("seed_only", s.call("/api/v1/torrents/" + key)["tags"])
@@ -269,13 +277,54 @@ class MigrationSafety(unittest.TestCase):
                     self.assertEqual(s.call(uri)["amount_left"], size)
             self.assertEqual(self.path.read_bytes(), original)
 
+    def test_live_generation_change_withdraws_seed_and_requires_reverification(self):
+        from native_seed_cpu_ram_probe import PIECE, leecher
+        s = self.session
+        original = b"v" * PIECE
+        self.path.write_bytes(original)
+        info = {"name": self.path.name, "piece length": PIECE, "length": PIECE, "private": 1,
+                "pieces": hashlib.sha1(original, usedforsecurity=False).digest()}
+        with s.run(self.binary):
+            key = s.add(encode({"info": info}))
+            uri = "/api/v1/torrents/" + key
+            s.call(uri + "/start", "POST")
+            wait_for(lambda: s.call(uri)["state"] == "seeding", "verified seed")
+
+            def register_peer(address):
+                body = urlencode(dict(hashes=key, peers=f"{address[0]}:{address[1]}"))
+                request = Request(f"http://127.0.0.1:{s.api_port}/api/qb/v2/torrents/addPeers",
+                                  data=body.encode(), headers={"Authorization": "Bearer " + s.token})
+                with s.http.open(request, timeout=10) as response:
+                    self.assertEqual(response.status, 200)
+
+            control = self.path.with_suffix(".control")
+            expected = hashlib.sha256(original).hexdigest()
+            leecher(s.peer, bytes.fromhex(key), len(original), control, expected, 12,
+                    lambda: {"monotonic": time.monotonic()}, register_peer=register_peer, peer_number=1)
+            self.assertEqual(control.read_bytes(), original)
+            replacement = b"!" * len(original)
+            self.path.write_bytes(replacement)
+            out = self.path.with_suffix(".received")
+            with self.assertRaises((RuntimeError, ConnectionResetError)):
+                leecher(s.peer, bytes.fromhex(key), len(original), out,
+                        expected, 12, lambda: {"monotonic": time.monotonic()}, register_peer=register_peer, peer_number=2)
+            # The loopback receiver preallocates a zero-filled file.
+            self.assertEqual(out.read_bytes(), bytes(len(original)))
+            wait_for(lambda: s.call(uri)["state"] == "error", "withdrawn seed", 8)
+            self.assertEqual(s.call(uri)["amount_left"], len(original))
+            self.assertEqual(self.path.read_bytes(), replacement)
+            self.path.write_bytes(original)
+            s.call(uri + "/start", "POST")
+            wait_for(lambda: s.call(uri)["state"] == "seeding", "verified recovery", 10)
+            self.assertEqual(s.call(uri)["amount_left"], 0)
+
     def test_private_only_rejects_public_and_unresolved_adds(self):
         s = self.session
         s.config.write_text(s.config.read_text().replace("[network]", "[network]\nprivate_only=true"))
         with s.run(self.binary):
-            with self.assertRaises(HTTPError):
+            with self.refusal():
                 s.add(metainfo(self.contents, private=0))
-            with self.assertRaises(HTTPError):
+            with self.refusal():
                 s.call("/api/v1/torrents", "POST", {"magnet": "magnet:?xt=urn:btih:" + "3" * 40,
                                                      "save_path": str(s.data), "start": False})
             self.assertFalse(self.path.exists())

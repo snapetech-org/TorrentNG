@@ -145,6 +145,7 @@ impl Receipt {
 pub struct PayloadGuard {
     path: PathBuf,
     state: Mutex<Receipt>,
+    read_failed: std::sync::atomic::AtomicBool,
 }
 impl PayloadGuard {
     /// Only a new, empty target can acquire a write grant. Existing data
@@ -271,7 +272,12 @@ impl PayloadGuard {
             let fresh = Receipt::capture(&r.root, r.files.keys().cloned())?;
             *r = fresh;
         }
+        self.read_failed
+            .store(false, std::sync::atomic::Ordering::Release);
         Ok(())
+    }
+    pub fn read_failed(&self) -> bool {
+        self.read_failed.load(std::sync::atomic::Ordering::Acquire)
     }
     pub fn restrict(&self) {
         if let Ok(mut state) = self.state.lock() {
@@ -298,6 +304,7 @@ impl PayloadGuard {
         }
         Ok(Self {
             path,
+            read_failed: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(r),
         })
     }
@@ -311,6 +318,7 @@ impl PayloadGuard {
     pub fn blocked(dir: &Path, hash: &str) -> Self {
         Self {
             path: receipt(dir, hash),
+            read_failed: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(Receipt {
                 root: PathBuf::new(),
                 anchor: PathBuf::new(),
@@ -323,6 +331,9 @@ impl PayloadGuard {
         }
     }
     pub fn trusted(&self) -> bool {
+        if self.read_failed() {
+            return false;
+        }
         self.state
             .lock()
             .is_ok_and(|r| r.verified && r.check_all().is_ok())
@@ -479,13 +490,44 @@ impl PayloadGuard {
             }
             Ok(())
         };
-        check().map_err(|e| StorageError::io(path.display().to_string(), e))
+        check().map_err(|e| {
+            // The I/O path rejects this block synchronously. Latch the
+            // failure for the actor even if the peer disconnects first.
+            self.read_failed
+                .store(true, std::sync::atomic::Ordering::Release);
+            StorageError::io(path.display().to_string(), e)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_peer_read_is_latched_until_explicit_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("seed");
+        std::fs::write(&file, b"original").unwrap();
+        let guard = PayloadGuard::open(
+            dir.path(),
+            "owner",
+            dir.path(),
+            std::iter::once(file.clone()),
+        )
+        .unwrap();
+        guard.checkpoint(true).unwrap();
+        std::fs::rename(&file, dir.path().join("removed")).unwrap();
+        assert!(guard.check_read(&file).is_err());
+        assert!(guard.read_failed());
+        assert!(!guard.trusted());
+        std::fs::write(&file, b"replaced").unwrap();
+        assert!(guard.read_failed());
+        guard.begin_verify().unwrap();
+        assert!(!guard.read_failed());
+        assert!(!guard.trusted());
+        assert!(!guard.writable());
+    }
+
     #[test]
     fn existing_payload_and_alias_never_acquire_a_write_grant() {
         let tmp = tempfile::tempdir().unwrap();
