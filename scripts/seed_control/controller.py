@@ -2,7 +2,6 @@
 import argparse
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,7 +32,7 @@ def prepare(cfg):
     data = path.read_bytes()
     torrent = lt.bdecode(data)
     info = torrent[b"info"]
-    key = hashlib.sha1(lt.bencode(info)).hexdigest()
+    key = str(lt.torrent_info(data).info_hashes().v1)
     require(key == cfg["hash"] and b"meta version" not in info and
             lt.bencode(torrent) == data, "require canonical v1 metainfo with matching full identity")
     require(not any(k in torrent for k in (b"url-list", b"httpseeds")), "web seeds require review")

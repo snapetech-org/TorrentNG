@@ -1,5 +1,4 @@
 """Run python3 -B scripts/seed_control/test_controller.py with python-libtorrent."""
-import hashlib
 from pathlib import Path
 import socket
 import sqlite3
@@ -21,11 +20,11 @@ class Controls(unittest.TestCase):
         self.root = Path(temp.name)
         self.file = self.root / "test.torrent"
         self.info = {b"name": b"x", b"length": 1, b"piece length": 16384,
-                     b"pieces": hashlib.sha1(b"x").digest()}
+                     b"pieces": bytes.fromhex("11f6ad8ec52a2984abaafd7c3b516503785c2072")}
         self.file.write_bytes(lt.bencode({b"info": self.info}))
         self.url = b"https://tracker.invalid/announce"
         self.file.with_suffix(".fastresume").write_bytes(lt.bencode({b"trackers": [[self.url]]}))
-        self.key = hashlib.sha1(lt.bencode(self.info)).hexdigest()
+        self.key = "01692ba668f0f246953995332b03d401e1052cac"
         self.cfg = dict(source="qb", hash=self.key, torrent=str(self.file),
                         payload=str(self.root), client_path=str(self.root),
                         target=str(self.root / "target.db"), port=0, listen="127.0.0.1",
