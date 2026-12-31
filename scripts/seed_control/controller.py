@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 import secrets
 import signal
 import sqlite3
@@ -23,6 +24,25 @@ def component(raw):
     s = raw.decode("utf-8")
     require(s not in ("", ".", "..") and "/" not in s and "\\" not in s, "invalid component")
     return s
+
+
+def approved_tier(cfg, tiers):
+    if len(tiers) != 1 or not tiers[0]:
+        return False
+    if len(tiers[0]) == 1:
+        return True
+    # Explicitly approved aliases only. Never announce to a fallback or
+    # merge distinct tracker credentials into a single registration.
+    if len(tiers[0]) != 2 or not cfg.get("mirror_hosts"):
+        return False
+    first, second = (urlsplit(raw.decode()) for raw in tiers[0])
+    return (first.scheme == "https" and second.scheme in ("http", "https")
+            and first.hostname != second.hostname
+            and {first.hostname, second.hostname} == set(cfg["mirror_hosts"])
+            and first.path == second.path and first.query == second.query
+            and all(not u.username and not u.password and not u.fragment
+                    and u.port in (None, 443 if u.scheme == "https" else 80)
+                    for u in (first, second)))
 
 
 def prepare(cfg):
@@ -48,7 +68,7 @@ def prepare(cfg):
         tiers = lt.bdecode(resume.read_bytes())[b"trackers"]
         torrent[b"announce"] = tiers[0][0]
         torrent[b"announce-list"] = tiers
-    require(len(tiers) == len(tiers[0]) == 1 and torrent.get(b"announce") == tiers[0][0],
+    require(approved_tier(cfg, tiers) and torrent.get(b"announce") == tiers[0][0],
             "multiple or ambiguous trackers require review")
     return lt.bencode(torrent), layout, tiers[0][0].decode(), len(info[b"pieces"]) // 20
 
@@ -86,6 +106,10 @@ class Session:
         self.client = Clients(cfg, cfg["hash"])
         self.raw, self.layout, url, pieces = prepare(cfg)
         self.trackers = [url]
+        if cfg.get("mirror_hosts"):
+            tiers = lt.bdecode(self.raw).get(b"announce-list")
+            if tiers:
+                self.trackers = [value.decode() for value in tiers[0]]
         peer = cfg.get("peer_id") or b"-TN0100-" + secrets.token_bytes(12)
         require(len(peer) == 20, "invalid peer identity")
         self.tracker = Tracker(url, cfg, peer)

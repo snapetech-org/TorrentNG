@@ -54,6 +54,17 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "mount view"):
             source_view(self.cfg, [("x", 1)], restore=True)
 
+    def test_tracker_alias_requires_same_credentials(self):
+        from controller import approved_tier
+        cfg = dict(mirror_hosts=["a.invalid", "b.invalid"])
+        first = b"https://a.invalid/announce?id=1"
+        second = b"https://b.invalid/announce?id=1"
+        self.assertTrue(approved_tier(cfg, [[first, second]]))
+        self.assertFalse(approved_tier({}, [[first, second]]))
+        self.assertFalse(approved_tier(cfg, [[first, second + b"2"]]))
+        self.assertFalse(approved_tier(cfg, [[first], [second]]))
+        self.assertFalse(approved_tier(cfg, [[first, b"https://c.invalid/announce?id=1"]]))
+
     def test_tracker_policy(self):
         for url in ("http://tracker.invalid", "https://another.invalid", "https://tracker.invalid:123"):
             with self.assertRaises(RuntimeError):
