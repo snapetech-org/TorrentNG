@@ -1,10 +1,9 @@
+# ng-runner-policy: private-jit-only-v1
 name: TorrentNG fork PR validation
-run-name: >-
-  action:ci:pool:${{ contains(github.event.pull_request.labels.*.name, 'pool:public') && 'public' || 'hybrid' }}:pr-${{ github.event.pull_request.number }}
 on:
   pull_request:
-    types: [labeled]
     branches: [main]
+    types: [labeled]
 permissions:
   contents: read
 concurrency:
@@ -23,9 +22,7 @@ jobs:
       github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name &&
       github.event.pull_request.base.repo.full_name == 'snapetech-org/TorrentNG' &&
       github.event.pull_request.base.ref == 'main'
-    permissions:
-      contents: read
-    uses: snapetech-org/TorrentNG/.github/workflows/fork-safe-validation.yml@50baefbbe1b12f1bfed7918fb376982402cfab96
+    uses: snapetech-org/TorrentNG/.github/workflows/fork-safe-validation.yml@b222f722cc3a2bd67d7e0b333107bef5f03fb726
     with:
       action: ci
       runner_pool: ${{ contains(github.event.pull_request.labels.*.name, 'pool:public') && 'public' || 'hybrid' }}
