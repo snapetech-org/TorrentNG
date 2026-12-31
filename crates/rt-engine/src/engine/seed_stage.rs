@@ -6,7 +6,7 @@ use anyhow::ensure;
 
 const LOCKED: &str = "seed-only migration is protected; use the ownership coordinator";
 
-#[derive(Clone, serde::Deserialize, PartialEq)]
+#[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
     hash: String,
@@ -22,6 +22,58 @@ pub(super) struct SeedStage {
     rows: Arc<HashMap<String, Registration>>,
     index: Arc<Vec<u8>>,
     dir: PathBuf,
+    stamp: Option<IndexStamp>,
+    projected: HashSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IndexStamp {
+    modified: std::time::SystemTime,
+    size: u64,
+    #[cfg(unix)]
+    generation: (u64, u64, i64, i64),
+}
+
+fn stamp(path: &Path) -> anyhow::Result<IndexStamp> {
+    let m = rt_storage::metadata_no_follow(path)?;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(IndexStamp {
+        modified: m.modified()?,
+        size: m.len(),
+        #[cfg(unix)]
+        generation: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+    })
+}
+
+fn pin_catalog(path: &Path, stage: &SeedStage) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut rows: Vec<_> = stage.rows.values().collect();
+    rows.sort_by_key(|r| &r.hash);
+    let data = serde_json::to_vec(&(stage.dir.clone(), rows))?;
+    if let Ok(old) = rt_storage::read_file_no_follow_limited(path, 32 * 1024 * 1024) {
+        if data == old {
+            return Ok(());
+        }
+        let (dir, records): (PathBuf, Vec<Registration>) = serde_json::from_slice(&old)?;
+        ensure!(
+            dir == stage.dir && records.iter().all(|r| stage.rows.get(&r.hash) == Some(r)),
+            "protected seed catalog changed or lost registrations"
+        );
+    } else if path.try_exists()? {
+        anyhow::bail!("cannot read protected seed catalog receipt");
+    }
+    let tmp = path.with_extension("new");
+    if tmp.try_exists()? {
+        rt_storage::remove_file_no_follow(&tmp)?;
+    }
+    let mut f = rt_storage::create_new_file_no_follow(&tmp)?;
+    f.write_all(&data)?;
+    f.sync_all()?;
+    drop(f);
+    rt_storage::rename_no_follow(&tmp, path)?;
+    rt_storage::sync_dir_no_follow(path.parent().context("missing catalog parent")?)?;
+    Ok(())
 }
 
 impl SeedStage {
@@ -50,10 +102,18 @@ impl SeedStage {
     }
 
     fn changed(dir: &Path, previous: &Self) -> anyhow::Result<Option<(Self, Vec<TorrentEntry>)>> {
+        let path = dir.join("index.json");
+        let current = stamp(&path)?;
+        if previous.dir == dir && previous.stamp == Some(current) {
+            return Ok(None);
+        }
         let index =
             rt_storage::read_file_no_follow_limited(&dir.join("index.json"), 16 * 1024 * 1024)?;
-        if !previous.index.is_empty() && index == *previous.index {
-            return Ok(None);
+        ensure!(current == stamp(&path)?, "catalog changed while reading");
+        if !previous.index.is_empty() && index == *previous.index && previous.dir == dir {
+            let mut unchanged = previous.clone();
+            unchanged.stamp = Some(current);
+            return Ok(Some((unchanged, Vec::new())));
         }
         let records: Vec<Registration> = serde_json::from_slice(&index)?;
         ensure!(records.len() <= 16384, "oversized migration stage");
@@ -103,6 +163,8 @@ impl SeedStage {
                 rows: Arc::new(rows),
                 index: Arc::new(index),
                 dir: dir.to_owned(),
+                stamp: Some(current),
+                projected: previous.projected.clone(),
             },
             entries,
         )))
@@ -233,7 +295,14 @@ impl SeedStage {
 
 impl Engine {
     pub(super) async fn restore_seed_stage(&mut self) -> anyhow::Result<()> {
+        let receipt = self.config.daemon.session_dir.join(".seed-catalog.json");
         let Some(dir) = std::env::var_os("TNG_SEED_STAGE") else {
+            if self.seed_stage.stamp.is_none() {
+                ensure!(
+                    !receipt.try_exists()?,
+                    "this session requires TNG_SEED_STAGE"
+                );
+            }
             return Ok(());
         };
         let previous = self.seed_stage.clone();
@@ -256,6 +325,7 @@ impl Engine {
                 "migration conflicts with existing torrent"
             );
         }
+        pin_catalog(&receipt, &stage)?;
         for entry in entries {
             registry.add_dormant(entry.into_dormant())?;
         }
@@ -307,8 +377,29 @@ impl Engine {
         })
         .await
         .unwrap_or_default();
+        let mut active = HashSet::new();
+        if let Some(l) = &lease {
+            active.extend(
+                l.active
+                    .keys()
+                    .filter(|h| self.seed_stage.rows.contains_key(*h))
+                    .cloned(),
+            );
+            if let Some(c) = &checking {
+                active.extend(
+                    c.active
+                        .keys()
+                        .filter(|h| self.seed_stage.rows.contains_key(*h))
+                        .cloned(),
+                );
+            }
+        }
+        let before = std::mem::replace(&mut self.seed_stage.projected, active);
+        if before.is_empty() && self.seed_stage.projected.is_empty() {
+            return;
+        }
         let mut registry = self.registry.write().await;
-        for hash in self.seed_stage.rows.keys() {
+        for hash in before.union(&self.seed_stage.projected) {
             let uploaded = lease.as_ref().and_then(|l| l.active.get(hash)).copied();
             let state = projected_state(hash, lease.as_ref(), checking.as_ref());
             let Some(before) = registry.get(hash) else {
@@ -413,6 +504,21 @@ mod tests {
             projected_state(&id, Some(&idle), None),
             TorrentState::Paused
         );
+    }
+
+    #[test]
+    fn catalog_receipt_refuses_loss_or_replacement_across_restarts() {
+        let (dir, id) = fixture();
+        let receipt = dir.path().join("receipt.json");
+        let (stage, _) = SeedStage::load(dir.path()).unwrap();
+        pin_catalog(&receipt, &stage).unwrap();
+        pin_catalog(&receipt, &stage).unwrap();
+        let mut changed = stage.clone();
+        Arc::make_mut(&mut changed.rows).get_mut(&id).unwrap().bytes += 1;
+        assert!(pin_catalog(&receipt, &changed).is_err());
+        Arc::make_mut(&mut changed.rows).clear();
+        assert!(pin_catalog(&receipt, &changed).is_err());
+        assert!(pin_catalog(&receipt, &stage).is_ok());
     }
 
     #[test]

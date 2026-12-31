@@ -655,7 +655,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     }
 
     let mut storage_roots = Vec::new();
-    let config = if let Some(root) = &args.stage {
+    let mut config = if let Some(root) = &args.stage {
         if root.try_exists()? {
             bail!("stage directory already exists, choose a new path");
         }
@@ -666,13 +666,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let mut cfg = Config::default();
         cfg.daemon.session_dir = root.join("session");
         cfg.db.path = PathBuf::from("state.db");
-        for torrent in &mut plan.torrents {
-            torrent.paused = Some(true);
-        }
         cfg
     } else {
         load_config(args.config.as_deref())?
     };
+    // The source may be complete, but an imported row has no local write grant.
+    for torrent in &mut plan.torrents {
+        torrent.paused = Some(true);
+    }
     let db_path = config.db_path();
     let fastresume_dir = config.daemon.session_dir.join("fastresume");
 
@@ -710,6 +711,19 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         builder.create(root)?;
         rt_storage::sync_dir_no_follow(parent)?;
+    }
+    let _owners = crate::ownership::acquire(&mut config)?;
+    if db_path != config.db_path() || fastresume_dir != config.daemon.session_dir.join("fastresume")
+    {
+        bail!("session selection changed the destination. Use the selected configuration or a fresh --stage");
+    }
+    if config
+        .daemon
+        .session_dir
+        .join(".seed-catalog.json")
+        .try_exists()?
+    {
+        bail!("protected seed catalog present. Use a separate --stage for ordinary imports");
     }
     if let Some(parent) = db_path.parent() {
         rt_storage::create_dir_all_no_follow(parent)

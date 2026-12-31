@@ -389,7 +389,8 @@ def main():
         "user": options.user,
         "options": {
             k: os.environ[k]
-            for k in ("TORRENTNG_AUTOMATION_FILE", "TORRENTNG_SCOPED_TOKENS_FILE", "TNG_STATIC_DIR")
+            for k in ("TORRENTNG_AUTOMATION_FILE", "TORRENTNG_SCOPED_TOKENS_FILE", "TNG_STATIC_DIR",
+                      "TNG_SEED_STAGE", "TNG_SEED_STATUS")
             if k in os.environ
         },
     }

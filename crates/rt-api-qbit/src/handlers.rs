@@ -664,7 +664,9 @@ fn qbit_backend_error(error: impl std::fmt::Display) -> Response {
 
 fn qbit_engine_error_status(error: impl std::fmt::Display) -> StatusCode {
     let message = error.to_string();
-    if message.to_ascii_lowercase().contains("not found") {
+    if message.contains("protected") || message.contains("ownership") {
+        StatusCode::CONFLICT
+    } else if message.to_ascii_lowercase().contains("not found") {
         StatusCode::NOT_FOUND
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -4853,7 +4855,20 @@ async fn required_resolved_hashes(
     keys: &[&str],
 ) -> Result<Vec<String>, StatusCode> {
     let requested = required_hashes(params, keys)?;
-    resolve_hashes(state, requested).await
+    let hashes = resolve_hashes(state, requested).await?;
+    // A mixed batch must not mutate earlier hashes before encountering a
+    // protected registration. The engine checks again at dispatch.
+    let reg = state.registry.read().await;
+    for hash in &hashes {
+        if let Some(row) = reg.get(&hash.to_ascii_lowercase()) {
+            if row.tags.iter().any(|tag| tag == "seed_only") {
+                return Err(StatusCode::CONFLICT);
+            }
+        } else if hashes.len() > 1 {
+            return Err(StatusCode::NOT_FOUND);
+        }
+    }
+    Ok(hashes)
 }
 
 fn strict_hashes_from_str(raw: &str) -> Option<Vec<String>> {
